@@ -49,20 +49,66 @@ function extractToken(authHeader: string | undefined): string | null {
 // ─── Middleware types ─────────────────────────────────────────────────────────
 type AuthEnv = { Variables: { userId: string; userRole: string } };
 
+// ─── Ruoli ────────────────────────────────────────────────────────────────────
+// coach      → utente normale
+// admin      → gestisce codici invito e abbonamenti dei coach (mai altri admin/superadmin)
+// superadmin → proprietario: pieni poteri, gestisce anche gli admin
+const STAFF_ROLES = ['admin', 'superadmin'];
+const isStaffRole = (r: string | null | undefined) => !!r && STAFF_ROLES.includes(r);
+
+// ADMIN_EMAILS: lista separata da virgole. La prima email è il superadmin,
+// le altre sono admin. Fallback: la vecchia ADMIN_EMAIL singola (= superadmin).
+function getAdminEmails(): string[] {
+  const raw = process.env.ADMIN_EMAILS ?? process.env.ADMIN_EMAIL ?? '';
+  return raw.split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
+}
+function roleForEmail(email: string): string {
+  const admins = getAdminEmails();
+  const e = email.toLowerCase().trim();
+  if (admins.length > 0 && e === admins[0]) return 'superadmin';
+  if (admins.includes(e)) return 'admin';
+  return 'coach';
+}
+
 const authMiddleware = async (c: any, next: any) => {
   const token = extractToken(c.req.header('Authorization'));
   if (!token) return c.json({ error: 'Non autenticato' }, 401);
   const payload = await verifyToken(token);
   if (!payload) return c.json({ error: 'Token non valido' }, 401);
+  // Ruolo e blocco sempre dal DB: promozioni/declassamenti/blocchi hanno effetto immediato
+  const [dbUser] = await db.select({ role: users.role, blocked: users.blocked }).from(users).where(eq(users.id, payload.userId));
+  if (!dbUser) return c.json({ error: 'Utente non trovato' }, 401);
+  if (dbUser.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.' }, 403);
   c.set('userId', payload.userId);
-  c.set('userRole', payload.role);
+  c.set('userRole', dbUser.role);
   await next();
 };
 
-const adminMiddleware = async (c: any, next: any) => {
-  if (c.get('userRole') !== 'admin') return c.json({ error: 'Accesso negato' }, 403);
+// admin o superadmin
+const staffMiddleware = async (c: any, next: any) => {
+  if (!isStaffRole(c.get('userRole'))) return c.json({ error: 'Accesso negato' }, 403);
   await next();
 };
+
+// solo superadmin
+const superadminMiddleware = async (c: any, next: any) => {
+  if (c.get('userRole') !== 'superadmin') return c.json({ error: 'Accesso negato: serve il super admin' }, 403);
+  await next();
+};
+
+// Un admin può gestire solo account coach. Il superadmin può gestire coach e admin,
+// ma nessuno può toccare un account superadmin (nemmeno il superadmin stesso).
+function canManageTarget(requesterRole: string, targetRole: string): boolean {
+  if (targetRole === 'superadmin') return false;
+  if (requesterRole === 'superadmin') return true;
+  if (requesterRole === 'admin') return targetRole === 'coach';
+  return false;
+}
+
+async function loadTargetUser(id: string) {
+  const [target] = await db.select().from(users).where(eq(users.id, id));
+  return target ?? null;
+}
 
 // ─── MIGRATIONS ───────────────────────────────────────────────────────────────
 async function runMigrations() {
@@ -90,6 +136,17 @@ async function runMigrations() {
   try {
     await db.$client.execute(`ALTER TABLE match_lineup ADD COLUMN penalty_order INTEGER`);
   } catch (_) { /* column already exists */ }
+  try {
+    await db.$client.execute(`ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0`);
+  } catch (_) { /* column already exists */ }
+  // Gerarchia admin: l'account proprietario (system-admin / prima ADMIN_EMAILS) diventa superadmin
+  try {
+    await db.$client.execute(`UPDATE users SET role='superadmin' WHERE id='system-admin'`);
+  } catch (_) { /* ignore */ }
+  try {
+    const sa = getAdminEmails()[0];
+    if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
+  } catch (_) { /* ignore */ }
 }
 runMigrations();
 
@@ -107,11 +164,17 @@ const app = new Hono()
     if (!user) return c.json({ error: 'Credenziali non valide' }, 401);
     const valid = await Bun.password.verify(password, user.passwordHash);
     if (!valid) return c.json({ error: 'Credenziali non valide' }, 401);
-    // Verifica scadenza licenza (admin è sempre attivo)
+    if (user.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.' }, 403);
+    // Il proprietario è sempre superadmin (migrazione dai vecchi account 'admin')
+    if (user.role !== 'superadmin' && (user.id === 'system-admin' || roleForEmail(user.email) === 'superadmin')) {
+      await db.update(users).set({ role: 'superadmin' }).where(eq(users.id, user.id));
+      user.role = 'superadmin';
+    }
+    // Verifica scadenza licenza (admin e superadmin sono sempre attivi)
     const now = Date.now();
     let subStatus = user.subscriptionStatus ?? 'trial';
     let subExpiry = user.subscriptionExpiry ?? null;
-    if (user.role !== 'admin') {
+    if (!isStaffRole(user.role)) {
       if (subExpiry && now > subExpiry) {
         // Auto-aggiorna status a expired se non già
         if (subStatus !== 'expired') {
@@ -121,7 +184,7 @@ const app = new Hono()
       }
     }
     const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
-    const subscriptionExpired = user.role !== 'admin' && !!subExpiry && now > subExpiry;
+    const subscriptionExpired = !isStaffRole(user.role) && !!subExpiry && now > subExpiry;
     return c.json({
       token,
       role: user.role,
@@ -141,22 +204,27 @@ const app = new Hono()
     // Check email not taken
     const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, email.toLowerCase().trim()));
     if (existing.length > 0) return c.json({ error: 'Email già registrata' }, 409);
-    const adminEmail = (process.env.ADMIN_EMAIL ?? '').toLowerCase();
-    const isAdmin = email.toLowerCase().trim() === adminEmail;
-    // Use 'system-admin' as id for the first admin so they see existing data
-    const userId = isAdmin ? 'system-admin' : randomUUID();
+    const role = roleForEmail(email);
+    const isStaff = isStaffRole(role);
+    // Il superadmin usa l'id 'system-admin' (vede i dati storici), se ancora libero
+    let userId = randomUUID();
+    if (role === 'superadmin') {
+      const [sysAdmin] = await db.select({ id: users.id }).from(users).where(eq(users.id, 'system-admin'));
+      if (!sysAdmin) userId = 'system-admin';
+    }
     const hash = await Bun.password.hash(password);
     const now = Date.now();
-    // Trial di 15 giorni per i nuovi utenti coach; admin non ha scadenza
-    const trialExpiry = isAdmin ? null : now + 15 * 24 * 60 * 60 * 1000;
+    // Trial di 15 giorni per i nuovi utenti coach; admin/superadmin non hanno scadenza
+    const trialExpiry = isStaff ? null : now + 15 * 24 * 60 * 60 * 1000;
     const user = {
       id: userId,
       email: email.toLowerCase().trim(),
       passwordHash: hash,
       plainPassword: password,
-      role: isAdmin ? 'admin' : 'coach',
+      role,
+      blocked: false,
       createdAt: now,
-      subscriptionStatus: isAdmin ? 'active' : 'trial',
+      subscriptionStatus: isStaff ? 'active' : 'trial',
       subscriptionExpiry: trialExpiry,
     };
     await db.insert(users).values(user);
@@ -173,10 +241,11 @@ const app = new Hono()
       role: users.role,
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
+      blocked: users.blocked,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
-    const subscriptionExpired = user.role !== 'admin' && !!user.subscriptionExpiry && now > user.subscriptionExpiry;
+    const subscriptionExpired = !isStaffRole(user.role) && !!user.subscriptionExpiry && now > user.subscriptionExpiry;
     return c.json({
       ...user,
       subscriptionExpired,
@@ -243,53 +312,141 @@ const app = new Hono()
     return c.json({ success: true }, 200);
   })
 
-  // ─── ADMIN: INVITE CODES ───────────────────────────────────────────────────
-  .post('/admin/invite-codes', authMiddleware, adminMiddleware, async (c) => {
+  // ─── ADMIN: INVITE CODES (admin + superadmin) ─────────────────────────────
+  .post('/admin/invite-codes', authMiddleware, staffMiddleware, async (c) => {
     const userId = c.get('userId');
-    const code = randomUUID().split('-')[0].toUpperCase(); // e.g. A3F2B8C1
-    const invite = { id: randomUUID(), code, createdBy: userId, usedBy: null, usedAt: null, createdAt: Date.now() };
-    await db.insert(inviteCodes).values(invite);
-    return c.json({ code }, 201);
+    const body = await c.req.json().catch(() => ({} as any));
+    const count = Math.min(50, Math.max(1, Number(body?.count ?? 1) || 1));
+    const codes: string[] = [];
+    for (let i = 0; i < count; i++) {
+      let code = randomUUID().split('-')[0].toUpperCase(); // e.g. A3F2B8C1
+      // Evita collisioni con codici esistenti
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const [dupe] = await db.select({ id: inviteCodes.id }).from(inviteCodes).where(eq(inviteCodes.code, code));
+        if (!dupe) break;
+        code = randomUUID().split('-')[0].toUpperCase();
+      }
+      await db.insert(inviteCodes).values({ id: randomUUID(), code, createdBy: userId, usedBy: null, usedAt: null, createdAt: Date.now() });
+      codes.push(code);
+    }
+    return c.json({ code: codes[0], codes }, 201);
   })
-  .get('/admin/invite-codes', authMiddleware, adminMiddleware, async (c) => {
-    const all = await db.select().from(inviteCodes).where(eq(inviteCodes.createdBy, c.get('userId')));
+  .get('/admin/invite-codes', authMiddleware, staffMiddleware, async (c) => {
+    // Tutti i codici (gestione condivisa tra admin e superadmin), più recenti prima
+    const all = await db.select().from(inviteCodes);
+    all.sort((a: any, b: any) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
     return c.json(all, 200);
+  })
+  .delete('/admin/invite-codes/:id', authMiddleware, staffMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const [invite] = await db.select().from(inviteCodes).where(eq(inviteCodes.id, id));
+    if (!invite) return c.json({ error: 'Codice non trovato' }, 404);
+    if (invite.usedBy != null) return c.json({ error: 'Codice già usato: non revocabile' }, 400);
+    await db.delete(inviteCodes).where(eq(inviteCodes.id, id));
+    return c.json({ success: true }, 200);
   })
 
   // ─── ADMIN: USERS (licenze) ────────────────────────────────────────────────
-  .get('/admin/users', authMiddleware, adminMiddleware, async (c) => {
+  .get('/admin/users', authMiddleware, staffMiddleware, async (c) => {
     const all = await db.select({
       id: users.id, email: users.email, role: users.role,
       name: users.name, teamName: users.teamName,
       createdAt: users.createdAt,
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
-      plainPassword: users.plainPassword,
+      blocked: users.blocked,
     }).from(users);
-    // Auto-calcola expired runtime
     const now = Date.now();
-    const result = all.map(u => ({
-      ...u,
-      subscriptionExpired: u.role !== 'admin' && !!u.subscriptionExpiry && now > u.subscriptionExpiry,
-    }));
+    const roleRank: Record<string, number> = { superadmin: 0, admin: 1, coach: 2 };
+    const result = all
+      .map(u => ({
+        ...u,
+        blocked: !!u.blocked,
+        subscriptionExpired: !isStaffRole(u.role) && !!u.subscriptionExpiry && now > u.subscriptionExpiry,
+      }))
+      .sort((a, b) => (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
     return c.json(result, 200);
   })
-  .put('/admin/users/:id/subscription', authMiddleware, adminMiddleware, async (c) => {
+  .put('/admin/users/:id/subscription', authMiddleware, staffMiddleware, async (c) => {
     const id = c.req.param('id');
-    const body = await c.req.json(); // { status: 'active'|'trial'|'expired', expiry: ISO string | null }
+    const target = await loadTargetUser(id);
+    if (!target) return c.json({ error: 'Utente non trovato' }, 404);
+    // Un admin gestisce solo i coach; nessuno modifica l'abbonamento del superadmin via API
+    if (!canManageTarget(c.get('userRole'), target.role)) {
+      return c.json({ error: 'Accesso negato: non puoi modificare questo account' }, 403);
+    }
+    const body = await c.req.json().catch(() => ({} as any));
     const patch: Record<string, any> = {};
+    if (body?.extendMonths) {
+      // Estende dalla scadenza attuale (o da oggi se già scaduta): es. +12 mesi
+      const months = Math.min(60, Math.max(1, Number(body.extendMonths) || 0));
+      const base = Math.max(Date.now(), target.subscriptionExpiry ?? 0);
+      const d = new Date(base);
+      d.setMonth(d.getMonth() + months);
+      patch.subscriptionExpiry = d.getTime();
+      patch.subscriptionStatus = 'active';
+    }
     if ('status' in body) patch.subscriptionStatus = body.status;
     if ('expiry' in body) {
       patch.subscriptionExpiry = body.expiry ? new Date(body.expiry).getTime() : null;
     }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessun dato' }, 400);
     await db.update(users).set(patch).where(eq(users.id, id));
-    return c.json({ success: true }, 200);
+    return c.json({ success: true, subscriptionStatus: patch.subscriptionStatus ?? target.subscriptionStatus, subscriptionExpiry: patch.subscriptionExpiry ?? target.subscriptionExpiry }, 200);
   })
-  .delete('/admin/users/:id', authMiddleware, adminMiddleware, async (c) => {
+  .put('/admin/users/:id/block', authMiddleware, staffMiddleware, async (c) => {
+    const id = c.req.param('id');
+    if (id === c.get('userId')) return c.json({ error: 'Non puoi bloccare te stesso' }, 400);
+    const target = await loadTargetUser(id);
+    if (!target) return c.json({ error: 'Utente non trovato' }, 404);
+    if (!canManageTarget(c.get('userRole'), target.role)) {
+      return c.json({ error: 'Accesso negato: non puoi bloccare questo account' }, 403);
+    }
+    const body = await c.req.json().catch(() => ({} as any));
+    const blocked = body?.blocked === true;
+    await db.update(users).set({ blocked }).where(eq(users.id, id));
+    return c.json({ success: true, blocked }, 200);
+  })
+  // ─── SUPERADMIN: ruoli ─────────────────────────────────────────────────────
+  .put('/admin/users/:id/role', authMiddleware, superadminMiddleware, async (c) => {
+    const id = c.req.param('id');
+    if (id === c.get('userId')) return c.json({ error: 'Non puoi cambiare il tuo ruolo' }, 400);
+    const body = await c.req.json().catch(() => ({} as any));
+    const newRole = body?.role;
+    if (newRole !== 'admin' && newRole !== 'coach') return c.json({ error: 'Ruolo non valido (admin|coach)' }, 400);
+    const target = await loadTargetUser(id);
+    if (!target) return c.json({ error: 'Utente non trovato' }, 404);
+    if (target.role === 'superadmin') return c.json({ error: 'Il super admin non può essere declassato' }, 403);
+    const patch: Record<string, any> = { role: newRole };
+    if (newRole === 'admin') {
+      patch.subscriptionStatus = 'active';
+      patch.subscriptionExpiry = null;
+      patch.blocked = false;
+    } else if (target.role === 'admin') {
+      // Declassato a coach: riparte con 15 giorni di trial
+      patch.subscriptionStatus = 'trial';
+      patch.subscriptionExpiry = Date.now() + 15 * 24 * 60 * 60 * 1000;
+    }
+    await db.update(users).set(patch).where(eq(users.id, id));
+    return c.json({ success: true, role: newRole }, 200);
+  })
+  .post('/admin/users/promote', authMiddleware, superadminMiddleware, async (c) => {
+    const body = await c.req.json().catch(() => ({} as any));
+    const email = String(body?.email ?? '').toLowerCase().trim();
+    if (!email) return c.json({ error: 'Email richiesta' }, 400);
+    const [target] = await db.select().from(users).where(eq(users.email, email));
+    if (!target) return c.json({ error: 'Nessun utente con questa email: deve prima registrarsi' }, 404);
+    if (target.role === 'superadmin') return c.json({ error: 'È già il super admin' }, 400);
+    await db.update(users).set({ role: 'admin', subscriptionStatus: 'active', subscriptionExpiry: null, blocked: false }).where(eq(users.id, target.id));
+    return c.json({ success: true, email: target.email, role: 'admin' }, 200);
+  })
+  .delete('/admin/users/:id', authMiddleware, superadminMiddleware, async (c) => {
     const id = c.req.param('id');
     const requesterId = c.get('userId');
     if (id === requesterId) return c.json({ error: 'Non puoi eliminare te stesso' }, 400);
+    const target = await loadTargetUser(id);
+    if (!target) return c.json({ error: 'Utente non trovato' }, 404);
+    if (target.role === 'superadmin') return c.json({ error: 'Il super admin non può essere eliminato' }, 403);
 
     try {
       // 1. Nullifica invite_codes.used_by (FK senza cascade)
@@ -1782,7 +1939,7 @@ const app = new Hono()
     // Only allow deleting own custom exercises (or admin can delete any)
     const [ex] = await db.select().from(exercises).where(eq(exercises.id, id));
     if (!ex) return c.json({ error: 'not found' }, 404);
-    if (ex.isCustom && ex.userId !== userId && c.get('userRole') !== 'admin') {
+    if (ex.isCustom && ex.userId !== userId && !isStaffRole(c.get('userRole'))) {
       return c.json({ error: 'Non autorizzato' }, 403);
     }
     await db.delete(exercises).where(eq(exercises.id, id));

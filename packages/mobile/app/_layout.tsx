@@ -9,7 +9,7 @@ import { useTheme } from "../lib/themeStore";
 import { useDbInit } from "../lib/useDbInit";
 import { View, Text, ActivityIndicator, Platform } from "react-native";
 import { isDbStub } from "../lib/db/client";
-import { isLoggedIn, getRole, clearAuth } from "../lib/authStore";
+import { isLoggedIn, getRole, clearAuth, isStaffRole } from "../lib/authStore";
 import appJson from "../app.json";
 
 // Hide web splash screen once React mounts
@@ -47,7 +47,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const checkExpiry = useCallback(async () => {
     if (Platform.OS !== "web") return;
     if (!isLoggedIn()) return;
-    if (getRole() === "admin") return;
+    if (isStaffRole(getRole())) return;
     const expired = await checkSubscriptionServer();
     if (expired) {
       clearAuth();
@@ -78,7 +78,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     }
 
     // Ad ogni navigazione: check server-side se loggato e non admin
-    if (loggedIn && getRole() !== "admin") {
+    if (loggedIn && !isStaffRole(getRole())) {
       checkSubscriptionServer().then((expired) => {
         if (expired) {
           clearAuth();

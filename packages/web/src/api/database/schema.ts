@@ -6,7 +6,8 @@ export const users = sqliteTable("users", {
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
   plainPassword: text("plain_password"),
-  role: text("role").notNull().default("coach"), // coach | admin
+  role: text("role").notNull().default("coach"), // coach | admin | superadmin
+  blocked: integer("blocked", { mode: "boolean" }).default(false),
   name: text("name"),
   teamName: text("team_name"),
   logoUrl: text("logo_url"),

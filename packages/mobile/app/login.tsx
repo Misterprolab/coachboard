@@ -161,7 +161,7 @@ export default function LoginScreen() {
         <View style={styles.priceCard}>
           <Text style={styles.priceKicker}>PREZZO SEMPLICE, TUTTO INCLUSO</Text>
           <Text style={styles.priceMain}>15 giorni gratis</Text>
-          <Text style={styles.priceSub}>poi 15€/anno — meno di un caffè al mese</Text>
+          <Text style={styles.priceSub}>poi 19,99€/anno — circa 1,67€ al mese</Text>
           <Text style={styles.priceNote}>
             Prova gratuita immediata alla registrazione. Nessun pagamento richiesto
             per iniziare la prova.

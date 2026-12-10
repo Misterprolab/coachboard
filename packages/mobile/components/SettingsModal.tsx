@@ -9,7 +9,7 @@ import { useTheme, PRESET_GREEN, PRESET_DARK, PRESET_LIGHT } from '../lib/themeS
 import type { ThemeColors, ThemeId } from '../lib/themeStore';
 import { useI18n } from '../lib/i18n';
 import { useProfile, TeamProfile } from '../lib/profile';
-import { clearAuth, getEmail, getRole, authHeaders } from '../lib/authStore';
+import { clearAuth, getEmail, getRole, authHeaders, isStaffRole, isSuperAdminRole } from '../lib/authStore';
 import { resetSeason } from '../lib/db/queries.web';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -38,7 +38,10 @@ export default function SettingsModal({ visible, onClose }: Props) {
   // Auth state (web only)
   const userEmail = Platform.OS === 'web' ? getEmail() : null;
   const userRole = Platform.OS === 'web' ? getRole() : null;
-  const isAdmin = userRole === 'admin';
+  const isSuperAdmin = isSuperAdminRole(userRole);
+  const isAdmin = isStaffRole(userRole); // admin o superadmin: vede il pannello
+  // Un admin gestisce solo i coach; il superadmin anche gli admin. Nessuno tocca il superadmin.
+  const canManageUser = (u: any) => isSuperAdmin ? u.role !== 'superadmin' : u.role === 'coach';
 
   const handleLogout = () => {
     clearAuth();
@@ -90,6 +93,10 @@ export default function SettingsModal({ visible, onClose }: Props) {
 
   // Invite codes state
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
+  const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
+  const [promoteEmail, setPromoteEmail] = useState('');
+  const [promoting, setPromoting] = useState(false);
+  const [actionUserId, setActionUserId] = useState<string | null>(null);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [existingCodes, setExistingCodes] = useState<any[]>([]);
 
@@ -165,15 +172,17 @@ export default function SettingsModal({ visible, onClose }: Props) {
     }
   };
 
-  const generateInviteCode = async () => {
+  const generateInviteCode = async (count = 1) => {
     setGeneratingCode(true);
     try {
       const res = await fetch('/api/admin/invite-codes', {
         method: 'POST',
         headers: authHeaders(),
+        body: JSON.stringify({ count }),
       });
       const data = await res.json();
       if (res.ok) {
+        setGeneratedCodes(data.codes ?? [data.code]);
         setGeneratedCode(data.code);
         loadInviteCodes();
       } else {
@@ -181,6 +190,51 @@ export default function SettingsModal({ visible, onClose }: Props) {
       }
     } catch { Alert.alert('Errore', 'Errore di rete'); }
     finally { setGeneratingCode(false); }
+  };
+
+  const revokeInviteCode = async (code: any) => {
+    try {
+      const res = await fetch(`/api/admin/invite-codes/${code.id}`, { method: 'DELETE', headers: authHeaders() });
+      if (res.ok) loadInviteCodes();
+      else { const e = await res.json().catch(() => ({})); Alert.alert('Errore', e.error ?? 'Revoca fallita'); }
+    } catch { Alert.alert('Errore', 'Errore di rete'); }
+  };
+
+  const userAction = async (u: any, action: () => Promise<Response>, okMsg?: string) => {
+    setActionUserId(u.id);
+    try {
+      const res = await action();
+      if (res.ok) { loadUsers(); if (okMsg) Alert.alert('Fatto', okMsg); }
+      else { const e = await res.json().catch(() => ({})); Alert.alert('Errore', e.error ?? 'Operazione fallita'); }
+    } catch { Alert.alert('Errore', 'Errore di rete'); }
+    finally { setActionUserId(null); }
+  };
+
+  const extendSubscription = (u: any) => userAction(u, () => fetch(`/api/admin/users/${u.id}/subscription`, {
+    method: 'PUT', headers: authHeaders(), body: JSON.stringify({ extendMonths: 12 }),
+  }));
+
+  const toggleBlock = (u: any) => userAction(u, () => fetch(`/api/admin/users/${u.id}/block`, {
+    method: 'PUT', headers: authHeaders(), body: JSON.stringify({ blocked: !u.blocked }),
+  }));
+
+  const changeRole = (u: any, role: 'admin' | 'coach') => userAction(u, () => fetch(`/api/admin/users/${u.id}/role`, {
+    method: 'PUT', headers: authHeaders(), body: JSON.stringify({ role }),
+  }));
+
+  const promoteByEmail = async () => {
+    const email = promoteEmail.trim().toLowerCase();
+    if (!email) return;
+    setPromoting(true);
+    try {
+      const res = await fetch('/api/admin/users/promote', {
+        method: 'POST', headers: authHeaders(), body: JSON.stringify({ email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) { setPromoteEmail(''); loadUsers(); Alert.alert('Fatto', `${email} è ora admin.`); }
+      else Alert.alert('Errore', data.error ?? 'Promozione fallita');
+    } catch { Alert.alert('Errore', 'Errore di rete'); }
+    finally { setPromoting(false); }
   };
 
   const loadInviteCodes = async () => {
@@ -297,7 +351,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
       </TouchableOpacity>
 
       {Platform.OS === 'web' && isAdmin && (
-        <TouchableOpacity style={s.menuItem} onPress={() => { setGeneratedCode(null); loadInviteCodes(); setSection('invite'); }}>
+        <TouchableOpacity style={s.menuItem} onPress={() => { setGeneratedCode(null); setGeneratedCodes([]); loadInviteCodes(); loadUsers(); setSection('invite'); }}>
           <View style={s.menuIcon}><Key color="#f39c12" size={20} weight="fill" /></View>
           <View style={s.menuText}>
             <Text style={s.menuTitle}>{t('Codici Invito', 'Invite Codes')}</Text>
@@ -311,8 +365,8 @@ export default function SettingsModal({ visible, onClose }: Props) {
         <TouchableOpacity style={s.menuItem} onPress={() => { loadUsers(); setEditingUserId(null); setSection('users'); }}>
           <View style={s.menuIcon}><Crown color="#9b59b6" size={20} weight="fill" /></View>
           <View style={s.menuText}>
-            <Text style={s.menuTitle}>{t('Utenti & Licenze', 'Users & Licenses')}</Text>
-            <Text style={s.menuSub}>{t('Gestisci scadenze licenze', 'Manage license expiry')}</Text>
+            <Text style={s.menuTitle}>{t('Pannello Admin', 'Admin Panel')}</Text>
+            <Text style={s.menuSub}>{isSuperAdmin ? t('Super Admin · utenti, ruoli e licenze', 'Super Admin · users, roles & licenses') : t('Utenti, licenze e blocchi', 'Users, licenses & blocks')}</Text>
           </View>
           <CaretRight color={c.textDim} size={16} />
         </TouchableOpacity>
@@ -578,49 +632,84 @@ export default function SettingsModal({ visible, onClose }: Props) {
     </ScrollView>
   );
 
-  const renderInvite = () => (
+  const renderInvite = () => {
+    const emailById: Record<string, string> = {};
+    usersList.forEach((u: any) => { emailById[u.id] = u.email; });
+    const available = existingCodes.filter((co: any) => !co.usedBy);
+    return (
     <ScrollView style={s.form}>
       <Text style={s.hint}>{t('Genera codici monouso per invitare nuovi utenti. Ogni codice può essere usato una sola volta.', 'Generate one-time codes to invite new users. Each code can be used once.')}</Text>
-      <TouchableOpacity style={[s.saveBtn, { marginTop: 16 }]} onPress={generateInviteCode} disabled={generatingCode}>
-        <Key color={c.bg} size={18} weight="bold" />
-        <Text style={s.saveBtnText}>{generatingCode ? t('Generando...', 'Generating...') : t('Genera Codice', 'Generate Code')}</Text>
-      </TouchableOpacity>
-      {generatedCode && (
-        <View style={{ backgroundColor: c.card, borderRadius: 10, padding: 16, marginTop: 16, alignItems: 'center' }}>
-          <Text style={{ color: c.textDim, fontSize: 12, marginBottom: 6 }}>{t('Nuovo codice generato:', 'New code generated:')}</Text>
-          <Text style={{ color: c.primary, fontSize: 24, fontWeight: '800', letterSpacing: 3 }}>{generatedCode}</Text>
-          <TouchableOpacity onPress={() => { try { (Clipboard as any).setString(generatedCode); } catch {} }} style={{ marginTop: 8 }}>
-            <Text style={{ color: c.textDim, fontSize: 12 }}>{t('Tocca per copiare', 'Tap to copy')}</Text>
+      <Text style={{ color: c.textDim, fontSize: 12, marginTop: 10 }}>
+        {t('Codici disponibili', 'Available codes')}: <Text style={{ color: c.primary, fontWeight: '800' }}>{available.length}</Text>
+      </Text>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+        {[1, 5, 10].map(n => (
+          <TouchableOpacity key={n} style={[s.saveBtn, { flex: 1, marginTop: 0 }]} onPress={() => generateInviteCode(n)} disabled={generatingCode}>
+            <Key color={c.bg} size={16} weight="bold" />
+            <Text style={s.saveBtnText}>{generatingCode ? '…' : `+${n}`}</Text>
           </TouchableOpacity>
+        ))}
+      </View>
+      {generatedCodes.length > 0 && (
+        <View style={{ backgroundColor: c.bgCard, borderRadius: 10, padding: 16, marginTop: 16 }}>
+          <Text style={{ color: c.textDim, fontSize: 12, marginBottom: 8 }}>{t('Nuovi codici generati:', 'New codes generated:')}</Text>
+          {generatedCodes.map(code => (
+            <TouchableOpacity key={code} onPress={() => { try { (Clipboard as any).setString(code); } catch {} }} style={{ paddingVertical: 4 }}>
+              <Text style={{ color: c.primary, fontSize: 20, fontWeight: '800', letterSpacing: 3 }}>{code}</Text>
+            </TouchableOpacity>
+          ))}
+          <Text style={{ color: c.textDim, fontSize: 12, marginTop: 6 }}>{t('Tocca un codice per copiarlo', 'Tap a code to copy')}</Text>
         </View>
       )}
       {existingCodes.length > 0 && (
         <View style={{ marginTop: 20 }}>
-          <Text style={s.sectionLabel}>{t('Codici generati', 'Generated codes')}</Text>
+          <Text style={s.sectionLabel}>{t('Tutti i codici', 'All codes')}</Text>
           {existingCodes.map((code: any) => (
-            <View key={code.id} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.border }}>
-              <Text style={{ color: code.usedBy ? c.textDim : c.text, fontWeight: '700', fontFamily: 'monospace' }}>{code.code}</Text>
-              <Text style={{ color: code.usedBy ? '#e74c3c' : c.primary, fontSize: 12 }}>{code.usedBy ? t('Usato', 'Used') : t('Disponibile', 'Available')}</Text>
+            <View key={code.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: c.border }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: code.usedBy ? c.textDim : c.text, fontWeight: '700', fontFamily: 'monospace' }}>{code.code}</Text>
+                <Text style={{ color: code.usedBy ? '#e74c3c' : c.primary, fontSize: 11 }}>
+                  {code.usedBy ? `${t('Usato da', 'Used by')} ${emailById[code.usedBy] ?? ''}` : t('Disponibile', 'Available')}
+                </Text>
+              </View>
+              {!code.usedBy && (
+                <TouchableOpacity onPress={() => revokeInviteCode(code)} style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8 }}>
+                  <Trash color="#e74c3c" size={15} weight="bold" />
+                </TouchableOpacity>
+              )}
             </View>
           ))}
         </View>
       )}
     </ScrollView>
-  );
+    );
+  };
 
   const renderUsers = () => {
     const now = Date.now();
     const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
     const expiringSoon = usersList.filter((u: any) =>
-      u.role !== 'admin' &&
+      u.role === 'coach' &&
       !u.subscriptionExpired &&
       u.subscriptionExpiry != null &&
       (u.subscriptionExpiry - now) > 0 &&
       (u.subscriptionExpiry - now) < THIRTY_DAYS
     );
+    const roleLabel = (r: string) => r === 'superadmin' ? 'SUPER ADMIN' : r === 'admin' ? 'ADMIN' : 'COACH';
+    const roleColor = (r: string) => r === 'superadmin' ? '#f1c40f' : r === 'admin' ? '#9b59b6' : c.textDim;
+    const actionBtn = (label: string, color: string, onPress: () => void, disabled = false) => (
+      <TouchableOpacity onPress={onPress} disabled={disabled}
+        style={{ backgroundColor: color + '22', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, opacity: disabled ? 0.5 : 1 }}>
+        <Text style={{ color, fontSize: 12, fontWeight: '700' }}>{label}</Text>
+      </TouchableOpacity>
+    );
     return (
     <ScrollView style={s.form}>
-      <Text style={s.hint}>{t('Gestisci lo stato della licenza di ogni utente. Imposta data di scadenza e stato.', 'Manage each user\'s license. Set expiry date and status.')}</Text>
+      <Text style={s.hint}>
+        {isSuperAdmin
+          ? t('Sei il Super Admin: puoi gestire utenti, licenze, blocchi e ruoli admin.', 'You are the Super Admin: manage users, licenses, blocks and admin roles.')
+          : t('Gestisci licenze e blocchi degli account coach.', 'Manage coach licenses and blocks.')}
+      </Text>
       {expiringSoon.length > 0 && (
         <View style={{ backgroundColor: '#f39c1222', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#f39c12' }}>
           <Text style={{ color: '#f39c12', fontWeight: '700', fontSize: 13, marginBottom: 6 }}>
@@ -636,66 +725,75 @@ export default function SettingsModal({ visible, onClose }: Props) {
           })}
         </View>
       )}
+      {isSuperAdmin && (
+        <View style={{ backgroundColor: c.bgCard, borderRadius: 12, padding: 14, marginBottom: 14, borderWidth: 1, borderColor: '#f1c40f55' }}>
+          <Text style={s.sectionLabel}>{t('Promuovi ad admin (per email)', 'Promote to admin (by email)')}</Text>
+          <TextInput style={[s.input, { marginBottom: 10 }]} value={promoteEmail} onChangeText={setPromoteEmail}
+            placeholder="falco@misterprolab.it" placeholderTextColor={c.textDim} autoCapitalize="none" keyboardType="email-address" />
+          <TouchableOpacity style={[s.saveBtn, { marginTop: 0, opacity: promoting || !promoteEmail.trim() ? 0.6 : 1 }]}
+            onPress={promoteByEmail} disabled={promoting || !promoteEmail.trim()}>
+            <Crown color={c.bg} size={16} weight="bold" />
+            <Text style={s.saveBtnText}>{promoting ? t('Promozione...', 'Promoting...') : t('Promuovi ad Admin', 'Promote to Admin')}</Text>
+          </TouchableOpacity>
+          <Text style={s.hint}>{t('L\'utente deve essersi già registrato con un codice invito.', 'The user must already be registered with an invite code.')}</Text>
+        </View>
+      )}
       {usersLoading && <Text style={{ color: c.textDim, textAlign: 'center', marginTop: 20 }}>{t('Caricamento...', 'Loading...')}</Text>}
-      {usersList.filter(u => u.role !== 'admin').map((u: any) => {
+      {usersList.map((u: any) => {
         const isEditing = editingUserId === u.id;
         const expired = u.subscriptionExpired;
+        const isSelf = !!userEmail && u.email === userEmail;
+        const manageable = canManageUser(u) && !isSelf;
+        const busy = actionUserId === u.id;
         const expiryDate = u.subscriptionExpiry ? new Date(u.subscriptionExpiry).toLocaleDateString('it-IT') : '—';
-        const statusColor = u.subscriptionStatus === 'active' ? c.primary : u.subscriptionStatus === 'trial' ? '#f39c12' : '#e74c3c';
+        const statusColor = u.blocked ? '#e74c3c' : u.subscriptionStatus === 'active' ? c.primary : u.subscriptionStatus === 'trial' ? '#f39c12' : '#e74c3c';
         return (
-          <View key={u.id} style={{ backgroundColor: c.bgCard, borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: expired ? '#e74c3c44' : c.border }}>
+          <View key={u.id} style={{ backgroundColor: c.bgCard, borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: u.blocked ? '#e74c3c66' : expired ? '#e74c3c44' : c.border }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <View style={{ flex: 1 }}>
-                <Text style={{ color: c.text, fontWeight: '700', fontSize: 14 }}>{u.name || u.email}</Text>
+                <Text style={{ color: c.text, fontWeight: '700', fontSize: 14 }}>{u.name || u.email}{isSelf ? ` (${t('tu', 'you')})` : ''}</Text>
                 {u.name && <Text style={{ color: c.textDim, fontSize: 11, marginTop: 1 }}>{u.email}</Text>}
                 {u.teamName && <Text style={{ color: c.textDim, fontSize: 11 }}>{u.teamName}</Text>}
-                {u.plainPassword && (
-                  <Text style={{ color: c.textDim, fontSize: 11, marginTop: 2 }}>
-                    🔑 <Text style={{ color: c.text, fontFamily: 'monospace' }}>{u.plainPassword}</Text>
-                  </Text>
-                )}
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                  <View style={{ backgroundColor: statusColor + '22', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
-                    <Text style={{ color: statusColor, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' }}>{u.subscriptionStatus}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                  <View style={{ backgroundColor: roleColor(u.role) + '22', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
+                    <Text style={{ color: roleColor(u.role), fontSize: 11, fontWeight: '800' }}>{roleLabel(u.role)}</Text>
                   </View>
-                  <Text style={{ color: expired ? '#e74c3c' : c.textDim, fontSize: 11 }}>
-                    {expired ? '⚠ ' : ''}{t('Scade', 'Expires')}: {expiryDate}
-                  </Text>
+                  <View style={{ backgroundColor: statusColor + '22', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
+                    <Text style={{ color: statusColor, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' }}>{u.blocked ? t('Bloccato', 'Blocked') : u.subscriptionStatus}</Text>
+                  </View>
+                  {u.role === 'coach' && (
+                    <Text style={{ color: expired ? '#e74c3c' : c.textDim, fontSize: 11 }}>
+                      {expired ? '⚠ ' : ''}{t('Scade', 'Expires')}: {expiryDate}
+                    </Text>
+                  )}
                 </View>
               </View>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                <TouchableOpacity
-                  onPress={() => {
-                    if (isEditing) { setEditingUserId(null); return; }
-                    setEditingUserId(u.id);
-                    setEditStatusInput(u.subscriptionStatus ?? 'active');
-                    if (u.subscriptionExpiry) {
-                      const d = new Date(u.subscriptionExpiry);
-                      const yyyy = d.getFullYear();
-                      const mm = String(d.getMonth() + 1).padStart(2, '0');
-                      const dd = String(d.getDate()).padStart(2, '0');
-                      setEditExpiryInput(`${yyyy}-${mm}-${dd}`);
-                    } else {
-                      setEditExpiryInput('');
-                    }
-                  }}
-                  style={{ backgroundColor: isEditing ? c.border : c.primary + '22', borderRadius: 8, padding: 8 }}
-                >
-                  <Text style={{ color: isEditing ? c.textMuted : c.primary, fontSize: 12, fontWeight: '700' }}>
-                    {isEditing ? t('Annulla', 'Cancel') : t('Modifica', 'Edit')}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => confirmDeleteUser(u)}
-                  disabled={deletingUserId === u.id}
-                  style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8, opacity: deletingUserId === u.id ? 0.5 : 1 }}
-                >
-                  <Trash color="#e74c3c" size={16} weight="bold" />
-                </TouchableOpacity>
-              </View>
             </View>
+            {manageable && (
+              <View style={{ flexDirection: 'row', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+                {actionBtn(isEditing ? t('Annulla', 'Cancel') : t('Licenza', 'License'), c.primary, () => {
+                  if (isEditing) { setEditingUserId(null); return; }
+                  setEditingUserId(u.id);
+                  setEditStatusInput(u.subscriptionStatus ?? 'active');
+                  if (u.subscriptionExpiry) {
+                    const d = new Date(u.subscriptionExpiry);
+                    setEditExpiryInput(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+                  } else setEditExpiryInput('');
+                })}
+                {u.role === 'coach' && actionBtn(t('+12 mesi', '+12 months'), c.primary, () => extendSubscription(u), busy)}
+                {actionBtn(u.blocked ? t('Sblocca', 'Unblock') : t('Blocca', 'Block'), '#e67e22', () => toggleBlock(u), busy)}
+                {isSuperAdmin && u.role === 'coach' && actionBtn(t('Promuovi Admin', 'Make Admin'), '#9b59b6', () => changeRole(u, 'admin'), busy)}
+                {isSuperAdmin && u.role === 'admin' && actionBtn(t('Declassa Coach', 'Demote to Coach'), '#9b59b6', () => changeRole(u, 'coach'), busy)}
+                {isSuperAdmin && (
+                  <TouchableOpacity onPress={() => confirmDeleteUser(u)} disabled={deletingUserId === u.id}
+                    style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8, opacity: deletingUserId === u.id ? 0.5 : 1 }}>
+                    <Trash color="#e74c3c" size={16} weight="bold" />
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
 
-            {isEditing && (
+            {isEditing && manageable && (
               <View style={{ marginTop: 12, borderTopWidth: 1, borderTopColor: c.border, paddingTop: 12 }}>
                 <Text style={s.sectionLabel}>{t('Stato licenza', 'License status')}</Text>
                 <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
@@ -735,7 +833,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
           </View>
         );
       })}
-      {!usersLoading && usersList.filter(u => u.role !== 'admin').length === 0 && (
+      {!usersLoading && usersList.length === 0 && (
         <Text style={{ color: c.textDim, textAlign: 'center', marginTop: 32 }}>{t('Nessun utente registrato', 'No users registered')}</Text>
       )}
     </ScrollView>
@@ -751,7 +849,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
       case 'theme':     return t('Tema', 'Theme');
       case 'info':      return t('Informazioni', 'About');
       case 'invite':    return t('Codici Invito', 'Invite Codes');
-      case 'users':     return t('Utenti & Licenze', 'Users & Licenses');
+      case 'users':     return t('Pannello Admin', 'Admin Panel');
       default:          return t('Impostazioni', 'Settings');
     }
   };

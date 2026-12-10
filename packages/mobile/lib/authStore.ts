@@ -21,6 +21,14 @@ export function getRole(): string | null {
   try { return localStorage.getItem(ROLE_KEY); } catch { return null; }
 }
 
+export function isStaffRole(role: string | null | undefined): boolean {
+  return role === "admin" || role === "superadmin";
+}
+
+export function isSuperAdminRole(role: string | null | undefined): boolean {
+  return role === "superadmin";
+}
+
 export function getEmail(): string | null {
   if (Platform.OS !== "web") return null;
   try { return localStorage.getItem(EMAIL_KEY); } catch { return null; }
