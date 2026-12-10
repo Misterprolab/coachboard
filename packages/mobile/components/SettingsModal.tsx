@@ -108,6 +108,8 @@ export default function SettingsModal({ visible, onClose }: Props) {
   const [editStatusInput, setEditStatusInput] = useState('active');
   const [savingLicense, setSavingLicense] = useState(false);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [tempPasswordInfo, setTempPasswordInfo] = useState<{ userId: string; email: string; password: string } | null>(null);
+  const [tempCopied, setTempCopied] = useState(false);
 
   const loadUsers = async () => {
     setUsersLoading(true);
@@ -217,6 +219,41 @@ export default function SettingsModal({ visible, onClose }: Props) {
   const toggleBlock = (u: any) => userAction(u, () => fetch(`/api/admin/users/${u.id}/block`, {
     method: 'PUT', headers: authHeaders(), body: JSON.stringify({ blocked: !u.blocked }),
   }));
+
+  // Reset password assistito: genera una password temporanea da comunicare all'utente
+  // (la vecchia password smette di funzionare; al primo accesso dovrà cambiarla).
+  const resetPassword = (u: any) => {
+    const name = u.name || u.email;
+    const msg = t(
+      `Reimpostare la password di "${name}"?\n\nLa sua password attuale smetterà di funzionare. Riceverai una password temporanea da comunicargli: al primo accesso dovrà sceglierne una nuova.`,
+      `Reset the password for "${name}"?\n\nTheir current password will stop working. You will get a temporary password to share with them: at first sign-in they will have to choose a new one.`
+    );
+    const doReset = async () => {
+      setActionUserId(u.id);
+      try {
+        const res = await fetch(`/api/admin/users/${u.id}/reset-password`, {
+          method: 'POST', headers: authHeaders(), body: JSON.stringify({}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.temporaryPassword) {
+          setTempPasswordInfo({ userId: u.id, email: u.email, password: data.temporaryPassword });
+          setTempCopied(false);
+          loadUsers();
+        } else {
+          Alert.alert('Errore', data.error ?? t('Reset fallito', 'Reset failed'));
+        }
+      } catch { Alert.alert('Errore', t('Errore di rete', 'Network error')); }
+      finally { setActionUserId(null); }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(msg)) doReset();
+    } else {
+      Alert.alert(t('Reset password', 'Reset password'), msg, [
+        { text: t('Annulla', 'Cancel'), style: 'cancel' },
+        { text: t('Reimposta', 'Reset'), style: 'destructive', onPress: doReset },
+      ]);
+    }
+  };
 
   const changeRole = (u: any, role: 'admin' | 'coach') => userAction(u, () => fetch(`/api/admin/users/${u.id}/role`, {
     method: 'PUT', headers: authHeaders(), body: JSON.stringify({ role }),
@@ -373,8 +410,19 @@ export default function SettingsModal({ visible, onClose }: Props) {
       )}
 
       {Platform.OS === 'web' && userEmail && (
+        <TouchableOpacity style={[s.menuItem, { marginTop: 8, borderTopWidth: 1, borderTopColor: c.border }]} onPress={() => { onClose(); router.push('/change-password' as any); }}>
+          <View style={s.menuIcon}><Key color="#2980b9" size={20} weight="fill" /></View>
+          <View style={s.menuText}>
+            <Text style={s.menuTitle}>{t('Cambia password', 'Change password')}</Text>
+            <Text style={s.menuSub}>{t('Aggiorna la password del tuo account', 'Update your account password')}</Text>
+          </View>
+          <CaretRight color={c.textDim} size={16} />
+        </TouchableOpacity>
+      )}
+
+      {Platform.OS === 'web' && userEmail && (
         <TouchableOpacity
-          style={[s.menuItem, { marginTop: 8, borderTopWidth: 1, borderTopColor: c.border, opacity: resetLoading ? 0.5 : 1 }]}
+          style={[s.menuItem, { borderTopWidth: 1, borderTopColor: c.border, opacity: resetLoading ? 0.5 : 1 }]}
           onPress={handleResetSeason}
           disabled={resetLoading}
         >
@@ -746,6 +794,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
         const manageable = canManageUser(u) && !isSelf;
         const busy = actionUserId === u.id;
         const expiryDate = u.subscriptionExpiry ? new Date(u.subscriptionExpiry).toLocaleDateString('it-IT') : '—';
+        const tpInfo = tempPasswordInfo?.userId === u.id ? tempPasswordInfo : null;
         const statusColor = u.blocked ? '#e74c3c' : u.subscriptionStatus === 'active' ? c.primary : u.subscriptionStatus === 'trial' ? '#f39c12' : '#e74c3c';
         return (
           <View key={u.id} style={{ backgroundColor: c.bgCard, borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: u.blocked ? '#e74c3c66' : expired ? '#e74c3c44' : c.border }}>
@@ -766,6 +815,11 @@ export default function SettingsModal({ visible, onClose }: Props) {
                       {expired ? '⚠ ' : ''}{t('Scade', 'Expires')}: {expiryDate}
                     </Text>
                   )}
+                  {u.mustChangePassword && (
+                    <View style={{ backgroundColor: '#2980b922', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
+                      <Text style={{ color: '#2980b9', fontSize: 11, fontWeight: '700' }}>{t('Password da cambiare', 'Password to change')}</Text>
+                    </View>
+                  )}
                 </View>
               </View>
             </View>
@@ -782,6 +836,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
                 })}
                 {u.role === 'coach' && actionBtn(t('+12 mesi', '+12 months'), c.primary, () => extendSubscription(u), busy)}
                 {actionBtn(u.blocked ? t('Sblocca', 'Unblock') : t('Blocca', 'Block'), '#e67e22', () => toggleBlock(u), busy)}
+                {actionBtn(t('Reset password', 'Reset password'), '#2980b9', () => resetPassword(u), busy)}
                 {isSuperAdmin && u.role === 'coach' && actionBtn(t('Promuovi Admin', 'Make Admin'), '#9b59b6', () => changeRole(u, 'admin'), busy)}
                 {isSuperAdmin && u.role === 'admin' && actionBtn(t('Declassa Coach', 'Demote to Coach'), '#9b59b6', () => changeRole(u, 'coach'), busy)}
                 {isSuperAdmin && (
@@ -790,6 +845,24 @@ export default function SettingsModal({ visible, onClose }: Props) {
                     <Trash color="#e74c3c" size={16} weight="bold" />
                   </TouchableOpacity>
                 )}
+              </View>
+            )}
+
+            {tpInfo && (
+              <View style={{ marginTop: 12, backgroundColor: '#2980b914', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#2980b955' }}>
+                <Text style={{ color: c.textDim, fontSize: 12, marginBottom: 6 }}>
+                  {t('Password temporanea per', 'Temporary password for')} {tpInfo.email}:
+                </Text>
+                <TouchableOpacity onPress={() => { try { (Clipboard as any).setString(tpInfo.password); setTempCopied(true); } catch {} }} style={{ paddingVertical: 4 }}>
+                  <Text style={{ color: '#2980b9', fontSize: 22, fontWeight: '800', letterSpacing: 2 }}>{tpInfo.password}</Text>
+                </TouchableOpacity>
+                <Text style={{ color: c.textDim, fontSize: 12, marginTop: 4 }}>
+                  {tempCopied ? t('Copiata. ', 'Copied. ') : t('Tocca per copiarla. ', 'Tap to copy. ')}
+                  {t('Comunicarla all\'utente: dovrà cambiarla al primo accesso. Questa password non verrà mostrata di nuovo.', 'Share it with the user: they will have to change it at first sign-in. This password will not be shown again.')}
+                </Text>
+                <TouchableOpacity onPress={() => setTempPasswordInfo(null)} style={{ marginTop: 10, alignSelf: 'flex-start', backgroundColor: c.bgCard, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, borderWidth: 1, borderColor: c.border }}>
+                  <Text style={{ color: c.text, fontSize: 12, fontWeight: '700' }}>{t('Ho capito, chiudi', 'Got it, close')}</Text>
+                </TouchableOpacity>
               </View>
             )}
 

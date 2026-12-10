@@ -94,14 +94,17 @@ export default function LoginScreen() {
         subscriptionExpired: data.subscriptionExpired ?? false,
         subscriptionExpiry: data.subscriptionExpiry ?? null,
         subscriptionStatus: data.subscriptionStatus ?? "trial",
+        mustChangePassword: data.mustChangePassword ?? false,
       });
       qc.clear();
       await loadTheme();
+      // Password temporanea da reset admin: prima si cambia la password
+      const dest = data.mustChangePassword ? "/change-password" : "/";
       if (Platform.OS === "web") {
         window.scrollTo(0, 0);
-        window.location.href = "/";
+        window.location.href = dest;
       } else {
-        router.replace("/");
+        router.replace(dest as any);
       }
     } catch (e: any) {
       setError("Errore di rete. Riprova.");

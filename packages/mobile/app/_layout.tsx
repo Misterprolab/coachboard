@@ -9,7 +9,7 @@ import { useTheme } from "../lib/themeStore";
 import { useDbInit } from "../lib/useDbInit";
 import { View, Text, ActivityIndicator, Platform } from "react-native";
 import { isDbStub } from "../lib/db/client";
-import { isLoggedIn, getRole, clearAuth, isStaffRole } from "../lib/authStore";
+import { isLoggedIn, getRole, clearAuth, isStaffRole, mustChangePassword, setMustChangePassword } from "../lib/authStore";
 import appJson from "../app.json";
 
 // Hide web splash screen once React mounts
@@ -21,18 +21,20 @@ const queryClient = new QueryClient();
 const applicationId = appJson.expo.extra.applicationId ?? "";
 const hostname = applicationId ? `${applicationId}-mobile` : "localhost";
 
-// Verifica server-side se la subscription è scaduta
-async function checkSubscriptionServer(): Promise<boolean> {
+// Verifica server-side: subscription scaduta e/o cambio password obbligatorio
+async function checkSubscriptionServer(): Promise<{ expired: boolean; mustChange: boolean }> {
   try {
     const res = await fetch("/api/auth/me", {
       headers: { Authorization: `Bearer ${localStorage.getItem("cb_auth_token")}`, "Content-Type": "application/json" },
     });
-    if (res.status === 401 || res.status === 403) return true; // token non valido → tratta come expired
-    if (!res.ok) return false; // errore di rete → non fare nulla
+    if (res.status === 401 || res.status === 403) return { expired: true, mustChange: false }; // token non valido → tratta come expired
+    if (!res.ok) return { expired: false, mustChange: false }; // errore di rete → non fare nulla
     const data = await res.json();
-    return data.subscriptionExpired === true;
+    const mustChange = data.mustChangePassword === true;
+    setMustChangePassword(mustChange);
+    return { expired: data.subscriptionExpired === true, mustChange };
   } catch {
-    return false; // errore di rete → non bloccare
+    return { expired: false, mustChange: false }; // errore di rete → non bloccare
   }
 }
 
@@ -43,16 +45,17 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const routerRef = useRef(router);
   useEffect(() => { routerRef.current = router; }, [router]);
 
-  // Check server-side: chiama /api/auth/me e verifica subscriptionExpired
+  // Check server-side: chiama /api/auth/me e verifica scadenza e cambio password obbligatorio
   const checkExpiry = useCallback(async () => {
     if (Platform.OS !== "web") return;
     if (!isLoggedIn()) return;
-    if (isStaffRole(getRole())) return;
-    const expired = await checkSubscriptionServer();
-    if (expired) {
+    const { expired, mustChange } = await checkSubscriptionServer();
+    if (!isStaffRole(getRole()) && expired) {
       clearAuth();
       routerRef.current.replace("/login");
+      return;
     }
+    if (mustChange) routerRef.current.replace("/change-password" as any);
   }, []);
 
   // Timer: ogni 5 minuti controlla server-side
@@ -66,23 +69,33 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     if (Platform.OS !== "web") { setChecked(true); return; }
     const loggedIn = isLoggedIn();
     const inLoginPage = segments[0] === "login";
+    const inChangePasswordPage = segments[0] === "change-password";
 
     if (!loggedIn && !inLoginPage) {
       router.replace("/login");
       setChecked(true);
       return;
     } else if (loggedIn && inLoginPage) {
-      router.replace("/");
+      router.replace(mustChangePassword() ? ("/change-password" as any) : "/");
       setChecked(true);
       return;
     }
 
-    // Ad ogni navigazione: check server-side se loggato e non admin
-    if (loggedIn && !isStaffRole(getRole())) {
-      checkSubscriptionServer().then((expired) => {
-        if (expired) {
+    // Password temporanea (reset admin): finché non viene cambiata, si resta sulla schermata di cambio
+    if (loggedIn && mustChangePassword() && !inChangePasswordPage) {
+      router.replace("/change-password" as any);
+      setChecked(true);
+      return;
+    }
+
+    // Ad ogni navigazione: check server-side (scadenza per i coach, cambio password per tutti)
+    if (loggedIn) {
+      checkSubscriptionServer().then(({ expired, mustChange }) => {
+        if (!isStaffRole(getRole()) && expired) {
           clearAuth();
           router.replace("/login");
+        } else if (mustChange && !inChangePasswordPage) {
+          router.replace("/change-password" as any);
         }
         setChecked(true);
       });

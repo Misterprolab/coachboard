@@ -41,6 +41,15 @@ async function verifyToken(token: string): Promise<JwtPayload | null> {
   } catch { return null; }
 }
 
+// Password temporanea per il reset admin: 12 caratteri senza ambiguità visive (niente 0/O, 1/l/I).
+// Viene restituita una sola volta nella risposta e mai salvata né registrata nei log.
+function generateTemporaryPassword(): string {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
+}
+
 function extractToken(authHeader: string | undefined): string | null {
   if (!authHeader?.startsWith('Bearer ')) return null;
   return authHeader.slice(7);
@@ -139,6 +148,14 @@ async function runMigrations() {
   try {
     await db.$client.execute(`ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0`);
   } catch (_) { /* column already exists */ }
+  try {
+    await db.$client.execute(`ALTER TABLE users ADD COLUMN must_change_password INTEGER DEFAULT 0`);
+  } catch (_) { /* column already exists */ }
+  // Sicurezza: le password in chiaro non si salvano più. Azzeriamo quelle storiche:
+  // da ora valgono solo gli hash; chi dimentica la password la reimposta via reset admin.
+  try {
+    await db.$client.execute(`UPDATE users SET plain_password = NULL WHERE plain_password IS NOT NULL`);
+  } catch (_) { /* ignore */ }
   // Gerarchia admin: l'account proprietario (system-admin / prima ADMIN_EMAILS) diventa superadmin
   try {
     await db.$client.execute(`UPDATE users SET role='superadmin' WHERE id='system-admin'`);
@@ -189,6 +206,7 @@ const app = new Hono()
       token,
       role: user.role,
       email: user.email,
+      mustChangePassword: !!user.mustChangePassword,
       subscriptionStatus: subStatus,
       subscriptionExpiry: subExpiry,
       subscriptionExpired,
@@ -220,7 +238,8 @@ const app = new Hono()
       id: userId,
       email: email.toLowerCase().trim(),
       passwordHash: hash,
-      plainPassword: password,
+      // plainPassword NON viene più salvata: solo hash (sicurezza)
+      mustChangePassword: false,
       role,
       blocked: false,
       createdAt: now,
@@ -242,14 +261,32 @@ const app = new Hono()
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
       blocked: users.blocked,
+      mustChangePassword: users.mustChangePassword,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
     const subscriptionExpired = !isStaffRole(user.role) && !!user.subscriptionExpiry && now > user.subscriptionExpiry;
     return c.json({
       ...user,
+      mustChangePassword: !!user.mustChangePassword,
       subscriptionExpired,
     }, 200);
+  })
+  .post('/auth/change-password', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => ({} as any));
+    const currentPassword = String(body?.currentPassword ?? '');
+    const newPassword = String(body?.newPassword ?? '');
+    if (!currentPassword || !newPassword) return c.json({ error: 'Password attuale e nuova password richieste' }, 400);
+    if (newPassword.length < 8) return c.json({ error: 'La nuova password deve avere almeno 8 caratteri' }, 400);
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    if (!user) return c.json({ error: 'Utente non trovato' }, 404);
+    const valid = await Bun.password.verify(currentPassword, user.passwordHash);
+    if (!valid) return c.json({ error: 'Password attuale non corretta' }, 401);
+    if (newPassword === currentPassword) return c.json({ error: 'La nuova password deve essere diversa da quella attuale' }, 400);
+    const hash = await Bun.password.hash(newPassword);
+    await db.update(users).set({ passwordHash: hash, mustChangePassword: false, plainPassword: null }).where(eq(users.id, userId));
+    return c.json({ success: true, mustChangePassword: false }, 200);
   })
   .post('/auth/verify', async (c) => {
     const { token } = await c.req.json();
@@ -355,6 +392,7 @@ const app = new Hono()
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
       blocked: users.blocked,
+      mustChangePassword: users.mustChangePassword,
     }).from(users);
     const now = Date.now();
     const roleRank: Record<string, number> = { superadmin: 0, admin: 1, coach: 2 };
@@ -362,6 +400,7 @@ const app = new Hono()
       .map(u => ({
         ...u,
         blocked: !!u.blocked,
+        mustChangePassword: !!u.mustChangePassword,
         subscriptionExpired: !isStaffRole(u.role) && !!u.subscriptionExpiry && now > u.subscriptionExpiry,
       }))
       .sort((a, b) => (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -406,6 +445,22 @@ const app = new Hono()
     const blocked = body?.blocked === true;
     await db.update(users).set({ blocked }).where(eq(users.id, id));
     return c.json({ success: true, blocked }, 200);
+  })
+  // Reset password assistito: sostituisce la vecchia "password in chiaro da rileggere".
+  // Genera una password temporanea (restituita una sola volta, mai salvata in chiaro né nei log):
+  // l'admin la comunica all'utente, che al primo accesso è obbligato a cambiarla.
+  .post('/admin/users/:id/reset-password', authMiddleware, staffMiddleware, async (c) => {
+    const id = c.req.param('id');
+    if (id === c.get('userId')) return c.json({ error: 'Per la tua password usa "Cambia password" nelle impostazioni' }, 400);
+    const target = await loadTargetUser(id);
+    if (!target) return c.json({ error: 'Utente non trovato' }, 404);
+    if (!canManageTarget(c.get('userRole'), target.role)) {
+      return c.json({ error: 'Accesso negato: non puoi reimpostare la password di questo account' }, 403);
+    }
+    const temporaryPassword = generateTemporaryPassword();
+    const hash = await Bun.password.hash(temporaryPassword);
+    await db.update(users).set({ passwordHash: hash, mustChangePassword: true, plainPassword: null }).where(eq(users.id, id));
+    return c.json({ success: true, email: target.email, temporaryPassword }, 200);
   })
   // ─── SUPERADMIN: ruoli ─────────────────────────────────────────────────────
   .put('/admin/users/:id/role', authMiddleware, superadminMiddleware, async (c) => {
