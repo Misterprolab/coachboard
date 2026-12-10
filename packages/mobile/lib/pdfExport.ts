@@ -1,8 +1,9 @@
 /**
- * PDF Export — web-only via print dialog
- * On iOS Safari: Share → "Salva come PDF"
- * On desktop: direct PDF print
+ * PDF Export — generates a real PDF file client-side (html2pdf.js on web,
+ * expo-print on native) and downloads/shares it. The old browser-print flow
+ * is kept only as a last-resort fallback if PDF generation fails.
  */
+import { Platform } from "react-native";
 
 export interface PdfHeader {
   teamName: string;
@@ -287,7 +288,7 @@ export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
     ${match.notes ? `<div class="notes-label">Note</div><div class="notes-box">${match.notes}</div>` : ""}
   </body></html>`;
 
-  _printHtml(html);
+  _printHtml(html, `Foglio Partita vs ${match.opponent}`);
 }
 
 // ─── Seduta di allenamento ────────────────────────────────────────────────────
@@ -334,7 +335,7 @@ export function exportSessionPdf(header: PdfHeader, session: SessionPdfData) {
     <div class="total-bar">⏱ Durata totale: <strong>${session.duration} min</strong></div>
   </body></html>`;
 
-  _printHtml(html);
+  _printHtml(html, `Seduta - ${session.title}`);
 }
 
 // ─── Convocazione ─────────────────────────────────────────────────────────────
@@ -379,7 +380,7 @@ export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData
     ${data.notes ? `<div class="notes-label">Note</div><div class="notes-box">${data.notes}</div>` : ""}
   </body></html>`;
 
-  _printHtml(html);
+  _printHtml(html, `Convocazione vs ${data.opponent}`);
 }
 
 // ─── Fit-to-one-page (A4) ─────────────────────────────────────────────────────
@@ -499,7 +500,7 @@ export function exportRosterPdf(header: PdfHeader, data: RosterPdfData) {
     ${FIT_PAGE_SCRIPT}
   </body></html>`;
 
-  _printHtml(html);
+  _printHtml(html, `Rosa ${header.teamName || "MisterProLab"}`);
 }
 
 // ─── Campo tattico ─────────────────────────────────────────────────────────────
@@ -513,7 +514,7 @@ export function exportTacticalPdf(header: PdfHeader, data: TacticalPdfData) {
     ${headerHtml({ ...header, title: data.boardName || "Campo Tattico" })}
     <div class="pitch-wrap">${data.svgContent}</div>
   </body></html>`;
-  _printHtml(html);
+  _printHtml(html, data.boardName || "Campo Tattico");
 }
 
 // ─── Core print ───────────────────────────────────────────────────────────────
@@ -593,7 +594,131 @@ function _showIOSViewer(html: string) {
   if (doc) { doc.open(); doc.write(html); doc.close(); }
 }
 
-function _printHtml(html: string) {
+// ─── Real PDF generation ──────────────────────────────────────────────────────
+function _safeFilename(name: string): string {
+  const clean = name.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() || "CoachBoard";
+  return clean.toLowerCase().endsWith(".pdf") ? clean : `${clean}.pdf`;
+}
+
+function _titleFromHtml(html: string): string {
+  const m = html.match(/<title>([^<]*)<\/title>/i);
+  return (m?.[1] ?? "CoachBoard").trim() || "CoachBoard";
+}
+
+// Same scaling as FIT_PAGE_SCRIPT, run directly on the off-screen render
+// (scripts inserted via innerHTML never execute).
+function _fitToOnePage(root: HTMLElement) {
+  const el = root.querySelector("#fitpage") as HTMLElement | null;
+  if (!el) return;
+  el.style.transform = "none";
+  el.style.width = `${FIT_W}px`;
+  if (el.scrollHeight <= FIT_H) return;
+  for (let s = 0.99; s >= 0.3; s -= 0.01) {
+    el.style.width = `${Math.floor(FIT_W / s)}px`;
+    el.style.transform = `scale(${s})`;
+    if (el.scrollHeight * s <= FIT_H) return;
+  }
+}
+
+async function _waitForImages(root: HTMLElement, timeoutMs = 3000) {
+  const imgs = Array.from(root.querySelectorAll("img"));
+  await Promise.race([
+    Promise.all(imgs.map(img => img.complete && img.naturalWidth > 0
+      ? Promise.resolve()
+      : new Promise<void>(res => { img.onload = () => res(); img.onerror = () => res(); }))),
+    new Promise<void>(res => setTimeout(res, timeoutMs)),
+  ]);
+  try { await (document as any).fonts?.ready; } catch {}
+}
+
+async function _generatePdfBlobWeb(html: string, filename: string): Promise<Blob> {
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const css = Array.from(parsed.querySelectorAll("style")).map(s => s.textContent ?? "").join("\n")
+    .replace(/(^|[}\s])body\s*\{/g, "$1.cb-pdf-root {");
+  const isFit = !!parsed.querySelector("#fitpage");
+  const width = isFit ? FIT_W : 794;
+
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;left:-10000px;top:0;background:#fff;z-index:-1";
+  const style = document.createElement("style");
+  style.textContent = css;
+  const root = document.createElement("div");
+  root.className = "cb-pdf-root";
+  root.style.cssText = `width:${width}px;background:#fff`;
+  root.innerHTML = parsed.body.innerHTML;
+  host.appendChild(style);
+  host.appendChild(root);
+  document.body.appendChild(host);
+  try {
+    await _waitForImages(root);
+    _fitToOnePage(root);
+    await new Promise(res => setTimeout(res, 150));
+    // @ts-ignore - html2pdf.js ships no TypeScript types
+    const html2pdf = (await import("html2pdf.js")).default;
+    const blob: Blob = await html2pdf().set({
+      filename,
+      margin: isFit ? [10, 10, 10, 10] : [8, 8, 8, 8],
+      image: { type: "jpeg", quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true, logging: false, width, windowWidth: width },
+      jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
+      pagebreak: { mode: ["css", "legacy"] },
+    }).from(root).outputPdf("blob");
+    if (!blob || blob.size === 0) throw new Error("Empty PDF");
+    return blob;
+  } finally {
+    try { document.body.removeChild(host); } catch {}
+  }
+}
+
+async function _deliverPdfWeb(blob: Blob, filename: string) {
+  const file = new File([blob], filename, { type: "application/pdf" });
+  const nav = navigator as any;
+  const standalone = typeof window !== "undefined" && window.matchMedia?.("(display-mode: standalone)").matches;
+  if ((_isIOS() || standalone) && typeof nav.canShare === "function" && nav.canShare({ files: [file] })) {
+    try {
+      await nav.share({ files: [file], title: filename });
+      return;
+    } catch (e: any) {
+      if (e?.name === "AbortError") return; // user dismissed the share sheet
+      // fall through to open/download
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  if (_isIOS()) {
+    const w = window.open(url, "_blank");
+    if (w) { setTimeout(() => URL.revokeObjectURL(url), 60000); return; }
+  }
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function _exportPdfNative(html: string) {
+  const Print = await import("expo-print");
+  const Sharing = await import("expo-sharing");
+  const { uri } = await Print.printToFileAsync({ html });
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(uri, { mimeType: "application/pdf", dialogTitle: "Condividi PDF" });
+  }
+}
+
+function _printHtml(html: string, filename?: string) {
+  const name = _safeFilename(filename || _titleFromHtml(html));
+  if (Platform.OS !== "web") {
+    _exportPdfNative(html).catch(() => { /* native fallback: nothing else available */ });
+    return;
+  }
+  if (typeof window === "undefined") return;
+  _generatePdfBlobWeb(html, name)
+    .then(blob => _deliverPdfWeb(blob, name))
+    .catch(() => _printHtmlLegacy(html));
+}
+
+function _printHtmlLegacy(html: string) {
   if (typeof window === "undefined") return;
   if (_isIOS()) { _showIOSViewer(html); return; }
   // Inject close bar after <body>
