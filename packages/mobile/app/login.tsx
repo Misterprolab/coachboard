@@ -1,8 +1,8 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   View, Text, TextInput, TouchableOpacity,
   StyleSheet, ActivityIndicator, KeyboardAvoidingView,
-  Platform, ScrollView, Alert, Image,
+  Platform, ScrollView, Image, Linking,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { setAuth } from "../lib/authStore";
@@ -10,6 +10,36 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "../lib/themeStore";
 
 type Mode = "login" | "register";
+
+const INSTAGRAM_URL = "https://www.instagram.com/misterprolab/";
+
+const FEATURES: Array<{ icon: string; title: string; text: string }> = [
+  {
+    icon: "📚",
+    title: "130+ esercitazioni",
+    text: "Una libreria completa in 7 categorie, pronta da usare in ogni seduta.",
+  },
+  {
+    icon: "👥",
+    title: "Gestione rosa",
+    text: "Giocatori, ruoli e schede sempre in ordine, esportabili in PDF.",
+  },
+  {
+    icon: "🗓️",
+    title: "Sedute di allenamento",
+    text: "Costruisci la seduta con le esercitazioni in ordine e i tempi giusti.",
+  },
+  {
+    icon: "⚽",
+    title: "Partite e statistiche",
+    text: "Convocazioni, formazione, gol, cambi, cartellini, voti e statistiche per giocatore.",
+  },
+  {
+    icon: "🎯",
+    title: "Campo tattico",
+    text: "Disegna schemi e movimenti con frecce, direttamente in app.",
+  },
+];
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -21,6 +51,14 @@ export default function LoginScreen() {
   const [inviteCode, setInviteCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const authY = useRef(0);
+
+  const goToAuth = (m: Mode) => {
+    setMode(m);
+    setError(null);
+    scrollRef.current?.scrollTo({ y: Math.max(authY.current - 16, 0), animated: true });
+  };
 
   const handleSubmit = async () => {
     setError(null);
@@ -77,21 +115,91 @@ export default function LoginScreen() {
       style={styles.container}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {/* Logo/Brand */}
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* ── Hero ── */}
         <View style={styles.brand}>
           <Image
-            source={require('../assets/logo.png')}
+            source={require("../assets/logo.png")}
             style={styles.logoImage}
             resizeMode="contain"
           />
           <Text style={styles.appName}>CoachBoard</Text>
-          <Text style={styles.tagline}>La tua piattaforma di allenamento</Text>
+          <Text style={styles.heroTitle}>Allenare i dilettanti{"\n"}come professionisti</Text>
+          <Text style={styles.tagline}>
+            La piattaforma di MisterProLab per organizzare rosa, sedute e partite
+            con il metodo dei grandi allenatori.
+          </Text>
+          <View style={styles.heroCtas}>
+            <TouchableOpacity style={styles.ctaGold} onPress={() => goToAuth("register")}>
+              <Text style={styles.ctaGoldText}>Prova gratuita 15 giorni</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.ctaOutline} onPress={() => goToAuth("login")}>
+              <Text style={styles.ctaOutlineText}>Accedi</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Card */}
-        <View style={styles.card}>
-          {/* Tabs */}
+        {/* ── Features ── */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Cosa trovi in CoachBoard</Text>
+          {FEATURES.map((f) => (
+            <View key={f.title} style={styles.featureRow}>
+              <Text style={styles.featureIcon}>{f.icon}</Text>
+              <View style={styles.featureBody}>
+                <Text style={styles.featureTitle}>{f.title}</Text>
+                <Text style={styles.featureText}>{f.text}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {/* ── Pricing ── */}
+        <View style={styles.priceCard}>
+          <Text style={styles.priceKicker}>PREZZO SEMPLICE, TUTTO INCLUSO</Text>
+          <Text style={styles.priceMain}>15 giorni gratis</Text>
+          <Text style={styles.priceSub}>poi 15€/anno — meno di un caffè al mese</Text>
+          <Text style={styles.priceNote}>
+            Prova gratuita immediata alla registrazione. Nessun pagamento richiesto
+            per iniziare la prova.
+          </Text>
+        </View>
+
+        {/* ── Invite code path ── */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Come ottenere il codice invito</Text>
+          <Text style={styles.inviteIntro}>
+            CoachBoard è riservata agli allenatori della community MisterProLab:
+            per registrarti serve un codice invito personale, valido una sola volta.
+          </Text>
+          <View style={styles.stepRow}>
+            <View style={styles.stepNum}><Text style={styles.stepNumText}>1</Text></View>
+            <Text style={styles.stepText}>Segui <Text style={styles.stepBold}>@misterprolab</Text> su Instagram</Text>
+          </View>
+          <View style={styles.stepRow}>
+            <View style={styles.stepNum}><Text style={styles.stepNumText}>2</Text></View>
+            <Text style={styles.stepText}>Commenta <Text style={styles.stepBold}>COACH</Text> sotto un post, oppure scrivi in DM</Text>
+          </View>
+          <View style={styles.stepRow}>
+            <View style={styles.stepNum}><Text style={styles.stepNumText}>3</Text></View>
+            <Text style={styles.stepText}>Ricevi il tuo codice in DM e registrati qui sotto</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.ctaGold}
+            onPress={() => Linking.openURL(INSTAGRAM_URL)}
+          >
+            <Text style={styles.ctaGoldText}>Richiedi il codice invito su Instagram</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ── Auth card ── */}
+        <View
+          style={styles.card}
+          onLayout={(e) => { authY.current = e.nativeEvent.layout.y; }}
+        >
           <View style={styles.tabs}>
             <TouchableOpacity
               style={[styles.tab, mode === "login" && styles.tabActive]}
@@ -103,11 +211,10 @@ export default function LoginScreen() {
               style={[styles.tab, mode === "register" && styles.tabActive]}
               onPress={() => { setMode("register"); setError(null); }}
             >
-              <Text style={[styles.tabText, mode === "register" && styles.tabTextActive]}>Registrati</Text>
+              <Text style={[styles.tabText, mode === "register" && styles.tabTextActive]}>Registrati con codice invito</Text>
             </TouchableOpacity>
           </View>
 
-          {/* Fields */}
           <View style={styles.fields}>
             <Text style={styles.label}>Username o Email</Text>
             <TextInput
@@ -143,19 +250,21 @@ export default function LoginScreen() {
                   placeholderTextColor="#4a5e4f"
                   autoCapitalize="characters"
                 />
-                <Text style={styles.hint}>Hai bisogno di un codice invito per registrarti.</Text>
+                <Text style={styles.hint}>
+                  Non hai ancora il codice? Richiedilo su Instagram a @misterprolab
+                  (commenta COACH o scrivi in DM). La prova gratuita di 15 giorni
+                  parte subito dopo la registrazione.
+                </Text>
               </>
             )}
           </View>
 
-          {/* Error */}
           {error && (
             <View style={styles.errorBox}>
               <Text style={styles.errorText}>{error}</Text>
             </View>
           )}
 
-          {/* Submit */}
           <TouchableOpacity
             style={[styles.btn, loading && styles.btnDisabled]}
             onPress={handleSubmit}
@@ -165,11 +274,13 @@ export default function LoginScreen() {
               <ActivityIndicator color="#fff" />
             ) : (
               <Text style={styles.btnText}>
-                {mode === "login" ? "Accedi" : "Crea Account"}
+                {mode === "login" ? "Accedi" : "Crea Account — prova gratuita 15 giorni"}
               </Text>
             )}
           </TouchableOpacity>
         </View>
+
+        <Text style={styles.footer}>MisterProLab — Allenare i dilettanti come professionisti</Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -182,13 +293,16 @@ const styles = StyleSheet.create({
   },
   scroll: {
     flexGrow: 1,
-    justifyContent: "center",
     alignItems: "center",
     padding: 24,
+    paddingTop: 40,
+    paddingBottom: 40,
   },
   brand: {
     alignItems: "center",
-    marginBottom: 36,
+    marginBottom: 32,
+    width: "100%",
+    maxWidth: 520,
   },
   logoImage: {
     width: 100,
@@ -196,22 +310,175 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   appName: {
-    fontSize: 28,
-    fontWeight: "700",
+    fontSize: 30,
+    fontWeight: "800",
     color: "#e8f5e9",
     letterSpacing: 1,
   },
+  heroTitle: {
+    fontSize: 24,
+    fontWeight: "800",
+    color: "#D4AF37",
+    textAlign: "center",
+    marginTop: 10,
+    lineHeight: 30,
+  },
   tagline: {
-    fontSize: 14,
-    color: "#6a9b72",
+    fontSize: 15,
+    color: "#9fc7a6",
+    marginTop: 10,
+    textAlign: "center",
+    lineHeight: 21,
+  },
+  heroCtas: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 20,
+    flexWrap: "wrap",
+    justifyContent: "center",
+  },
+  ctaGold: {
+    backgroundColor: "#D4AF37",
+    borderRadius: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 20,
+    alignItems: "center",
+    marginTop: 16,
+  },
+  ctaGoldText: {
+    color: "#0d1f13",
+    fontWeight: "800",
+    fontSize: 15,
+  },
+  ctaOutline: {
+    borderWidth: 1,
+    borderColor: "#2ecc71",
+    borderRadius: 10,
+    paddingVertical: 13,
+    paddingHorizontal: 20,
+    alignItems: "center",
+    marginTop: 16,
+  },
+  ctaOutlineText: {
+    color: "#2ecc71",
+    fontWeight: "700",
+    fontSize: 15,
+  },
+  section: {
+    width: "100%",
+    maxWidth: 520,
+    marginBottom: 28,
+  },
+  sectionTitle: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: "#e8f5e9",
+    marginBottom: 14,
+  },
+  featureRow: {
+    flexDirection: "row",
+    gap: 12,
+    backgroundColor: "#132a1a",
+    borderWidth: 1,
+    borderColor: "#1e4029",
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 10,
+  },
+  featureIcon: {
+    fontSize: 22,
+  },
+  featureBody: {
+    flex: 1,
+  },
+  featureTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#e8f5e9",
+    marginBottom: 3,
+  },
+  featureText: {
+    fontSize: 13.5,
+    color: "#9fc7a6",
+    lineHeight: 19,
+  },
+  priceCard: {
+    width: "100%",
+    maxWidth: 520,
+    backgroundColor: "#0E5A3C",
+    borderWidth: 1,
+    borderColor: "#D4AF37",
+    borderRadius: 16,
+    padding: 22,
+    alignItems: "center",
+    marginBottom: 28,
+  },
+  priceKicker: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#D4AF37",
+    letterSpacing: 1.2,
+  },
+  priceMain: {
+    fontSize: 30,
+    fontWeight: "900",
+    color: "#ffffff",
+    marginTop: 8,
+  },
+  priceSub: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#e8f5e9",
     marginTop: 4,
+  },
+  priceNote: {
+    fontSize: 13,
+    color: "#cfe8d4",
+    textAlign: "center",
+    marginTop: 10,
+    lineHeight: 19,
+  },
+  inviteIntro: {
+    fontSize: 14,
+    color: "#9fc7a6",
+    lineHeight: 20,
+    marginBottom: 14,
+  },
+  stepRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginBottom: 12,
+  },
+  stepNum: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#D4AF37",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepNumText: {
+    color: "#0d1f13",
+    fontWeight: "900",
+    fontSize: 15,
+  },
+  stepText: {
+    flex: 1,
+    fontSize: 14.5,
+    color: "#e8f5e9",
+    lineHeight: 20,
+  },
+  stepBold: {
+    fontWeight: "800",
+    color: "#D4AF37",
   },
   card: {
     backgroundColor: "#132a1a",
     borderRadius: 16,
     padding: 24,
     width: "100%",
-    maxWidth: 400,
+    maxWidth: 460,
     borderWidth: 1,
     borderColor: "#1e4029",
   },
@@ -225,6 +492,7 @@ const styles = StyleSheet.create({
   tab: {
     flex: 1,
     paddingVertical: 8,
+    paddingHorizontal: 4,
     alignItems: "center",
     borderRadius: 6,
   },
@@ -234,7 +502,8 @@ const styles = StyleSheet.create({
   tabText: {
     color: "#6a9b72",
     fontWeight: "600",
-    fontSize: 14,
+    fontSize: 13,
+    textAlign: "center",
   },
   tabTextActive: {
     color: "#0d1f13",
@@ -261,9 +530,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   hint: {
-    color: "#4a5e4f",
-    fontSize: 12,
-    marginTop: 4,
+    color: "#7ba583",
+    fontSize: 12.5,
+    marginTop: 6,
+    lineHeight: 18,
   },
   errorBox: {
     backgroundColor: "#3a1515",
@@ -291,6 +561,13 @@ const styles = StyleSheet.create({
   btnText: {
     color: "#0d1f13",
     fontWeight: "700",
-    fontSize: 16,
+    fontSize: 15,
+    textAlign: "center",
+  },
+  footer: {
+    color: "#4a5e4f",
+    fontSize: 12,
+    marginTop: 28,
+    textAlign: "center",
   },
 });
