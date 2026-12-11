@@ -235,3 +235,32 @@ export async function importTacticalSchemes(schemes: any[]) {
 export async function resetSeason() {
   return apiDelete("/season");
 }
+
+// ─── FASE 3: COPIA PARTITA / COMANDI / PRESENZE / IMPORT ROSA ────────────────
+export async function getPreviousMatchCandidate(matchId: string) {
+  return apiGet(`/matches/${matchId}/previous-candidate`);
+}
+export async function copyFromPreviousMatch(matchId: string, fromMatchId?: string) {
+  return apiPost(`/matches/${matchId}/copy-from-previous`, fromMatchId ? { fromMatchId } : {});
+}
+export async function getComandi(matchId: string) {
+  return apiGet(`/matches/${matchId}/comandi`);
+}
+export async function saveComandi(matchId: string, data: { assignments: Record<string, string[]>; rowNotes: Record<string, string>; matchNotes: string | null }) {
+  return apiPut(`/matches/${matchId}/comandi`, data);
+}
+export async function getSessionAttendance(sessionId: string) {
+  return apiGet(`/sessions/${sessionId}/attendance`);
+}
+export async function saveSessionAttendance(sessionId: string, entries: { playerId: string; status: string | null }[]) {
+  return apiPut(`/sessions/${sessionId}/attendance`, { entries });
+}
+export async function getAttendanceStats() {
+  return apiGet("/stats/attendance");
+}
+export async function previewRosterImport(text: string) {
+  return apiPost("/players/import/preview", { text });
+}
+export async function importRosterPlayers(rows: { name: string; number: number | null; role: string }[]) {
+  return apiPost("/players/import", { rows });
+}
