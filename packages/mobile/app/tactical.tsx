@@ -15,6 +15,8 @@ import { exportTacticalPdf } from "../lib/pdfExport";
 import { useProfile } from "../lib/profile";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { createExercise as dbCreateExercise } from "../lib/db/queries";
+import { saveScheme, type TacticalScheme } from "../lib/tacticalSync";
+import { DotsThreeVertical } from "phosphor-react-native";
 import { useDiagramStore } from "../lib/diagramStore";
 import Svg, { Circle, Line, Rect, Path, G } from "react-native-svg";
 import { showToast } from "../lib/toastStore";
@@ -98,11 +100,11 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.38, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.62, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.85, y: 0.76, label: "TS",  color: "#3498db" },
-      { x: 0.25, y: 0.55, label: "MCB", color: "#f1c40f" },
-      { x: 0.50, y: 0.50, label: "MC",  color: "#f1c40f" },
-      { x: 0.75, y: 0.55, label: "MCO", color: "#f1c40f" },
+      { x: 0.25, y: 0.55, label: "MCD", color: "#f1c40f" },
+      { x: 0.50, y: 0.50, label: "CC",  color: "#f1c40f" },
+      { x: 0.75, y: 0.55, label: "TRQ", color: "#f1c40f" },
       { x: 0.18, y: 0.26, label: "ES",  color: "#e74c3c" },
-      { x: 0.50, y: 0.20, label: "AC",  color: "#e74c3c" },
+      { x: 0.50, y: 0.20, label: "PC",  color: "#e74c3c" },
       { x: 0.82, y: 0.26, label: "ED",  color: "#e74c3c" },
     ],
   },
@@ -115,11 +117,11 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.62, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.85, y: 0.76, label: "TS",  color: "#3498db" },
       { x: 0.12, y: 0.53, label: "ED",  color: "#f1c40f" },
-      { x: 0.38, y: 0.53, label: "MCB", color: "#f1c40f" },
-      { x: 0.62, y: 0.53, label: "MC",  color: "#f1c40f" },
+      { x: 0.38, y: 0.53, label: "MCD", color: "#f1c40f" },
+      { x: 0.62, y: 0.53, label: "CC",  color: "#f1c40f" },
       { x: 0.88, y: 0.53, label: "ES",  color: "#f1c40f" },
-      { x: 0.35, y: 0.24, label: "AT",  color: "#e74c3c" },
-      { x: 0.65, y: 0.24, label: "AT",  color: "#e74c3c" },
+      { x: 0.35, y: 0.24, label: "PC",  color: "#e74c3c" },
+      { x: 0.65, y: 0.24, label: "PC",  color: "#e74c3c" },
     ],
   },
   "4-2-3-1": {
@@ -130,12 +132,12 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.38, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.62, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.85, y: 0.76, label: "TS",  color: "#3498db" },
-      { x: 0.35, y: 0.60, label: "MCB", color: "#f1c40f" },
-      { x: 0.65, y: 0.60, label: "MCB", color: "#f1c40f" },
+      { x: 0.35, y: 0.60, label: "MCD", color: "#f1c40f" },
+      { x: 0.65, y: 0.60, label: "MCD", color: "#f1c40f" },
       { x: 0.15, y: 0.40, label: "ED",  color: "#e67e22" },
       { x: 0.50, y: 0.38, label: "TRQ", color: "#e67e22" },
       { x: 0.85, y: 0.40, label: "ES",  color: "#e67e22" },
-      { x: 0.50, y: 0.19, label: "AC",  color: "#e74c3c" },
+      { x: 0.50, y: 0.19, label: "PC",  color: "#e74c3c" },
     ],
   },
   "3-5-2": {
@@ -145,13 +147,13 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.25, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.50, y: 0.79, label: "DC",  color: "#3498db" },
       { x: 0.75, y: 0.76, label: "DC",  color: "#3498db" },
-      { x: 0.08, y: 0.55, label: "CE",  color: "#f1c40f" },
-      { x: 0.30, y: 0.52, label: "MCB", color: "#f1c40f" },
-      { x: 0.50, y: 0.50, label: "MC",  color: "#f1c40f" },
-      { x: 0.70, y: 0.52, label: "MCO", color: "#f1c40f" },
-      { x: 0.92, y: 0.55, label: "CE",  color: "#f1c40f" },
-      { x: 0.35, y: 0.24, label: "AT",  color: "#e74c3c" },
-      { x: 0.65, y: 0.24, label: "AT",  color: "#e74c3c" },
+      { x: 0.08, y: 0.55, label: "ALA-S",  color: "#f1c40f" },
+      { x: 0.30, y: 0.52, label: "MCD", color: "#f1c40f" },
+      { x: 0.50, y: 0.50, label: "CC",  color: "#f1c40f" },
+      { x: 0.70, y: 0.52, label: "TRQ", color: "#f1c40f" },
+      { x: 0.92, y: 0.55, label: "ALA-D",  color: "#f1c40f" },
+      { x: 0.35, y: 0.24, label: "PC",  color: "#e74c3c" },
+      { x: 0.65, y: 0.24, label: "PC",  color: "#e74c3c" },
     ],
   },
   "3-4-3": {
@@ -161,12 +163,12 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.25, y: 0.76, label: "DC",  color: "#3498db" },
       { x: 0.50, y: 0.79, label: "DC",  color: "#3498db" },
       { x: 0.75, y: 0.76, label: "DC",  color: "#3498db" },
-      { x: 0.08, y: 0.55, label: "CE",  color: "#f1c40f" },
-      { x: 0.38, y: 0.53, label: "MCB", color: "#f1c40f" },
-      { x: 0.62, y: 0.53, label: "MCO", color: "#f1c40f" },
-      { x: 0.92, y: 0.55, label: "CE",  color: "#f1c40f" },
+      { x: 0.08, y: 0.55, label: "ALA-S",  color: "#f1c40f" },
+      { x: 0.38, y: 0.53, label: "MCD", color: "#f1c40f" },
+      { x: 0.62, y: 0.53, label: "TRQ", color: "#f1c40f" },
+      { x: 0.92, y: 0.55, label: "ALA-D",  color: "#f1c40f" },
       { x: 0.18, y: 0.24, label: "ES",  color: "#e74c3c" },
-      { x: 0.50, y: 0.19, label: "AC",  color: "#e74c3c" },
+      { x: 0.50, y: 0.19, label: "PC",  color: "#e74c3c" },
       { x: 0.82, y: 0.24, label: "ED",  color: "#e74c3c" },
     ],
   },
@@ -178,28 +180,28 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.38, y: 0.77, label: "DC",  color: "#3498db" },
       { x: 0.62, y: 0.77, label: "DC",  color: "#3498db" },
       { x: 0.85, y: 0.77, label: "TS",  color: "#3498db" },
-      { x: 0.50, y: 0.64, label: "MED", color: "#9b59b6" },
+      { x: 0.50, y: 0.64, label: "MCD", color: "#9b59b6" },
       { x: 0.10, y: 0.46, label: "ED",  color: "#f1c40f" },
-      { x: 0.36, y: 0.44, label: "MC",  color: "#f1c40f" },
-      { x: 0.64, y: 0.44, label: "MCO", color: "#f1c40f" },
+      { x: 0.36, y: 0.44, label: "CC",  color: "#f1c40f" },
+      { x: 0.64, y: 0.44, label: "TRQ", color: "#f1c40f" },
       { x: 0.90, y: 0.46, label: "ES",  color: "#f1c40f" },
-      { x: 0.50, y: 0.21, label: "AC",  color: "#e74c3c" },
+      { x: 0.50, y: 0.21, label: "PC",  color: "#e74c3c" },
     ],
   },
   "5-3-2": {
     label: "5-3-2",
     positions: [
       { x: 0.50, y: 0.91, label: "POR", color: "#1abc9c" },
-      { x: 0.08, y: 0.73, label: "CE",  color: "#3498db" },
+      { x: 0.08, y: 0.73, label: "ALA-S",  color: "#3498db" },
       { x: 0.28, y: 0.77, label: "DC",  color: "#3498db" },
       { x: 0.50, y: 0.79, label: "DC",  color: "#3498db" },
       { x: 0.72, y: 0.77, label: "DC",  color: "#3498db" },
-      { x: 0.92, y: 0.73, label: "CE",  color: "#3498db" },
-      { x: 0.25, y: 0.52, label: "MCB", color: "#f1c40f" },
-      { x: 0.50, y: 0.50, label: "MC",  color: "#f1c40f" },
-      { x: 0.75, y: 0.52, label: "MCO", color: "#f1c40f" },
-      { x: 0.35, y: 0.24, label: "AT",  color: "#e74c3c" },
-      { x: 0.65, y: 0.24, label: "AT",  color: "#e74c3c" },
+      { x: 0.92, y: 0.73, label: "ALA-D",  color: "#3498db" },
+      { x: 0.25, y: 0.52, label: "MCD", color: "#f1c40f" },
+      { x: 0.50, y: 0.50, label: "CC",  color: "#f1c40f" },
+      { x: 0.75, y: 0.52, label: "TRQ", color: "#f1c40f" },
+      { x: 0.35, y: 0.24, label: "PC",  color: "#e74c3c" },
+      { x: 0.65, y: 0.24, label: "PC",  color: "#e74c3c" },
     ],
   },
 };
@@ -221,13 +223,25 @@ const HOME_FORMATION_COLOR = "#2980b9"; // azzurro — giocatori da modulo
 const HOME_MANUAL_COLOR    = "#f1c40f"; // giallo  — giocatori casa aggiunti manualmente
 const AWAY_COLOR           = "#e74c3c"; // rosso   — avversari
 
+// Colori per linea, stessi del campo Formazione: portiere/difesa/centrocampo/attacco.
+const LINE_COLORS = { gk: "#1abc9c", def: "#3498db", mid: "#f1c40f", att: "#e74c3c" };
+function colorForLabel(label: string): string {
+  if (label === "POR") return LINE_COLORS.gk;
+  if (["DC", "TD", "TS", "DS", "DD", "LIB"].includes(label)) return LINE_COLORS.def;
+  if (["PC", "SEC", "ALA-D", "ALA-S", "FA", "ED", "ES"].includes(label)) return LINE_COLORS.att;
+  return LINE_COLORS.mid; // MCD, CC, TRQ, MEZ...
+}
+function normalizeLabel(label: string): string {
+  const map: Record<string, string> = { MCB: "MCD", MCO: "TRQ", MC: "CC", MED: "MCD", AC: "PC", AT: "PC" };
+  return map[label] ?? label;
+}
 function buildPlayers(formKey: string, fh: number): PlayerToken[] {
   return FORMATIONS[formKey].positions.map((p, i) => ({
     id: i,
     x: p.x * FW,
     y: p.y * fh,
     label: p.label,
-    color: HOME_FORMATION_COLOR, // sempre azzurro, indipendente dal ruolo
+    color: p.color, // colore per linea come nel campo Formazione
     team: "home" as TeamType,
   }));
 }
@@ -347,7 +361,7 @@ export default function TacticalScreen() {
 
   const [fieldType, setFieldType] = useState<FieldType>("full");
   const [formation, setFormation] = useState("4-3-3");
-  const [players, setPlayers] = useState<PlayerToken[]>([]);
+  const [players, setPlayers] = useState<PlayerToken[]>(() => buildPlayers("4-3-3", FW * 1.55));
   const [lines, setLines] = useState<DrawnLine[]>([]);
   const [drawMode, setDrawMode] = useState<DrawMode>("move");
   const [preview, setPreview] = useState<{ x1: number; y1: number; x2: number; y2: number; type: "arrow" | "line" } | null>(null);
@@ -363,6 +377,7 @@ export default function TacticalScreen() {
 
   const profile = useProfile();
   const [saveModalVisible, setSaveModalVisible] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [currentBoardId, setCurrentBoardId] = useState<string | null>(null);
   const [currentBoardName, setCurrentBoardName] = useState<string>("");
@@ -440,12 +455,20 @@ export default function TacticalScreen() {
   useEffect(() => {
     if (params.boardData) {
       try {
-        const board: TacticBoard = JSON.parse(decodeURIComponent(params.boardData as string));
-        setFieldType(board.fieldType);
-        setFormation(board.formation);
-        setPlayers(board.players);
-        setLines(board.lines);
-        setFieldTexts(board.fieldTexts ?? []);
+        const board: any = JSON.parse(decodeURIComponent(params.boardData as string));
+        setFieldType(board.fieldType ?? "full");
+        setFormation(board.formation ?? "4-3-3");
+        // Riscala le coordinate salvate sul campo attuale e uniforma codici/colore per linea.
+        const srcW = board.fieldW ?? FW;
+        const srcH = board.fieldH ?? FW * 1.55;
+        const dstH = FW * (board.fieldType === "half" ? 0.85 : board.fieldType === "threequarter" ? 1.18 : 1.55);
+        const sx = FW / srcW, sy = dstH / srcH;
+        setPlayers((board.players ?? []).map((pl: any) => {
+          const label = normalizeLabel(pl.label ?? "");
+          return { ...pl, label, x: (pl.x ?? 0) * sx, y: (pl.y ?? 0) * sy, color: pl.team === "home" ? colorForLabel(label) : pl.color };
+        }));
+        setLines((board.lines ?? []).map((l: any) => ({ ...l, x1: l.x1 * sx, y1: l.y1 * sy, x2: l.x2 * sx, y2: l.y2 * sy })));
+        setFieldTexts((board.fieldTexts ?? []).map((ft: any) => ({ ...ft, x: ft.x * sx, y: ft.y * sy })));
         setCurrentBoardId(board.id);
         setCurrentBoardName(board.name);
         playerPRs.current = {};
@@ -799,21 +822,26 @@ export default function TacticalScreen() {
   };
 
   const handleSave = async (name: string) => {
-    const board: TacticBoard = {
+    const scheme: TacticalScheme = {
       id: currentBoardId ?? `board_${Date.now()}`,
+      clientId: currentBoardId && !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(currentBoardId) ? currentBoardId : null,
       name: name.trim() || t("Schema senza nome", "Untitled scheme"),
       formation,
       fieldType,
-      players,
-      lines,
-      fieldTexts,
+      players: players.map(pl => ({ ...pl })),
+      lines: lines.map(l => ({ ...l })),
+      fieldTexts: fieldTexts.map(ft => ({ ...ft })),
+      fieldW: FW,
+      fieldH: fh,
       savedAt: Date.now(),
     };
-    await saveBoardToStorage(board);
-    setCurrentBoardId(board.id);
-    setCurrentBoardName(board.name);
+    const saved = await saveScheme(scheme);
+    setCurrentBoardId(saved.id);
+    setCurrentBoardName(saved.name);
     setSaveModalVisible(false);
-    showToast(t(`Salvato ✓ "${board.name}"`, `Saved ✓ "${board.name}"`));
+    showToast(saved.pendingSync
+      ? t(`Salvato sul dispositivo, si sincronizzerà appena torna la rete`, `Saved on device, will sync when back online`)
+      : t(`Salvato sul server ✓ "${saved.name}"`, `Saved to server ✓ "${saved.name}"`));
   };
 
   return (
@@ -1061,43 +1089,48 @@ export default function TacticalScreen() {
         </View>
       </Modal>
 
-      {/* Top bar */}
+      {/* Top bar: titolo su una riga, azioni secondarie nel menu ⋯ */}
       <View style={s.topBar}>
         <TouchableOpacity onPress={goBack} style={s.back} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
           <ArrowLeft color={c.text} size={22} />
         </TouchableOpacity>
-        <View style={{ flex: 1 }}>
-          <Text style={s.title}>{currentBoardName || t("Campo Tattico", "Tactical Board")}</Text>
-        </View>
+        <Text style={s.title} numberOfLines={1}>{currentBoardName || t("Campo Tattico", "Tactical Board")}</Text>
         <View style={s.topActions}>
-          <TouchableOpacity style={s.iconBtn} onPress={undo} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <ArrowCounterClockwise color={c.textMuted} size={18} />
-          </TouchableOpacity>
-          <TouchableOpacity style={s.iconBtn} onPress={() => { pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current }); setLines([]); setPlayers([]); setFieldTexts([]); playerPRs.current = {}; textPRs.current = {}; }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <Eraser color={c.textMuted} size={18} />
-          </TouchableOpacity>
-          <TouchableOpacity style={s.iconBtn} onPress={() => router.push({ pathname: "/tactical-library", params: { from: "tactical" } } as any)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <FolderOpen color={c.textMuted} size={18} />
-          </TouchableOpacity>
           {isIllustrationMode ? (
-            <TouchableOpacity style={[s.iconBtn, { backgroundColor: c.primary, borderColor: c.primary }]} onPress={handleUseAsIllustration} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <TouchableOpacity style={[s.iconBtn, { backgroundColor: c.primary, borderColor: c.primary }]} onPress={handleUseAsIllustration} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel={t("Usa come illustrazione", "Use as illustration")}>
               <ImageSquare color="#fff" size={18} />
             </TouchableOpacity>
           ) : (
-            <>
-              <TouchableOpacity style={[s.iconBtn, { backgroundColor: "#2a2000", borderColor: "#D4AF3760" }]} onPress={handleExportPdf} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <FilePdf color="#D4AF37" size={18} weight="fill" />
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.iconBtn, { backgroundColor: "#0e2a20", borderColor: "#2d6a4f" }]} onPress={() => setSaveLibraryModalVisible(true)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <BookmarkSimple color="#52b788" size={18} />
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.iconBtn, { backgroundColor: c.primary, borderColor: c.primary }]} onPress={() => { setSaveName(currentBoardName || ""); setSaveModalVisible(true); }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <FloppyDisk color="#fff" size={18} />
-              </TouchableOpacity>
-            </>
+            <TouchableOpacity style={[s.iconBtn, { backgroundColor: c.primary, borderColor: c.primary }]} onPress={() => { setSaveName(currentBoardName || ""); setSaveModalVisible(true); }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel={t("Salva schema", "Save scheme")}>
+              <FloppyDisk color="#fff" size={18} />
+            </TouchableOpacity>
           )}
+          <TouchableOpacity style={s.iconBtn} onPress={() => setMenuOpen(true)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel={t("Altre azioni", "More actions")}>
+            <DotsThreeVertical color={c.text} size={20} weight="bold" />
+          </TouchableOpacity>
         </View>
       </View>
+
+      {/* Menu azioni secondarie con etichette */}
+      <Modal visible={menuOpen} transparent animationType="fade" onRequestClose={() => setMenuOpen(false)}>
+        <TouchableOpacity style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" }} activeOpacity={1} onPress={() => setMenuOpen(false)}>
+          <View style={{ backgroundColor: c.bgCard, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 16, paddingBottom: 28 }}>
+            <Text style={{ fontSize: 15, fontWeight: "800", color: c.text, marginBottom: 8 }}>{t("Azioni", "Actions")}</Text>
+            {[
+              { label: t("Annulla ultima azione", "Undo last action"), icon: <ArrowCounterClockwise color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); undo(); } },
+              { label: t("Pulisci campo", "Clear pitch"), icon: <Eraser color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current }); setLines([]); setPlayers(buildPlayers(formation, fh)); setFieldTexts([]); playerPRs.current = {}; textPRs.current = {}; } },
+              { label: t("Libreria schemi (server)", "Scheme library (server)"), icon: <FolderOpen color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); router.push({ pathname: "/tactical-library", params: { from: "tactical" } } as any); } },
+              { label: t("Esporta PDF", "Export PDF"), icon: <FilePdf color="#D4AF37" size={19} weight="fill" />, fn: () => { setMenuOpen(false); handleExportPdf(); } },
+              { label: t("Salva come esercizio in libreria", "Save as exercise to library"), icon: <BookmarkSimple color="#52b788" size={19} />, fn: () => { setMenuOpen(false); setSaveLibraryModalVisible(true); } },
+            ].map((item, i) => (
+              <TouchableOpacity key={i} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 13, borderTopWidth: 1, borderTopColor: c.border }} onPress={item.fn}>
+                {item.icon}
+                <Text style={{ fontSize: 14, fontWeight: "600", color: c.text }}>{item.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {/* Field type selector */}
       <View style={s.fieldTypeRow}>
@@ -1119,31 +1152,35 @@ export default function TacticalScreen() {
         ))}
       </ScrollView>
 
-      {/* Toolbar */}
+      {/* Toolbar: icona + etichetta sotto, sempre leggibile */}
       <View style={s.toolbar}>
         <TouchableOpacity style={[s.toolBtn, drawMode === "move" && s.toolBtnMove]} onPress={() => setDrawMode("move")} activeOpacity={0.8}>
-          <Cursor color={drawMode === "move" ? "#fff" : c.textMuted} size={13} />
+          <Cursor color={drawMode === "move" ? "#fff" : c.textMuted} size={17} />
           <Text style={[s.toolTxt, drawMode === "move" && { color: "#fff" }]}>{t("Muovi", "Move")}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[s.toolBtn, drawMode === "arrow" && s.toolBtnArrow]} onPress={() => setDrawMode(drawMode === "arrow" ? "move" : "arrow")} activeOpacity={0.8}>
-          <ArrowRight color={drawMode === "arrow" ? "#fff" : c.textMuted} size={13} />
+          <ArrowRight color={drawMode === "arrow" ? "#fff" : c.textMuted} size={17} />
           <Text style={[s.toolTxt, drawMode === "arrow" && { color: "#fff" }]}>{t("Freccia", "Arrow")}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[s.toolBtn, drawMode === "line" && s.toolBtnLine]} onPress={() => setDrawMode(drawMode === "line" ? "move" : "line")} activeOpacity={0.8}>
-          <Minus color={drawMode === "line" ? "#fff" : c.textMuted} size={13} />
+          <Minus color={drawMode === "line" ? "#fff" : c.textMuted} size={17} />
           <Text style={[s.toolTxt, drawMode === "line" && { color: "#fff" }]}>{t("Linea", "Line")}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[s.toolBtn, { borderColor: "#ffffff66" }]} onPress={addBall} activeOpacity={0.8}>
-          <Text style={[s.toolTxt, { fontSize: 13 }]}>⚽</Text>
+          <Text style={{ fontSize: 16 }}>⚽</Text>
+          <Text style={s.toolTxt}>{t("Pallone", "Ball")}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[s.toolBtn, { borderColor: HOME_MANUAL_COLOR }]} onPress={addHomePlayer} activeOpacity={0.8}>
-          <Text style={[s.toolTxt, { color: HOME_MANUAL_COLOR, fontSize: 11 }]}>+{t("Casa", "Home")}</Text>
+          <Text style={{ color: HOME_MANUAL_COLOR, fontSize: 15, fontWeight: "900" }}>+</Text>
+          <Text style={[s.toolTxt, { color: HOME_MANUAL_COLOR }]}>{t("Casa", "Home")}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[s.toolBtn, { borderColor: AWAY_COLOR }]} onPress={addAwayPlayer} activeOpacity={0.8}>
-          <Text style={[s.toolTxt, { color: AWAY_COLOR, fontSize: 11 }]}>+{t("AV", "OPP")}</Text>
+          <Text style={{ color: AWAY_COLOR, fontSize: 15, fontWeight: "900" }}>+</Text>
+          <Text style={[s.toolTxt, { color: AWAY_COLOR }]}>{t("Avversari", "Away")}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={[s.toolBtn, { borderColor: "#D4AF37", backgroundColor: "#1a3a2a" }]} onPress={() => { setNewTextValue(""); setAddingText(true); }} activeOpacity={0.8}>
-          <Text style={[s.toolTxt, { color: "#D4AF37", fontSize: 13, fontWeight: "800" }]}>T</Text>
+          <Text style={{ color: "#D4AF37", fontSize: 15, fontWeight: "900" }}>T</Text>
+          <Text style={[s.toolTxt, { color: "#D4AF37" }]}>{t("Testo", "Text")}</Text>
         </TouchableOpacity>
       </View>
 
@@ -1246,9 +1283,11 @@ export default function TacticalScreen() {
       {/* Legend */}
       <View style={s.legend}>
         {[
-          { color: HOME_FORMATION_COLOR, label: t("Modulo", "Formation") },
-          { color: HOME_MANUAL_COLOR,    label: t("+Casa", "+Home") },
-          { color: AWAY_COLOR,           label: t("Avversari", "Away") },
+          { color: LINE_COLORS.gk,  label: t("Portiere", "Goalkeeper") },
+          { color: LINE_COLORS.def, label: t("Difesa", "Defense") },
+          { color: LINE_COLORS.mid, label: t("Centrocampo", "Midfield") },
+          { color: LINE_COLORS.att, label: t("Attacco", "Attack") },
+          { color: AWAY_COLOR,      label: t("Avversari", "Away") },
         ].map((item, i) => (
           <View key={i} style={s.legendItem}>
             <View style={[s.legendDot, { backgroundColor: item.color }]} />
@@ -1265,7 +1304,7 @@ function mkStyles(c: ThemeColors) {
     safe: { flex: 1, backgroundColor: c.bg },
     topBar: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, gap: 10 },
     back: { padding: 4 },
-    title: { flex: 1, fontSize: 17, fontWeight: "700", color: c.text },
+    title: { flex: 1, fontSize: 18, fontWeight: "800", color: c.text },
     topActions: { flexDirection: "row", gap: 8 },
     iconBtn: { padding: 8, backgroundColor: c.bgCard, borderRadius: 10, borderWidth: 1, borderColor: c.border },
 
@@ -1283,12 +1322,12 @@ function mkStyles(c: ThemeColors) {
     formText: { fontSize: 12, fontWeight: "600", color: c.textMuted },
     formTextActive: { color: c.primary },
 
-    toolbar: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 12, paddingBottom: 8 },
-    toolBtn: { flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.bgCard },
+    toolbar: { flexDirection: "row", alignItems: "stretch", gap: 5, paddingHorizontal: 12, paddingBottom: 8 },
+    toolBtn: { flex: 1, flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 4, paddingVertical: 7, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.bgCard, minHeight: 48 },
     toolBtnMove: { backgroundColor: c.primary, borderColor: c.primary },
     toolBtnArrow: { backgroundColor: "#c0392b", borderColor: "#c0392b" },
     toolBtnLine: { backgroundColor: "#b7950b", borderColor: "#b7950b" },
-    toolTxt: { fontSize: 12, color: c.textMuted, fontWeight: "600" },
+    toolTxt: { fontSize: 9.5, color: c.textMuted, fontWeight: "700", textAlign: "center" },
 
     fieldArea: { flex: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
     fieldScaler: { alignSelf: "center" },
