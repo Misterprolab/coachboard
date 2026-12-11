@@ -7,6 +7,8 @@ export interface ThemeColors {
   bg: string;
   bgCard: string;
   bgCardAlt: string;
+  surface2: string;
+  bgInput: string;
   primary: string;
   primaryDark: string;
   accent: string;
@@ -34,6 +36,8 @@ export const PRESET_GREEN: ThemeColors = {
   bg: '#0d1f13',
   bgCard: '#1a2e1e',
   bgCardAlt: '#1f3a24',
+  surface2: '#24402a',
+  bgInput: '#122619',
   primary: '#2ecc71',
   primaryDark: '#27ae60',
   accent: '#f1c40f',
@@ -58,6 +62,8 @@ export const PRESET_DARK: ThemeColors = {
   bg: '#0a0a0a',
   bgCard: '#1a1a1a',
   bgCardAlt: '#222222',
+  surface2: '#2a2a2a',
+  bgInput: '#141414',
   primary: '#e0e0e0',
   primaryDark: '#bdbdbd',
   accent: '#f1c40f',
@@ -82,6 +88,8 @@ export const PRESET_LIGHT: ThemeColors = {
   bg: '#f4f6f8',
   bgCard: '#ffffff',
   bgCardAlt: '#eef1f4',
+  surface2: '#e4e9ee',
+  bgInput: '#ffffff',
   primary: '#1a8a4a',
   primaryDark: '#136e3a',
   accent: '#d4a017',
@@ -117,6 +125,8 @@ export function buildCustomTheme(primary: string, accent: string): ThemeColors {
 
   return {
     bg, bgCard, bgCardAlt,
+    surface2: blendWithBlack(primary, 0.65),
+    bgInput: blendWithBlack(primary, 0.80),
     primary, primaryDark,
     accent, accentDark,
     white: '#ffffff',
