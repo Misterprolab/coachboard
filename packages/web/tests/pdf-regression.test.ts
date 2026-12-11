@@ -98,6 +98,29 @@ describe("template export PDF", () => {
     expect(html).toContain("Deste");
   });
 
+  test("Comandi Partita: etichette e sezioni personalizzate del mister", async () => {
+    const html = await capture(() =>
+      pdf.exportComandiPdf(header, {
+        opponent: "Romagnano",
+        date: "12 dic 2026",
+        sections: [
+          { title: "Corner a favore", rows: [
+            { label: "Sale sul primo palo", players: "Bertola" },
+            { label: "Marca il loro 9", players: "Netti" },
+          ]},
+          { title: "Rimesse laterali", rows: [{ label: "Lunga in area", players: "Buscaino" }] },
+        ],
+        matchNotes: null,
+      })
+    );
+    expect(html).toContain('id="fitpage"');
+    expect(html).toContain("Corner a favore");
+    expect(html).toContain("Sale sul primo palo");
+    expect(html).toContain("Marca il loro 9");
+    expect(html).toContain("Rimesse laterali");
+    expect(html).toContain("Lunga in area");
+  });
+
   test("Rosa: fitpage e tabella giocatori", async () => {
     const html = await capture(() =>
       pdf.exportRosterPdf(header, {
