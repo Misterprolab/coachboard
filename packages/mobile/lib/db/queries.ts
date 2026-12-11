@@ -126,9 +126,16 @@ export async function getSessionWithExercises(id: string) {
 
 export async function createSession(data: {
   title: string; date: string; duration?: number | null; notes?: string | null;
+  exercises?: { exerciseId: string; customDuration?: number | null; notes?: string | null }[];
 }) {
   const id = uid();
-  await db.insert(sessions).values({ id, ...data, createdAt: Date.now() });
+  const { exercises: exs, ...rest } = data;
+  await db.insert(sessions).values({ id, ...rest, createdAt: Date.now() });
+  if (exs && exs.length > 0) {
+    for (let i = 0; i < exs.length; i++) {
+      await db.insert(sessionExercises).values({ id: uid(), sessionId: id, exerciseId: exs[i].exerciseId, order: i, customDuration: exs[i].customDuration ?? null, notes: exs[i].notes ?? null });
+    }
+  }
   return getSession(id);
 }
 
@@ -221,11 +228,12 @@ export async function createMatch(data: {
 export async function updateMatch(id: string, data: Partial<{
   opponent: string; date: string; time: string | null; venue: string | null;
   homeAway: string; competition: string | null; formation: string | null; notes: string | null;
-  goalsFor: number | null; goalsAgainst: number | null;
+  goalsFor: number | null; goalsAgainst: number | null; matchDuration: number | null;
   substitutions: string | null; cards: string | null;
   meetingTime: string | null; meetingPlace: string | null;
 }>) {
-  await db.update(matches).set(data).where(eq(matches.id, id));
+  const { matchDuration: _md, ...rest } = data as any;
+  await db.update(matches).set(rest).where(eq(matches.id, id));
 }
 
 export async function updateMatchSubstitutions(matchId: string, substitutions: any[]) {
@@ -258,7 +266,7 @@ export async function updateMatchRatings(
 
 export async function replaceGoals(
   matchId: string,
-  goals: { playerId: string | null; minute: number | null; type: string; notes: string | null }[],
+  goals: { playerId: string | null; assistPlayerId?: string | null; minute: number | null; type: string; notes: string | null }[],
   goalsFor: number | null,
   goalsAgainst: number | null
 ) {
@@ -453,3 +461,33 @@ export async function computePlayerStats(playerId: string) {
   matchHistory.sort((a, b) => b.date.localeCompare(a.date));
   return { convocazioni, titolare, presenze, goalsScored, yellowCards, redCards, wins, draws, losses, matchHistory };
 }
+
+// ─── Fase 2 (nativo: funzioni presenti per compatibilità; il web usa l'API) ──
+export async function setExerciseFavorite(_id: string, _favorite: boolean) { return { isFavorite: _favorite }; }
+export async function duplicateExercise(id: string) {
+  const ex = await getExercise(id);
+  if (!ex) throw new Error("Esercitazione non trovata");
+  return createExercise({ ...ex, name: `${ex.name} (copia)` });
+}
+export async function setSessionExercises(sessionId: string, exercises: { exerciseId: string; customDuration?: number | null; notes?: string | null }[]) {
+  const current = await getSessionWithExercises(sessionId);
+  for (const item of current?.exercises ?? []) await removeExerciseFromSession(item.id);
+  for (let i = 0; i < exercises.length; i++) {
+    await addExerciseToSession(sessionId, exercises[i].exerciseId, i, { customDuration: exercises[i].customDuration ?? null, notes: exercises[i].notes ?? null });
+  }
+  return { success: true };
+}
+export async function duplicateSession(sessionId: string, opts?: { date?: string; title?: string }) {
+  const current = await getSessionWithExercises(sessionId);
+  if (!current) throw new Error("Seduta non trovata");
+  const created: any = await createSession({ title: opts?.title ?? `${current.title} (copia)`, date: opts?.date ?? current.date, duration: current.duration ?? null, notes: current.notes ?? null });
+  const items = [...(current.exercises ?? [])].sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0));
+  for (let i = 0; i < items.length; i++) await addExerciseToSession(created.id, items[i].exerciseId, i, { customDuration: items[i].customDuration ?? null, notes: items[i].notes ?? null });
+  return created;
+}
+export async function getTopScorers() { return []; }
+export async function getTacticalSchemes() { return []; }
+export async function createTacticalScheme(data: any) { return data; }
+export async function updateTacticalScheme(_id: string, data: any) { return data; }
+export async function deleteTacticalScheme(_id: string) { return; }
+export async function importTacticalSchemes(schemes: any[]) { return { imported: schemes.length, updated: 0 }; }
