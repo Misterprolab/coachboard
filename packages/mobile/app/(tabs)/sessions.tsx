@@ -2,6 +2,7 @@ import { View, Text, ScrollView, StyleSheet, TouchableOpacity, ActivityIndicator
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useI18n } from "../../lib/i18n";
+import { QueryError } from "../../components/QueryError";
 import { Trash, CaretRight, CalendarBlank, Timer, FileText, X, Check } from "phosphor-react-native";
 import { useRouter } from "expo-router";
 import { useState, useMemo } from "react";
@@ -58,6 +59,8 @@ export default function SessionsScreen() {
 
       {sessions.isLoading ? (
         <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+      ) : sessions.isError ? (
+        <QueryError c={c} message={t('Non riesco a caricare le sedute. Controlla la connessione e riprova.', 'Could not load sessions. Check your connection and retry.')} onRetry={() => sessions.refetch()} retryLabel={t('Riprova', 'Retry')} />
       ) : (
         <ScrollView contentContainerStyle={s.list} showsVerticalScrollIndicator={false}>
           {sorted.length === 0 ? (
