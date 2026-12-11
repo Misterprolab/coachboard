@@ -180,3 +180,24 @@ export const exerciseFavorites = sqliteTable("exercise_favorites", {
   exerciseId: text("exercise_id").notNull().references(() => exercises.id, { onDelete: "cascade" }),
   createdAt: integer("created_at").notNull(),
 });
+
+// ─── FASE 3: PRESENZE ALLENAMENTO ─────────────────────────────────────────────
+export const sessionAttendance = sqliteTable("session_attendance", {
+  id: text("id").primaryKey(),
+  sessionId: text("session_id").notNull().references(() => sessions.id, { onDelete: "cascade" }),
+  playerId: text("player_id").notNull().references(() => players.id, { onDelete: "cascade" }),
+  status: text("status").notNull().default("present"), // present | absent | excused
+  updatedAt: integer("updated_at").notNull(),
+});
+
+// ─── FASE 3: COMANDI PARTITA (assegnazioni calci piazzati) ────────────────────
+// Una riga per partita: assignments = JSON { rowKey: [playerId, ...] },
+// rowNotes = JSON { rowKey: "nota" }, matchNotes = note partita libere.
+export const matchComandi = sqliteTable("match_comandi", {
+  id: text("id").primaryKey(),
+  matchId: text("match_id").notNull().references(() => matches.id, { onDelete: "cascade" }),
+  assignments: text("assignments").notNull().default("{}"),
+  rowNotes: text("row_notes").notNull().default("{}"),
+  matchNotes: text("match_notes"),
+  updatedAt: integer("updated_at").notNull(),
+});
