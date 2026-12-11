@@ -10,7 +10,8 @@ import { useTheme } from "../lib/themeStore";
 import { useDbInit } from "../lib/useDbInit";
 import { View, Text, ActivityIndicator, Platform } from "react-native";
 import { isDbStub } from "../lib/db/client";
-import { isLoggedIn, getRole, clearAuth, isStaffRole, mustChangePassword, setMustChangePassword } from "../lib/authStore";
+import { isLoggedIn, getRole, clearAuth, isStaffRole, mustChangePassword, setMustChangePassword, setAuth, getToken, getEmail } from "../lib/authStore";
+import SubscriptionExpiredScreen from "../components/SubscriptionExpiredScreen";
 import appJson from "../app.json";
 
 // Hide web splash screen once React mounts
@@ -46,6 +47,16 @@ async function checkSubscriptionServer(): Promise<{ expired: boolean; mustChange
     const data = await res.json();
     const mustChange = data.mustChangePassword === true;
     setMustChangePassword(mustChange);
+    // Sincronizza lo stato abbonamento locale (banner e profilo lo leggono da qui)
+    const tok = getToken();
+    if (tok) {
+      setAuth(tok, data.role ?? getRole() ?? "coach", data.email ?? getEmail() ?? "", {
+        subscriptionExpired: data.subscriptionExpired === true,
+        subscriptionExpiry: data.subscriptionExpiry ?? null,
+        subscriptionStatus: data.subscriptionStatus ?? "trial",
+        mustChangePassword: mustChange,
+      });
+    }
     return { expired: data.subscriptionExpired === true, mustChange };
   } catch {
     return { expired: false, mustChange: false }; // errore di rete → non bloccare
@@ -56,6 +67,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const segments = useSegments();
   const [checked, setChecked] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [expiredDismissed, setExpiredDismissed] = useState(false);
   const routerRef = useRef(router);
   useEffect(() => { routerRef.current = router; }, [router]);
 
@@ -64,11 +77,10 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     if (Platform.OS !== "web") return;
     if (!isLoggedIn()) return;
     const { expired, mustChange } = await checkSubscriptionServer();
-    if (!isStaffRole(getRole()) && expired) {
-      clearAuth();
-      routerRef.current.replace("/login");
-      return;
-    }
+    // Abbonamento scaduto: niente logout. L'utente resta in sola lettura
+    // (il server blocca le scritture) e vede la schermata di scadenza.
+    if (!isStaffRole(getRole()) && expired) setExpired(true);
+    else setExpired(false);
     if (mustChange) routerRef.current.replace("/change-password" as any);
   }, []);
 
@@ -108,9 +120,9 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     if (loggedIn) {
       checkSubscriptionServer().then(({ expired, mustChange }) => {
         if (!isStaffRole(getRole()) && expired) {
-          clearAuth();
-          router.replace("/login");
-        } else if (mustChange && !inChangePasswordPage) {
+          setExpired(true);
+        }
+        if (mustChange && !inChangePasswordPage) {
           router.replace("/change-password" as any);
         }
         setChecked(true);
@@ -122,6 +134,9 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   }, [segments]);
 
   if (!checked) return null;
+  if (expired && !expiredDismissed && isLoggedIn() && segments[0] !== "login") {
+    return <SubscriptionExpiredScreen onContinue={() => setExpiredDismissed(true)} />;
+  }
   return <>{children}</>;
 }
 
