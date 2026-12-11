@@ -12,6 +12,8 @@ import {
 import { compareBySurname } from "../../lib/playerSort";
 import { exportRosterPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
+import { SkeletonList } from "../../components/Skeleton";
+import { showToast } from "../../lib/toastStore";
 
 // ─── Ruoli principali ────────────────────────────────────────────────────────
 const ROLES = ["portiere", "difensore", "centrocampista", "attaccante"];
@@ -298,6 +300,7 @@ export default function RosterScreen() {
       setForm(emptyForm());
       setSaveError(null);
       await qc.refetchQueries({ queryKey: ["players"] });
+      showToast(t("Salvato ✓", "Saved ✓"));
     } catch (err: any) {
       setSaveError(err?.message ?? t("Errore sconosciuto", "Unknown error"));
     } finally {
@@ -628,7 +631,7 @@ export default function RosterScreen() {
       {players.isLoading ? (
         <>
           {listHeader}
-          <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+          <SkeletonList count={6} />
         </>
       ) : players.isError ? (
         <>
