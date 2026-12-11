@@ -16,6 +16,7 @@ import {
   Star,
 } from "phosphor-react-native";
 import Svg, { Rect, Circle, Line as SvgLine, Path } from "react-native-svg";
+import { loadSchemes, saveScheme, deleteScheme, type TacticalScheme } from "../lib/tacticalSync";
 
 type FieldType = "full" | "half" | "threequarter";
 
@@ -33,6 +34,28 @@ interface TacticBoard {
   favorite?: boolean;
   category?: string;
   isCustom?: boolean;
+  fieldW?: number;
+  fieldH?: number;
+  fieldTexts?: { id: number; x: number; y: number; text: string }[];
+  pendingSync?: boolean;
+}
+
+function schemeToBoard(sch: TacticalScheme): TacticBoard {
+  return {
+    id: sch.id, name: sch.name, formation: sch.formation, fieldType: sch.fieldType,
+    players: sch.players, lines: sch.lines, fieldTexts: sch.fieldTexts,
+    savedAt: sch.savedAt, favorite: sch.favorite, category: sch.category,
+    fieldW: sch.fieldW, fieldH: sch.fieldH, pendingSync: sch.pendingSync,
+  };
+}
+function boardToScheme(b: TacticBoard): TacticalScheme {
+  return {
+    id: b.id, clientId: /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(b.id) ? null : b.id,
+    name: b.name, formation: b.formation, fieldType: b.fieldType,
+    favorite: b.favorite, category: b.category,
+    players: b.players, lines: b.lines, fieldTexts: b.fieldTexts ?? [],
+    fieldW: b.fieldW ?? 343, fieldH: b.fieldH ?? 343 * 1.55, savedAt: b.savedAt,
+  };
 }
 
 function getStorageKey(): string {
@@ -115,6 +138,22 @@ function calcArrowHead(x1: number, y1: number, x2: number, y2: number) {
   };
 }
 
+function formationDots(formation: string): { x: number; y: number; color: string }[] {
+  // Anteprima dal modulo quando lo schema non ha ancora pedine: mai miniatura vuota.
+  const lines = formation.split("-").map(Number).filter(n => n > 0);
+  if (lines.length === 0) return [];
+  const dots: { x: number; y: number; color: string }[] = [{ x: 0.5, y: 0.91, color: "#1abc9c" }];
+  const colors = ["#3498db", "#f1c40f", "#e67e22", "#e74c3c"];
+  const ys = lines.length === 3 ? [0.76, 0.52, 0.24] : lines.length === 4 ? [0.78, 0.58, 0.38, 0.2] : [0.74, 0.4];
+  lines.forEach((count, li) => {
+    for (let i = 0; i < count; i++) {
+      const x = count === 1 ? 0.5 : 0.12 + (i / (count - 1)) * 0.76;
+      dots.push({ x, y: ys[Math.min(li, ys.length - 1)], color: colors[Math.min(li, colors.length - 1)] });
+    }
+  });
+  return dots;
+}
+
 function BoardThumbnail({
   board, originalW, originalH,
 }: {
@@ -122,6 +161,7 @@ function BoardThumbnail({
 }) {
   const scaleX = TW / originalW;
   const scaleY = TH / originalH;
+  const dots = board.players.length === 0 ? formationDots(board.formation) : [];
   return (
     <Svg width={TW} height={TH}>
       <Rect x="0" y="0" width={TW} height={TH} fill="#1a4a22" rx="6" />
@@ -165,6 +205,9 @@ function BoardThumbnail({
           r="4" fill={p.color}
           stroke="white" strokeWidth="0.8" strokeOpacity="0.8"
         />
+      ))}
+      {dots.map((d, i) => (
+        <Circle key={`fd-${i}`} cx={d.x * TW} cy={d.y * TH} r="4" fill={d.color} stroke="white" strokeWidth="0.8" strokeOpacity="0.8" />
       ))}
     </Svg>
   );
@@ -213,9 +256,16 @@ export default function TacticalLibraryScreen() {
   // delete confirm state
   const [deleteTarget, setDeleteTarget] = useState<TacticBoard | null>(null);
 
+  const [loading, setLoading] = useState(true);
   useFocusEffect(
     useCallback(() => {
-      loadAllBoards().then(setBoards);
+      let alive = true;
+      setLoading(true);
+      loadSchemes()
+        .then(schemes => { if (alive) setBoards(schemes.map(schemeToBoard)); })
+        .catch(() => loadAllBoards().then(b => { if (alive) setBoards(b); }))
+        .finally(() => { if (alive) setLoading(false); });
+      return () => { alive = false; };
     }, [])
   );
 
@@ -234,30 +284,33 @@ export default function TacticalLibraryScreen() {
 
   const confirmDelete = async () => {
     if (!deleteTarget) return;
-    await deleteBoardFromStorage(deleteTarget.id);
+    await deleteScheme(deleteTarget.id);
     setBoards(prev => prev.filter(b => b.id !== deleteTarget.id));
     setDeleteTarget(null);
   };
 
   const handleRename = async () => {
     if (!renameId || !renameTxt.trim()) return;
-    await renameBoardInStorage(renameId, renameTxt.trim());
-    setBoards(prev =>
-      prev.map(b => b.id === renameId ? { ...b, name: renameTxt.trim() } : b)
-    );
+    const board = boards.find(b => b.id === renameId);
+    if (board) {
+      const saved = await saveScheme({ ...boardToScheme(board), name: renameTxt.trim() });
+      setBoards(prev => prev.map(b => b.id === renameId ? schemeToBoard(saved) : b));
+    }
     setRenameId(null);
   };
 
   const handleToggleFavorite = async (id: string) => {
-    const newVal = await toggleFavoriteInStorage(id);
-    setBoards(prev =>
-      prev.map(b => b.id === id ? { ...b, favorite: newVal } : b)
-    );
+    const board = boards.find(b => b.id === id);
+    if (!board) return;
+    const saved = await saveScheme({ ...boardToScheme(board), favorite: !board.favorite });
+    setBoards(prev => prev.map(b => b.id === id ? schemeToBoard(saved) : b));
   };
 
   const handleAddCustom = async () => {
     if (!newName.trim()) return;
-    const board = await addCustomBoard(newName, newCategory);
+    const local = await addCustomBoard(newName, newCategory);
+    const saved = await saveScheme(boardToScheme({ ...local, formation: "4-3-3" }));
+    const board = schemeToBoard(saved);
     setBoards(prev => [board, ...prev]);
     setNewName("");
     setNewCategory("");
@@ -492,7 +545,7 @@ export default function TacticalLibraryScreen() {
           )
         ) : (
           filteredBoards.map(board => {
-            const fh = FH_MAP[board.fieldType] ?? FW_REF * 1.55;
+            const fh = board.fieldH ?? (FH_MAP[board.fieldType] ?? FW_REF * 1.55);
             const isFav = !!board.favorite;
             return (
               <TouchableOpacity
@@ -503,7 +556,7 @@ export default function TacticalLibraryScreen() {
               >
                 {/* Thumbnail */}
                 <View style={s.thumb}>
-                  <BoardThumbnail board={board} originalW={FW_REF} originalH={fh} />
+                  <BoardThumbnail board={board} originalW={board.fieldW ?? FW_REF} originalH={fh} />
                   {/* custom badge overlay */}
                   {board.isCustom && (
                     <View style={s.customBadge}>
@@ -534,7 +587,7 @@ export default function TacticalLibraryScreen() {
                       <CategoryPill label={board.category} c={c} />
                     ) : null}
                   </View>
-                  <Text style={s.cardDate}>{formatDate(board.savedAt)}</Text>
+                  <Text style={s.cardDate}>{formatDate(board.savedAt)}{board.pendingSync ? ` · ${t("in attesa di sincronizzazione", "waiting to sync")}` : ` · ${t("sul server", "on server")}`}</Text>
                   <Text style={s.cardStats}>
                     {board.players.length} {t("gioc", "players")} ·{" "}
                     {board.lines.length} {t("frecce", "arrows")}
