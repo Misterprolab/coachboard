@@ -13,7 +13,7 @@ function formatDate(ts: number | null): string {
   return d.toLocaleDateString("it-IT", { day: "2-digit", month: "long", year: "numeric" });
 }
 
-export default function SubscriptionExpiredScreen() {
+export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?: () => void }) {
   const c = useTheme((s) => s.colors);
   const { t } = useI18n();
   const router = useRouter();
@@ -82,11 +82,11 @@ export default function SubscriptionExpiredScreen() {
         <Text style={s.subtitle}>
           {isTrial
             ? t(
-                "Il tuo periodo di prova è terminato. I tuoi dati sono al sicuro e li ritroverai al rinnovo. Contatta l'amministratore per attivare la licenza.",
+                "Il tuo periodo di prova è terminato. Puoi continuare a consultare rosa, sedute e partite in sola lettura: i tuoi dati sono al sicuro. Per riprendere a salvare, contatta MisterProLab per attivare l'abbonamento.",
                 "Your trial period has ended. Your data is safe and will be restored upon renewal. Contact the administrator to activate your license."
               )
             : t(
-                "La tua licenza annuale è scaduta. I tuoi dati sono al sicuro. Contatta l'amministratore per rinnovare.",
+                "Il tuo abbonamento è scaduto. Puoi continuare a consultare rosa, sedute e partite in sola lettura: i tuoi dati sono al sicuro. Per riprendere a salvare, contatta MisterProLab per rinnovare.",
                 "Your annual license has expired. Your data is safe. Contact the administrator to renew."
               )}
         </Text>
@@ -103,12 +103,20 @@ export default function SubscriptionExpiredScreen() {
           <Text style={s.contactTitle}>{t("Come rinnovare", "How to renew")}</Text>
           <Text style={s.contactText}>
             {t(
-              "Contatta l'amministratore per richiedere il rinnovo della licenza. I tuoi dati rimarranno intatti.",
+              "Contatta MisterProLab su Instagram (@misterprolab) o nel gruppo Telegram: ti riattiveremo l'abbonamento e ritroverai tutto com'era.",
               "Contact the administrator to request license renewal. Your data will remain intact."
             )}
           </Text>
         </View>
 
+        {onContinue && (
+          <TouchableOpacity
+            onPress={onContinue}
+            style={{ backgroundColor: c.primary, borderRadius: 12, paddingVertical: 14, paddingHorizontal: 26, marginBottom: 14, minHeight: 50, justifyContent: "center" }}
+          >
+            <Text style={{ color: "#fff", fontSize: 15, fontWeight: "800" }}>{t("Continua in sola lettura", "Continue read-only")}</Text>
+          </TouchableOpacity>
+        )}
         <TouchableOpacity style={s.logoutBtn} onPress={handleLogout}>
           <ArrowCounterClockwise color={c.textMuted} size={16} weight="bold" />
           <Text style={s.logoutTxt}>{t("Esci e accedi con altro account", "Sign out")}</Text>
