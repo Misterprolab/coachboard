@@ -15,6 +15,10 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { showToast } from "../lib/toastStore";
+import { DateField } from "./DateTimeFields";
+import { formatTsIt, daysUntil } from "../lib/dateUtils";
+import { subscriptionInfo } from "./SubscriptionBanner";
+import { Copy, ShareNetwork, MagnifyingGlass, Warning, CheckCircle } from "phosphor-react-native";
 type Section = 'menu' | 'profile' | 'team' | 'language' | 'team-edit' | 'theme' | 'info' | 'invite' | 'users';
 
 interface Props {
@@ -111,6 +115,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [tempPasswordInfo, setTempPasswordInfo] = useState<{ userId: string; email: string; password: string } | null>(null);
   const [tempCopied, setTempCopied] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
 
   const loadUsers = async () => {
     setUsersLoading(true);
@@ -642,8 +647,42 @@ export default function SettingsModal({ visible, onClose }: Props) {
 
   const appVersion = Constants.expoConfig?.version ?? '1.0.0';
 
-  const renderInfo = () => (
+  const renderInfo = () => {
+    const sub = subscriptionInfo();
+    const subLabel = sub.isStaff
+      ? t('Account staff MisterProLab', 'MisterProLab staff account')
+      : sub.expired
+        ? t('SCADUTO — sola lettura', 'EXPIRED — read-only')
+        : sub.status === 'trial'
+          ? t('PROVA GRATUITA', 'FREE TRIAL')
+          : t('ATTIVO', 'ACTIVE');
+    const subColor = sub.isStaff ? c.primary : sub.expired ? '#e74c3c' : sub.status === 'trial' ? '#f39c12' : c.primary;
+    return (
     <ScrollView style={s.form}>
+      {/* Abbonamento */}
+      <View style={s.infoBlock}>
+        <Text style={s.infoLabel}>{t('Abbonamento CoachBoard', 'CoachBoard subscription')}</Text>
+        <View style={s.infoRow}>
+          <Text style={s.infoKey}>{t('Stato', 'Status')}</Text>
+          <View style={{ backgroundColor: subColor + '22', borderRadius: 8, paddingHorizontal: 9, paddingVertical: 3 }}>
+            <Text style={{ color: subColor, fontSize: 11.5, fontWeight: '800' }}>{subLabel}</Text>
+          </View>
+        </View>
+        {!sub.isStaff && sub.expiry != null && (
+          <View style={s.infoRow}>
+            <Text style={s.infoKey}>{sub.expired ? t('Scaduto il', 'Expired on') : t('Attivo fino al', 'Active until')}</Text>
+            <Text style={s.infoValue}>{formatTsIt(sub.expiry)}{!sub.expired && sub.daysLeft != null ? ` · ${sub.daysLeft} ${t('giorni rimasti', 'days left')}` : ''}</Text>
+          </View>
+        )}
+        {!sub.isStaff && (sub.expired || (sub.daysLeft != null && sub.daysLeft <= 7)) && (
+          <Text style={{ color: c.textMuted, fontSize: 12.5, lineHeight: 18, marginTop: 6 }}>
+            {sub.expired
+              ? t('Puoi consultare i tuoi dati in sola lettura. Per rinnovare contatta MisterProLab (Instagram @misterprolab o il gruppo Telegram).', 'Read-only access. Contact MisterProLab to renew.')
+              : t('Per continuare senza interruzioni, contatta MisterProLab per rinnovare (Instagram @misterprolab o il gruppo Telegram).', 'Contact MisterProLab to renew.')}
+          </Text>
+        )}
+      </View>
+
       {/* App info */}
       <View style={s.infoBlock}>
         <Text style={s.infoLabel}>{t('Applicazione', 'Application')}</Text>
@@ -680,7 +719,37 @@ export default function SettingsModal({ visible, onClose }: Props) {
         </TouchableOpacity>
       </View>
     </ScrollView>
-  );
+    );
+  };
+
+  const copyText = async (txt: string, doneMsg?: string) => {
+    try {
+      if (Platform.OS === 'web' && (navigator as any)?.clipboard?.writeText) {
+        await (navigator as any).clipboard.writeText(txt);
+      } else {
+        (Clipboard as any).setString(txt);
+      }
+      showToast(doneMsg ?? t('Copiato ✓', 'Copied ✓'));
+    } catch {
+      try { (Clipboard as any).setString(txt); showToast(doneMsg ?? t('Copiato ✓', 'Copied ✓')); } catch {}
+    }
+  };
+  const shareInviteCode = async (code: string) => {
+    const message = t(
+      `Ti invito su CoachBoard, l'app per allenatori di MisterProLab. Registrati su app.misterprolab.it con il codice invito: ${code} (vale una sola volta). Prova gratuita di 15 giorni.`,
+      `Join CoachBoard by MisterProLab. Register at app.misterprolab.it with invite code: ${code} (single use). 15-day free trial.`
+    );
+    try {
+      const nav = (typeof navigator !== 'undefined' ? navigator : null) as any;
+      if (Platform.OS === 'web' && nav?.share) {
+        await nav.share({ title: 'CoachBoard — MisterProLab', text: message });
+        return;
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError') return;
+    }
+    await copyText(message, t('Messaggio di invito copiato ✓', 'Invite message copied ✓'));
+  };
 
   const renderInvite = () => {
     const emailById: Record<string, string> = {};
@@ -704,11 +773,19 @@ export default function SettingsModal({ visible, onClose }: Props) {
         <View style={{ backgroundColor: c.bgCard, borderRadius: 10, padding: 16, marginTop: 16 }}>
           <Text style={{ color: c.textDim, fontSize: 12, marginBottom: 8 }}>{t('Nuovi codici generati:', 'New codes generated:')}</Text>
           {generatedCodes.map(code => (
-            <TouchableOpacity key={code} onPress={() => { try { (Clipboard as any).setString(code); } catch {} }} style={{ paddingVertical: 4 }}>
-              <Text style={{ color: c.primary, fontSize: 20, fontWeight: '800', letterSpacing: 3 }}>{code}</Text>
-            </TouchableOpacity>
+            <View key={code} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5 }}>
+              <Text style={{ color: c.primary, fontSize: 20, fontWeight: '800', letterSpacing: 3, flex: 1 }}>{code}</Text>
+              <TouchableOpacity onPress={() => copyText(code, t('Codice copiato ✓', 'Code copied ✓'))} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, borderColor: c.primary, borderRadius: 8, paddingHorizontal: 10, minHeight: 38 }}>
+                <Copy color={c.primary} size={14} weight="bold" />
+                <Text style={{ color: c.primary, fontSize: 12, fontWeight: '800' }}>{t('Copia', 'Copy')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => shareInviteCode(code)} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: c.primary, borderRadius: 8, paddingHorizontal: 10, minHeight: 38 }}>
+                <ShareNetwork color="#fff" size={14} weight="bold" />
+                <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>{t('Condividi', 'Share')}</Text>
+              </TouchableOpacity>
+            </View>
           ))}
-          <Text style={{ color: c.textDim, fontSize: 12, marginTop: 6 }}>{t('Tocca un codice per copiarlo', 'Tap a code to copy')}</Text>
+          <Text style={{ color: c.textDim, fontSize: 12, marginTop: 6 }}>{t('Condividi invia il messaggio con codice e istruzioni; in alternativa copia il solo codice.', 'Share sends the invite message; or copy just the code.')}</Text>
         </View>
       )}
       {existingCodes.length > 0 && (
@@ -723,9 +800,17 @@ export default function SettingsModal({ visible, onClose }: Props) {
                 </Text>
               </View>
               {!code.usedBy && (
-                <TouchableOpacity onPress={() => revokeInviteCode(code)} style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8 }}>
-                  <Trash color="#e74c3c" size={15} weight="bold" />
-                </TouchableOpacity>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <TouchableOpacity onPress={() => copyText(code.code, t('Codice copiato ✓', 'Code copied ✓'))} style={{ borderWidth: 1, borderColor: c.primary, borderRadius: 8, padding: 8 }} accessibilityLabel={t('Copia codice', 'Copy code')}>
+                    <Copy color={c.primary} size={15} weight="bold" />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareInviteCode(code.code)} style={{ backgroundColor: c.primary, borderRadius: 8, padding: 8 }} accessibilityLabel={t('Condividi codice', 'Share code')}>
+                    <ShareNetwork color="#fff" size={15} weight="bold" />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => revokeInviteCode(code)} style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8 }} accessibilityLabel={t('Revoca codice', 'Revoke code')}>
+                    <Trash color="#e74c3c" size={15} weight="bold" />
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
           ))}
@@ -763,7 +848,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
       {expiringSoon.length > 0 && (
         <View style={{ backgroundColor: '#f39c1222', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#f39c12' }}>
           <Text style={{ color: '#f39c12', fontWeight: '700', fontSize: 13, marginBottom: 6 }}>
-            ⚠ {t('Licenze in scadenza entro 30 giorni', 'Licenses expiring within 30 days')} ({expiringSoon.length})
+            {t('Licenze in scadenza entro 30 giorni', 'Licenses expiring within 30 days')} ({expiringSoon.length})
           </Text>
           {expiringSoon.map((u: any) => {
             const daysLeft = Math.ceil((u.subscriptionExpiry - now) / (24 * 60 * 60 * 1000));
@@ -788,14 +873,34 @@ export default function SettingsModal({ visible, onClose }: Props) {
           <Text style={s.hint}>{t('L\'utente deve essersi già registrato con un codice invito.', 'The user must already be registered with an invite code.')}</Text>
         </View>
       )}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 12, minHeight: 46, marginBottom: 12 }}>
+        <MagnifyingGlass color={c.textDim} size={18} />
+        <TextInput
+          style={{ flex: 1, fontSize: 14, color: c.text, paddingVertical: 10 }}
+          value={userSearch}
+          onChangeText={setUserSearch}
+          placeholder={t('Cerca utente per nome, email o squadra…', 'Search user by name, email or team…')}
+          placeholderTextColor={c.textDim}
+          autoCapitalize="none"
+        />
+        {userSearch ? (
+          <TouchableOpacity onPress={() => setUserSearch('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <X color={c.textDim} size={16} weight="bold" />
+          </TouchableOpacity>
+        ) : null}
+      </View>
       {usersLoading && <Text style={{ color: c.textDim, textAlign: 'center', marginTop: 20 }}>{t('Caricamento...', 'Loading...')}</Text>}
-      {usersList.map((u: any) => {
+      {usersList.filter((u: any) => {
+        const q = userSearch.trim().toLowerCase();
+        if (!q) return true;
+        return `${u.name ?? ''} ${u.email ?? ''} ${u.teamName ?? ''}`.toLowerCase().includes(q);
+      }).map((u: any) => {
         const isEditing = editingUserId === u.id;
         const expired = u.subscriptionExpired;
         const isSelf = !!userEmail && u.email === userEmail;
         const manageable = canManageUser(u) && !isSelf;
         const busy = actionUserId === u.id;
-        const expiryDate = u.subscriptionExpiry ? new Date(u.subscriptionExpiry).toLocaleDateString('it-IT') : '—';
+        const expiryDate = formatTsIt(u.subscriptionExpiry);
         const tpInfo = tempPasswordInfo?.userId === u.id ? tempPasswordInfo : null;
         const statusColor = u.blocked ? '#e74c3c' : u.subscriptionStatus === 'active' ? c.primary : u.subscriptionStatus === 'trial' ? '#f39c12' : '#e74c3c';
         return (
@@ -810,11 +915,11 @@ export default function SettingsModal({ visible, onClose }: Props) {
                     <Text style={{ color: roleColor(u.role), fontSize: 11, fontWeight: '800' }}>{roleLabel(u.role)}</Text>
                   </View>
                   <View style={{ backgroundColor: statusColor + '22', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 }}>
-                    <Text style={{ color: statusColor, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' }}>{u.blocked ? t('Bloccato', 'Blocked') : u.subscriptionStatus}</Text>
+                    <Text style={{ color: statusColor, fontSize: 11, fontWeight: '800', textTransform: 'uppercase' }}>{u.blocked ? t('BLOCCATO', 'BLOCKED') : expired ? t('SCADUTO', 'EXPIRED') : u.subscriptionStatus === 'trial' ? t('PROVA', 'TRIAL') : t('ATTIVO', 'ACTIVE')}</Text>
                   </View>
                   {u.role === 'coach' && (
                     <Text style={{ color: expired ? '#e74c3c' : c.textDim, fontSize: 11 }}>
-                      {expired ? '⚠ ' : ''}{t('Scade', 'Expires')}: {expiryDate}
+                      {t('Scade', 'Expires')}: {expiryDate}
                     </Text>
                   )}
                   {u.mustChangePassword && (
@@ -882,19 +987,14 @@ export default function SettingsModal({ visible, onClose }: Props) {
                         borderWidth: 1, borderColor: editStatusInput === st ? 'transparent' : c.border,
                       }}
                     >
-                      <Text style={{ color: editStatusInput === st ? '#000' : c.textDim, fontSize: 12, fontWeight: '700', textTransform: 'uppercase' }}>{st}</Text>
+                      <Text style={{ color: editStatusInput === st ? '#000' : c.textDim, fontSize: 12, fontWeight: '700', textTransform: 'uppercase' }}>{st === 'trial' ? t('PROVA', 'TRIAL') : st === 'active' ? t('ATTIVO', 'ACTIVE') : t('SCADUTO', 'EXPIRED')}</Text>
                     </TouchableOpacity>
                   ))}
                 </View>
-                <Text style={s.sectionLabel}>{t('Scadenza (YYYY-MM-DD)', 'Expiry (YYYY-MM-DD)')}</Text>
-                <TextInput
-                  style={[s.input, { marginBottom: 12 }]}
-                  value={editExpiryInput}
-                  onChangeText={setEditExpiryInput}
-                  placeholder="2026-08-31"
-                  placeholderTextColor={c.textDim}
-                  keyboardType="numbers-and-punctuation"
-                />
+                <Text style={s.sectionLabel}>{t('Data di scadenza', 'Expiry date')}</Text>
+                <View style={{ marginBottom: 12 }}>
+                  <DateField value={editExpiryInput} onChange={setEditExpiryInput} placeholder={t('Scegli la scadenza', 'Pick expiry')} allowClear />
+                </View>
                 <TouchableOpacity
                   style={[s.saveBtn, { opacity: savingLicense ? 0.6 : 1 }]}
                   onPress={() => saveLicense(u.id)}
@@ -910,6 +1010,9 @@ export default function SettingsModal({ visible, onClose }: Props) {
       })}
       {!usersLoading && usersList.length === 0 && (
         <Text style={{ color: c.textDim, textAlign: 'center', marginTop: 32 }}>{t('Nessun utente registrato', 'No users registered')}</Text>
+      )}
+      {!usersLoading && usersList.length > 0 && userSearch.trim() && usersList.filter((u: any) => `${u.name ?? ''} ${u.email ?? ''} ${u.teamName ?? ''}`.toLowerCase().includes(userSearch.trim().toLowerCase())).length === 0 && (
+        <Text style={{ color: c.textDim, textAlign: 'center', marginTop: 24 }}>{t('Nessun utente corrisponde alla ricerca', 'No user matches the search')}</Text>
       )}
     </ScrollView>
     );
@@ -999,7 +1102,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
       {resetDone && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center', zIndex: 999 }}>
           <View style={{ backgroundColor: c.bgCard, borderRadius: 16, padding: 24, margin: 24, maxWidth: 360, width: '90%', alignItems: 'center' }}>
-            <Text style={{ fontSize: 40, marginBottom: 12 }}>✅</Text>
+            <CheckCircle color={c.primary} size={44} weight="fill" style={{ marginBottom: 12 }} />
             <Text style={{ color: c.text, fontSize: 18, fontWeight: '700', marginBottom: 8, textAlign: 'center' }}>
               {t('Stagione reimpostata', 'Season reset')}
             </Text>
