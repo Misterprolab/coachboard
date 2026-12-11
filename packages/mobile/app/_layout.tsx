@@ -12,6 +12,9 @@ import { View, Text, ActivityIndicator, Platform } from "react-native";
 import { isDbStub } from "../lib/db/client";
 import { isLoggedIn, getRole, clearAuth, isStaffRole, mustChangePassword, setMustChangePassword, setAuth, getToken, getEmail } from "../lib/authStore";
 import SubscriptionExpiredScreen from "../components/SubscriptionExpiredScreen";
+import TutorialTour from "../components/TutorialTour";
+import { fetchOnboardingState, patchOnboarding } from "../lib/onboarding";
+import { useTutorialStore } from "../lib/tutorialStore";
 import appJson from "../app.json";
 
 // Hide web splash screen once React mounts
@@ -137,7 +140,52 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   if (expired && !expiredDismissed && isLoggedIn() && segments[0] !== "login") {
     return <SubscriptionExpiredScreen onContinue={() => setExpiredDismissed(true)} />;
   }
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      <TutorialHost segments={segments} />
+    </>
+  );
+}
+
+/**
+ * Tutorial di primo accesso: si mostra una sola volta (flag server
+ * tutorialSeenAt) agli utenti loggati che non l'hanno mai visto — nuovi
+ * registrati ed esistenti — mai su login/cambio password. Chiuso (in fondo
+ * o con "Salta") non ricompare; si rivede dalle impostazioni.
+ */
+function TutorialHost({ segments }: { segments: string[] }) {
+  const [autoOpen, setAutoOpen] = useState(false);
+  const decidedRef = useRef(false);
+  const replayOpen = useTutorialStore((s) => s.replayOpen);
+  const closeReplay = useTutorialStore((s) => s.closeReplay);
+
+  const blockedPage = segments[0] === "login" || segments[0] === "change-password" || segments[0] === "forgot-password";
+
+  useEffect(() => {
+    if (decidedRef.current || blockedPage || !isLoggedIn() || mustChangePassword()) return;
+    decidedRef.current = true;
+    let alive = true;
+    fetchOnboardingState().then((state) => {
+      if (!alive) return;
+      // Server irraggiungibile (state null): non bloccare l'app col tour;
+      // si riproverà al prossimo avvio.
+      if (state && !state.tutorialSeenAt) setAutoOpen(true);
+    });
+    return () => { alive = false; };
+  }, [blockedPage]);
+
+  const visible = (autoOpen || replayOpen) && !blockedPage && isLoggedIn() && !mustChangePassword();
+
+  const finish = () => {
+    setAutoOpen(false);
+    closeReplay();
+    // Idempotente lato server: segna solo la prima chiusura; la revisione
+    // manuale non sposta la data e non riapre il tour in automatico.
+    patchOnboarding("tutorial-seen");
+  };
+
+  return <TutorialTour visible={visible} onFinish={finish} />;
 }
 
 function OfflineBanner() {
