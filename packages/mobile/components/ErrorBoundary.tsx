@@ -5,7 +5,6 @@ import {
   ScrollView,
   TouchableOpacity,
   Platform,
-  Dimensions,
   StyleSheet,
 } from "react-native";
 
@@ -13,385 +12,251 @@ interface Props {
   children: ReactNode;
 }
 
-interface ErrorEntry {
+interface State {
+  hasError: boolean;
   message: string;
   stack?: string;
   componentStack?: string;
-}
-
-interface State {
-  errors: ErrorEntry[];
-  expanded: boolean;
-  expandedIndex: number | null;
+  showDetails: boolean;
   copied: boolean;
+  // Cambiando la chiave, l'albero dei figli viene rimontato da zero:
+  // è il recupero vero, senza dover chiudere e riaprire l'app.
+  resetKey: number;
+  retryCount: number;
 }
 
+/**
+ * Rete di sicurezza dell'app.
+ *
+ * Se una schermata va in errore, mostriamo un messaggio chiaro in italiano
+ * con tre vie d'uscita: riprovare (rimonta la schermata), tornare alla home,
+ * ricaricare l'app. Gli errori asincroni (rete, promesse) NON fanno cadere
+ * l'interfaccia: vengono solo registrati in console, perché le schermate
+ * li gestiscono già con i loro stati di errore e pulsanti "Riprova".
+ */
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { errors: [], expanded: false, expandedIndex: null, copied: false };
-  private mountTime = Date.now();
-
-  private onError = (e: ErrorEvent) => {
-    this.addError({
-      message: e.message || String(e.error),
-      stack: e.error?.stack,
-    });
+  state: State = {
+    hasError: false,
+    message: "",
+    showDetails: false,
+    copied: false,
+    resetKey: 0,
+    retryCount: 0,
   };
 
-  private onUnhandledRejection = (e: PromiseRejectionEvent) => {
-    const err = e.reason;
-    this.addError({
-      message: err?.message || String(err),
-      stack: err?.stack,
-    });
-  };
-
-  // Errors that are non-fatal / transient and should not show the crash screen
-  private isIgnoredError(message: string): boolean {
-    const ignored = [
-      "expo-sqlite",
-      "NativeModule",
-      "ExpoSQLite",
-      "Network request failed",
-      "The string did not match",
-      "Cannot read properties of null",
-      "ResizeObserver loop",
-      "undefined is not an object",
-      "null is not an object",
-      "Script error",
-    ];
-    return ignored.some((s) => message.includes(s));
+  static getDerivedStateFromError(error: Error): Partial<State> {
+    return { hasError: true, message: error?.message || "Errore sconosciuto" };
   }
 
-  private addError(entry: ErrorEntry) {
-    if (this.isIgnoredError(entry.message)) return;
-    // If error occurs within 3s of mount, silently retry — don't show crash screen
-    if (Date.now() - this.mountTime < 3000) {
-      setTimeout(() => this.retry(), 800);
-      return;
-    }
-    this.setState((prev) => {
-      // Dedupe by message
-      if (prev.errors.some((e) => e.message === entry.message)) return null;
-      return { errors: [...prev.errors, entry] };
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    this.setState({
+      stack: error?.stack,
+      componentStack: errorInfo?.componentStack ?? undefined,
     });
+    console.error("[CoachBoard] Errore schermata:", error, errorInfo);
   }
 
   componentDidMount() {
     if (Platform.OS === "web" && typeof window !== "undefined") {
-      window.addEventListener("error", this.onError);
       window.addEventListener("unhandledrejection", this.onUnhandledRejection);
+      window.addEventListener("error", this.onWindowError);
     }
   }
 
   componentWillUnmount() {
     if (Platform.OS === "web" && typeof window !== "undefined") {
-      window.removeEventListener("error", this.onError);
       window.removeEventListener("unhandledrejection", this.onUnhandledRejection);
+      window.removeEventListener("error", this.onWindowError);
     }
   }
 
-  static getDerivedStateFromError(_error: Error) {
-    // Don't show crash screen here — componentDidCatch will handle it with timing check
-    return null;
-  }
+  // Errori asincroni: si registrano, non si blocca l'app.
+  private onUnhandledRejection = (e: PromiseRejectionEvent) => {
+    console.warn("[CoachBoard] Promessa non gestita:", e.reason);
+  };
 
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    // Silently retry if within 3s of mount
-    if (Date.now() - this.mountTime < 3000) {
-      setTimeout(() => this.retry(), 800);
-      return;
+  private onWindowError = (e: ErrorEvent) => {
+    // Rumore noto e innocuo dei browser: ignorato del tutto.
+    const msg = e.message || "";
+    if (msg.includes("ResizeObserver loop")) return;
+    console.warn("[CoachBoard] Errore finestra:", msg);
+  };
+
+  private retry = () => {
+    this.setState((prev) => ({
+      hasError: false,
+      message: "",
+      stack: undefined,
+      componentStack: undefined,
+      showDetails: false,
+      copied: false,
+      resetKey: prev.resetKey + 1,
+      retryCount: prev.retryCount + 1,
+    }));
+  };
+
+  private goHome = () => {
+    this.retry();
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.location.href = "/";
     }
-    this.setState((prev) => {
-      if (prev.errors.some((e) => e.message === error.message)) return null;
-      return {
-        errors: [...prev.errors, {
-          message: error.message,
-          stack: error.stack,
-          componentStack: errorInfo.componentStack ?? undefined,
-        }],
-      };
-    });
-  }
+  };
 
-  private getAllErrorText() {
-    return this.state.errors
-      .map((e, i) => {
-        let text = `Error ${i + 1}: ${e.message}`;
-        if (e.stack) text += `\n${e.stack}`;
-        if (e.componentStack) text += `\nComponent Stack:${e.componentStack}`;
-        return text;
-      })
-      .join("\n\n────────────────\n\n");
-  }
+  private reload = () => {
+    if (Platform.OS === "web" && typeof window !== "undefined") {
+      window.location.reload();
+    } else {
+      this.retry();
+    }
+  };
 
-  private copy = async () => {
+  private copyDetails = async () => {
     try {
-      await navigator.clipboard.writeText(this.getAllErrorText());
+      const text = [
+        `Errore: ${this.state.message}`,
+        this.state.stack ? `\n${this.state.stack}` : "",
+        this.state.componentStack ? `\nComponenti:${this.state.componentStack}` : "",
+      ].join("\n");
+      await navigator.clipboard.writeText(text);
       this.setState({ copied: true });
       setTimeout(() => this.setState({ copied: false }), 2000);
     } catch {}
   };
 
-  private retry = () => {
-    this.setState({ errors: [], expanded: false, expandedIndex: null, copied: false });
-  };
-
   render() {
-    const { errors, expanded, expandedIndex, copied } = this.state;
+    const { hasError, message, showDetails, copied, resetKey, retryCount } = this.state;
 
-    if (errors.length === 0 || Platform.OS !== "web") return this.props.children;
-
-    const { height } = Dimensions.get("window");
-    const detailsMaxHeight = Math.min(height * 0.5, 440);
+    if (!hasError) {
+      return <React.Fragment key={resetKey}>{this.props.children}</React.Fragment>;
+    }
 
     return (
       <View style={s.screen}>
-        {/* Crash background */}
-        <View style={s.pageBg}>
-          <View style={s.pageContent}>
-            <Text style={s.sadFace}>:(</Text>
-            <Text style={s.crashTitle}>Something went wrong</Text>
-            <Text style={s.crashSub} numberOfLines={3}>
-              {errors[0].message}
-            </Text>
-          </View>
-        </View>
+        <ScrollView contentContainerStyle={s.content}>
+          <Text style={s.icon}>⚠️</Text>
+          <Text style={s.title}>Qualcosa è andato storto</Text>
+          <Text style={s.sub}>
+            Questa schermata ha avuto un problema. I tuoi dati sono al sicuro:
+            prova a ricaricarla, di solito basta questo.
+          </Text>
 
-        {/* Bottom toast area */}
-        <View style={s.toastWrapper}>
-          {/* Expanded error list */}
-          {expanded && (
-            <View style={[s.detailsPanel, { maxHeight: detailsMaxHeight }]}>
-              <View style={s.detailsHeader}>
-                <Text style={s.detailsTitle}>
-                  {errors.length} Error{errors.length > 1 ? "s" : ""}
-                </Text>
-                <TouchableOpacity style={s.retryBtn} onPress={this.retry}>
-                  <Text style={s.retryText}>Retry</Text>
-                </TouchableOpacity>
-              </View>
+          <TouchableOpacity style={s.primaryBtn} onPress={this.retry} activeOpacity={0.85}>
+            <Text style={s.primaryBtnTxt}>Riprova</Text>
+          </TouchableOpacity>
 
-              <ScrollView nestedScrollEnabled showsVerticalScrollIndicator>
-                {errors.map((err, i) => {
-                  const isOpen = expandedIndex === i;
-                  return (
-                    <View key={i} style={s.errorCard}>
-                      <TouchableOpacity
-                        style={s.errorCardHeader}
-                        onPress={() =>
-                          this.setState({ expandedIndex: isOpen ? null : i })
-                        }
-                        activeOpacity={0.7}
-                      >
-                        <Text style={s.chevron}>{isOpen ? "▾" : "▸"}</Text>
-                        <Text style={s.errorMsg} numberOfLines={isOpen ? undefined : 2}>
-                          {err.message}
-                        </Text>
-                      </TouchableOpacity>
+          <TouchableOpacity style={s.secondaryBtn} onPress={this.goHome} activeOpacity={0.85}>
+            <Text style={s.secondaryBtnTxt}>Torna alla home</Text>
+          </TouchableOpacity>
 
-                      {isOpen && (
-                        <ScrollView
-                          style={s.stackScroll}
-                          nestedScrollEnabled
-                          horizontal={false}
-                        >
-                          <Text style={s.stackText} selectable>
-                            {err.stack}
-                            {err.componentStack &&
-                              `\n\n── Component Stack ──${err.componentStack}`}
-                          </Text>
-                        </ScrollView>
-                      )}
-                    </View>
-                  );
-                })}
-              </ScrollView>
-            </View>
+          {retryCount >= 2 && (
+            <TouchableOpacity style={s.secondaryBtn} onPress={this.reload} activeOpacity={0.85}>
+              <Text style={s.secondaryBtnTxt}>Ricarica l'app</Text>
+            </TouchableOpacity>
           )}
 
-          {/* Toast bar */}
           <TouchableOpacity
-            style={s.toast}
-            onPress={() => this.setState((p) => ({ expanded: !p.expanded }))}
-            activeOpacity={0.85}
+            style={s.detailsToggle}
+            onPress={() => this.setState({ showDetails: !showDetails })}
+            activeOpacity={0.7}
           >
-            <View style={s.toastDot} />
-            <View style={s.toastBody}>
-              <Text style={s.toastTitle} numberOfLines={1}>
-                Found {errors.length} critical error{errors.length > 1 ? "s" : ""}
-              </Text>
-              <Text style={s.toastSub} numberOfLines={1}>
-                {expanded ? "Tap to collapse" : "Tap to see details"}
-              </Text>
-            </View>
-            <TouchableOpacity style={s.copyBtn} onPress={this.copy} activeOpacity={0.7}>
-              <Text style={s.copyText}>{copied ? "Copied!" : "Copy"}</Text>
-            </TouchableOpacity>
+            <Text style={s.detailsToggleTxt}>
+              {showDetails ? "Nascondi dettagli tecnici" : "Mostra dettagli tecnici"}
+            </Text>
           </TouchableOpacity>
-        </View>
+
+          {showDetails && (
+            <View style={s.detailsBox}>
+              <Text style={s.detailsMsg}>{message}</Text>
+              {(this.state.stack || this.state.componentStack) && (
+                <ScrollView style={s.stackScroll} nestedScrollEnabled>
+                  <Text style={s.stackText} selectable>
+                    {this.state.stack}
+                    {this.state.componentStack
+                      ? `\n\n── Componenti ──${this.state.componentStack}`
+                      : ""}
+                  </Text>
+                </ScrollView>
+              )}
+              <TouchableOpacity style={s.copyBtn} onPress={this.copyDetails} activeOpacity={0.7}>
+                <Text style={s.copyTxt}>{copied ? "Copiato ✓" : "Copia dettagli"}</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </ScrollView>
       </View>
     );
   }
 }
 
 const s = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: "#0a0a0a",
-  },
-  pageBg: {
-    flex: 1,
+  screen: { flex: 1, backgroundColor: "#0d1f13" },
+  content: {
+    flexGrow: 1,
     justifyContent: "center",
     alignItems: "center",
-    opacity: 0.6,
-    paddingHorizontal: "8%",
-  },
-  pageContent: {
-    alignItems: "center",
+    paddingHorizontal: 24,
+    paddingVertical: 40,
+    maxWidth: 520,
     width: "100%",
-    maxWidth: 480,
+    alignSelf: "center",
   },
-  sadFace: {
-    fontSize: 48,
-    color: "#666",
-    marginBottom: 16,
-  },
-  crashTitle: {
+  icon: { fontSize: 44, marginBottom: 14 },
+  title: {
     fontSize: 22,
-    fontWeight: "700",
-    color: "#fff",
-    marginBottom: 8,
-  },
-  crashSub: {
-    fontSize: 14,
-    color: "#888",
+    fontWeight: "800",
+    color: "#e8f5e9",
     textAlign: "center",
-    lineHeight: 20,
-    paddingHorizontal: 16,
+    marginBottom: 10,
   },
-  toastWrapper: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
+  sub: {
+    fontSize: 15,
+    color: "#8fbc8f",
+    textAlign: "center",
+    lineHeight: 22,
+    marginBottom: 26,
   },
-
-  // Expanded panel
-  detailsPanel: {
-    backgroundColor: "#1c1c1e",
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    paddingTop: 16,
-    paddingHorizontal: 16,
-  },
-  detailsHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-  detailsTitle: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#aaa",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-  },
-  retryBtn: {
-    backgroundColor: "#2c2c2e",
-    borderRadius: 8,
-    paddingVertical: 6,
-    paddingHorizontal: 14,
-  },
-  retryText: {
-    color: "#fff",
-    fontSize: 13,
-    fontWeight: "600",
-  },
-
-  // Collapsible error cards
-  errorCard: {
-    backgroundColor: "#111113",
-    borderRadius: 10,
-    marginBottom: 8,
-    overflow: "hidden",
-  },
-  errorCardHeader: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    padding: 12,
-  },
-  chevron: {
-    fontSize: 14,
-    color: "#666",
-    marginRight: 8,
-    marginTop: 1,
-    width: 14,
-  },
-  errorMsg: {
-    fontSize: 13,
-    color: "#ff6b6b",
-    flex: 1,
-    lineHeight: 19,
-  },
-  stackScroll: {
-    backgroundColor: "#0d0d0f",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    maxHeight: 180,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "#2a2a2a",
-  },
-  stackText: {
-    fontSize: 11,
-    color: "#d4d4d8",
-    fontFamily: "monospace",
-    lineHeight: 17,
-  },
-
-  // Toast bar
-  toast: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#1c1c1e",
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(255,59,48,0.5)",
+  primaryBtn: {
+    backgroundColor: "#2ecc71",
+    borderRadius: 12,
     paddingVertical: 14,
-    paddingHorizontal: 16,
-    paddingBottom: 28,
+    paddingHorizontal: 36,
+    marginBottom: 12,
+    minWidth: 220,
+    alignItems: "center",
   },
-  toastDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "#ff3b30",
-    marginRight: 12,
-    flexShrink: 0,
+  primaryBtnTxt: { color: "#0d1f13", fontSize: 16, fontWeight: "800" },
+  secondaryBtn: {
+    backgroundColor: "#1a2e1e",
+    borderColor: "#2d4a32",
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 36,
+    marginBottom: 12,
+    minWidth: 220,
+    alignItems: "center",
   },
-  toastBody: {
-    flex: 1,
-    marginRight: 12,
+  secondaryBtnTxt: { color: "#e8f5e9", fontSize: 15, fontWeight: "700" },
+  detailsToggle: { paddingVertical: 10, marginTop: 6 },
+  detailsToggleTxt: { color: "#5a8a5a", fontSize: 13, fontWeight: "600" },
+  detailsBox: {
+    width: "100%",
+    backgroundColor: "#122619",
+    borderColor: "#2d4a32",
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 6,
   },
-  toastTitle: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#ff453a",
-  },
-  toastSub: {
-    fontSize: 12,
-    color: "#888",
-    marginTop: 2,
-  },
+  detailsMsg: { color: "#ff6b6b", fontSize: 13, lineHeight: 19, marginBottom: 10 },
+  stackScroll: { maxHeight: 200, marginBottom: 10 },
+  stackText: { color: "#d4d4d8", fontSize: 11, fontFamily: "monospace", lineHeight: 16 },
   copyBtn: {
-    backgroundColor: "#2c2c2e",
+    backgroundColor: "#1f3a24",
     borderRadius: 8,
     paddingVertical: 8,
     paddingHorizontal: 16,
-    flexShrink: 0,
+    alignSelf: "flex-start",
   },
-  copyText: {
-    color: "#fff",
-    fontSize: 13,
-    fontWeight: "600",
-  },
+  copyTxt: { color: "#e8f5e9", fontSize: 13, fontWeight: "600" },
 });
