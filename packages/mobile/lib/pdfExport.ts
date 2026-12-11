@@ -11,6 +11,38 @@ export interface PdfHeader {
   logoUrl?: string | null;
   title: string;
   subtitle?: string;
+  accentColor?: string | null; // colore squadra: accenti nei PDF (filetti, nome, placeholder)
+}
+
+// Accenti PDF dal colore squadra: il filetto usa il colore pieno, i testi
+// una variante scurita quanto basta per restare leggibili su bianco.
+function pdfAccent(header: PdfHeader): { accent: string; accentText: string } {
+  const raw = header.accentColor && /^#[0-9a-fA-F]{6}$/.test(header.accentColor) ? header.accentColor : "#0E5A3C";
+  const n = parseInt(raw.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = () => {
+    const f = (c: number) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  let guard = 0;
+  while (lum() > 0.18 && guard++ < 12) { r *= 0.82; g *= 0.82; b *= 0.82; }
+  const accentText = "#" + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+  return { accent: raw, accentText };
+}
+
+function accentCss(header: PdfHeader): string {
+  const { accent, accentText } = pdfAccent(header);
+  return `
+  /* Accenti colore squadra (personalizzazione) */
+  .header-text .team-name { color: ${accentText}; }
+  .header-divider { border-top-color: ${accentText}; }
+  .logo-placeholder { background: ${accent}; color: #fff; }
+  .fp-gold-rule { border-top-color: ${accent}; }
+  .comandi-gold-rule { border-top-color: ${accent}; }
+  .fp-logo-box .logo-placeholder, .comandi-logo-box .logo-placeholder { background: ${accent} !important; color: #fff !important; }
+  .badge-comp { background: ${accentText}15; color: ${accentText}; border-color: ${accentText}40; }
+  .comandi-foot .brand { color: ${accentText}; }
+  `;
 }
 
 function logoHtml(logoUrl?: string | null, teamName?: string) {
@@ -391,7 +423,7 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
     ? `<div class="fp-notes-text">${esc(notesText).replace(/\n/g, "<br/>")}</div>`
     : "";
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Foglio Partita</title><style>${BASE_CSS}${FIT_PAGE_CSS}
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Foglio Partita</title><style>${BASE_CSS}${FIT_PAGE_CSS}${accentCss(header)}
   /* Foglio Partita: pagina piena, stile neutro coerente con i Comandi —
      campo grande, righe leggibili da panchina, eventi/note in fondo. */
   body { color:#111; }
@@ -521,7 +553,7 @@ export function exportSessionPdf(header: PdfHeader, session: SessionPdfData) {
         ${ex.diagramImage ? `<img src="${ex.diagramImage}" class="ex-diagram" alt="diagramma" />` : ""}
       </div>`).join("");
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Seduta di Allenamento</title><style>${BASE_CSS}</style></head><body>
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Seduta di Allenamento</title><style>${BASE_CSS}${accentCss(header)}</style></head><body>
     ${headerHtml(header)}
     <div class="session-title">${session.title}</div>
     <div class="session-meta">
@@ -674,7 +706,7 @@ export function buildComandiPdfHtml(header: PdfHeader, data: ComandiPdfData): st
   const dateCell = `${esc(data.date)}${data.time ? ` · ${esc(data.time)}` : ""}${data.venue ? ` · Campo: ${esc(data.venue)}` : ""}`;
   const misterCell = `${data.coachName ? esc(data.coachName) : "—"}${data.formation ? ` · Modulo: ${esc(data.formation)}` : ""}`;
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}${accentCss(header)}
   /* Comandi Partita: scheda da panchina ispirata al file del mister —
      compatta, due colonne, caratteri grandi; identità CoachBoard discreta
      (filetto oro sotto il titolo, marchio nel piè di pagina), stampabile
@@ -769,7 +801,7 @@ export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData
       <span class="player-name">${p.name}</span>
     </div>`).join("");
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Convocazione</title><style>${BASE_CSS}</style></head><body>
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Convocazione</title><style>${BASE_CSS}${accentCss(header)}</style></head><body>
     ${headerHtml(header)}
     <div class="match-meta">
       ${data.competition ? `<span class="badge badge-comp">${data.competition.toUpperCase()}</span>` : ""}
@@ -885,7 +917,7 @@ export function exportRosterPdf(header: PdfHeader, data: RosterPdfData) {
     return groupRow + rows;
   }).join("");
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Rosa</title><style>${BASE_CSS}${FIT_PAGE_CSS}</style></head><body>
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Rosa</title><style>${BASE_CSS}${FIT_PAGE_CSS}${accentCss(header)}</style></head><body>
     <div id="fitwrap"><div id="fitpage">
     ${headerHtml(header)}
     ${groups.length === 0 ? `<div class="notes-box">Nessun giocatore in rosa</div>` : `
@@ -918,7 +950,7 @@ export interface TacticalPdfData {
 }
 
 export function exportTacticalPdf(header: PdfHeader, data: TacticalPdfData) {
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Campo Tattico</title><style>${BASE_CSS}</style></head><body>
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Campo Tattico</title><style>${BASE_CSS}${accentCss(header)}</style></head><body>
     ${headerHtml({ ...header, title: data.boardName || "Campo Tattico" })}
     <div class="pitch-wrap">${data.svgContent}</div>
   </body></html>`;
