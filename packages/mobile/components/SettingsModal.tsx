@@ -14,6 +14,7 @@ import { resetSeason } from '../lib/db/queries.web';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import Constants from 'expo-constants';
+import { showToast } from "../lib/toastStore";
 type Section = 'menu' | 'profile' | 'team' | 'language' | 'team-edit' | 'theme' | 'info' | 'invite' | 'users';
 
 interface Props {
@@ -132,6 +133,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
       if (res.ok) {
         setEditingUserId(null);
         loadUsers();
+        showToast(t('Salvato ✓', 'Saved ✓'));
       } else {
         Alert.alert('Errore', 'Salvataggio fallito');
       }
@@ -314,7 +316,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
     reader.readAsDataURL(file);
   };
 
-  const saveProfile = () => { setCoach({ firstName: firstName.trim(), lastName: lastName.trim(), nickname: nickname.trim() }); setSection('menu'); };
+  const saveProfile = () => { setCoach({ firstName: firstName.trim(), lastName: lastName.trim(), nickname: nickname.trim() }); setSection('menu'); showToast(t('Salvato ✓', 'Saved ✓')); };
   const saveTeam = () => {
     if (!teamName.trim()) return;
     if (editingTeamId) { updateTeam(editingTeamId, { name: teamName.trim(), season: teamSeason.trim(), logoUri: teamLogoUri }); }
