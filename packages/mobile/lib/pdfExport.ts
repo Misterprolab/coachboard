@@ -168,14 +168,18 @@ export interface MatchPdfData {
   penaltyTakers?: string[];
   wallPlayers?: string[];
   notes?: string;
+  /** Eventi registrati già formattati (gol, cambi, cartellini), uno per riga */
+  events?: string[];
 }
 
 const ROLE_COLORS: Record<string, string> = {
   portiere: "#1abc9c", difensore: "#3498db", centrocampista: "#f1c40f", attaccante: "#e74c3c",
 };
 
-function pitchSvg(starters: MatchPdfData["starters"], formation: string): string {
-  const W = 260; const H = 360;
+function pitchSvg(starters: MatchPdfData["starters"], formation: string, W = 318, H = 440): string {
+  // viewBox logico 260x360: il campo viene scalato alla dimensione del layout,
+  // così gettoni, numeri e cognomi restano proporzionati e leggibili in stampa.
+  const VW = 260; const VH = 360;
   const lines = formation.split("-").map(Number);
 
   function spreadX(n: number): number[] {
@@ -195,46 +199,153 @@ function pitchSvg(starters: MatchPdfData["starters"], formation: string): string
   });
 
   const stripes = Array.from({ length: 8 }, (_, i) =>
-    `<rect x="0" y="${i * H / 8}" width="${W}" height="${H / 8}" fill="${i % 2 === 0 ? "#1a472a" : "#1e5230"}" />`
+    `<rect x="0" y="${i * VH / 8}" width="${VW}" height="${VH / 8}" fill="${i % 2 === 0 ? "#1a472a" : "#1e5230"}" />`
   ).join("");
-  const lc = "rgba(255,255,255,0.4)";
+  const lc = "rgba(255,255,255,0.45)";
   const fieldLines = `
-    <rect x="8" y="8" width="${W - 16}" height="${H - 16}" fill="none" stroke="${lc}" stroke-width="1.5" rx="3"/>
-    <line x1="8" y1="${H / 2}" x2="${W - 8}" y2="${H / 2}" stroke="${lc}" stroke-width="1.2"/>
-    <circle cx="${W / 2}" cy="${H / 2}" r="${W * 0.13}" fill="none" stroke="${lc}" stroke-width="1.2"/>
-    <rect x="${W * 0.22}" y="8" width="${W * 0.56}" height="${H * 0.18}" fill="none" stroke="${lc}" stroke-width="1.2"/>
-    <rect x="${W * 0.36}" y="8" width="${W * 0.28}" height="${H * 0.08}" fill="none" stroke="${lc}" stroke-width="1.2"/>
-    <rect x="${W * 0.22}" y="${H - 8 - H * 0.18}" width="${W * 0.56}" height="${H * 0.18}" fill="none" stroke="${lc}" stroke-width="1.2"/>
-    <rect x="${W * 0.36}" y="${H - 8 - H * 0.08}" width="${W * 0.28}" height="${H * 0.08}" fill="none" stroke="${lc}" stroke-width="1.2"/>
+    <rect x="8" y="8" width="${VW - 16}" height="${VH - 16}" fill="none" stroke="${lc}" stroke-width="1.5" rx="3"/>
+    <line x1="8" y1="${VH / 2}" x2="${VW - 8}" y2="${VH / 2}" stroke="${lc}" stroke-width="1.2"/>
+    <circle cx="${VW / 2}" cy="${VH / 2}" r="${VW * 0.13}" fill="none" stroke="${lc}" stroke-width="1.2"/>
+    <circle cx="${VW / 2}" cy="${VH / 2}" r="2" fill="${lc}"/>
+    <rect x="${VW * 0.22}" y="8" width="${VW * 0.56}" height="${VH * 0.18}" fill="none" stroke="${lc}" stroke-width="1.2"/>
+    <rect x="${VW * 0.36}" y="8" width="${VW * 0.28}" height="${VH * 0.08}" fill="none" stroke="${lc}" stroke-width="1.2"/>
+    <circle cx="${VW / 2}" cy="${VH * 0.135}" r="1.8" fill="${lc}"/>
+    <rect x="${VW * 0.22}" y="${VH - 8 - VH * 0.18}" width="${VW * 0.56}" height="${VH * 0.18}" fill="none" stroke="${lc}" stroke-width="1.2"/>
+    <rect x="${VW * 0.36}" y="${VH - 8 - VH * 0.08}" width="${VW * 0.28}" height="${VH * 0.08}" fill="none" stroke="${lc}" stroke-width="1.2"/>
+    <circle cx="${VW / 2}" cy="${VH * 0.865}" r="1.8" fill="${lc}"/>
   `;
 
   const tokens = starters.map((p, i) => {
     const pos = (p.posX != null && p.posY != null) ? { x: p.posX, y: p.posY } : (positions[i] ?? { x: 50, y: 50 });
-    const px = (pos.x / 100) * W;
-    const py = (pos.y / 100) * H;
+    const px = (pos.x / 100) * VW;
+    const py = (pos.y / 100) * VH;
     const color = ROLE_COLORS[p.role] ?? "#888";
-    const surname = p.name?.split(" ").pop() ?? "?";
-    const capMark = p.isCaptain ? `<text x="${px + 9}" y="${py - 10}" font-size="8" fill="#D4AF37" font-weight="900">C</text>` : "";
+    const surname = (p.name?.split(" ").pop() ?? "?").substring(0, 11);
+    const role = (p.posRole ?? "").substring(0, 4);
+    const labelW = Math.max(30, surname.length * 5.4 + 8);
+    const labelX = Math.min(Math.max(px - labelW / 2, 2), VW - labelW - 2);
+    const labelY = Math.min(py + 15, VH - 24);
+    const capMark = p.isCaptain ? `<circle cx="${px + 11}" cy="${py - 11}" r="5" fill="#D4AF37" stroke="#111" stroke-width="0.8"/><text x="${px + 11}" y="${py - 8.3}" text-anchor="middle" font-size="6.5" fill="#111" font-weight="900">C</text>` : "";
     return `
-      <circle cx="${px}" cy="${py}" r="11" fill="${color}" stroke="#fff" stroke-width="1.5"/>
-      <text x="${px}" y="${py + 3.5}" text-anchor="middle" font-size="7.5" font-weight="900" fill="#fff">${p.number}</text>
-      <rect x="${px - 14}" y="${py + 13}" width="28" height="10" rx="2" fill="rgba(0,0,0,0.7)"/>
-      <text x="${px}" y="${py + 21}" text-anchor="middle" font-size="6" font-weight="700" fill="#fff">${surname.substring(0, 8)}</text>
+      <circle cx="${px}" cy="${py}" r="13" fill="${color}" stroke="#fff" stroke-width="1.8"/>
+      <text x="${px}" y="${py + 3.5}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#fff">${p.number}</text>
+      <rect x="${labelX}" y="${labelY}" width="${labelW}" height="21" rx="3" fill="rgba(0,0,0,0.72)"/>
+      <text x="${px}" y="${labelY + 9.5}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">${surname}</text>
+      ${role ? `<text x="${px}" y="${labelY + 18}" text-anchor="middle" font-size="6.5" font-weight="800" fill="#D4AF37">${role}</text>` : ""}
       ${capMark}
     `;
   }).join("");
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="border-radius:8px;overflow:hidden;display:block">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${VW} ${VH}" style="border-radius:10px;overflow:hidden;display:block">
     ${stripes}${fieldLines}${tokens}
   </svg>`;
 }
 
-export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
+// ─── Layout Foglio Partita: budget verticale A4 ───────────────────────────────
+// La pagina deve riempirsi (~92–95% dell'altezza utile) senza mai traboccare:
+// campo più grande, righe titolari distribuite sull'altezza del campo e la
+// sezione Note/eventi che assorbe lo spazio residuo con righe da scrivere.
+export interface MatchLayout {
+  tier: number;
+  pitchW: number;
+  pitchH: number;
+  playerFontPx: number;
+  playerRowMinH: number;
+  chipFontPx: number;
+  specFontPx: number;
+  specPadPx: number;
+  notesLinePx: number;
+  notesLines: number;
+  notesBodyPx: number;
+  textLines: number;
+  estHeightPx: number;
+}
+
+const MATCH_TIERS = [
+  { pitchH: 432, playerFontPx: 14, chipFontPx: 12.5, specFontPx: 13.5, specPadPx: 6, notesLinePx: 27 },
+  { pitchH: 428, playerFontPx: 13.5, chipFontPx: 12, specFontPx: 13, specPadPx: 7, notesLinePx: 25 },
+  { pitchH: 404, playerFontPx: 13, chipFontPx: 11.5, specFontPx: 12.5, specPadPx: 6, notesLinePx: 23 },
+  { pitchH: 380, playerFontPx: 12.5, chipFontPx: 11, specFontPx: 12, specPadPx: 5, notesLinePx: 21 },
+];
+
+// Altezza utile: FIT_H (1047px) meno margine di sicurezza.
+const MATCH_BUDGET_PX = 1000;
+
+export function computeMatchLayout(match: MatchPdfData): MatchLayout {
+  const surnameOf = (n: string) => n?.split(" ").pop() ?? "?";
+  const eventLines = (match.events ?? []).filter((e) => e.trim().length > 0);
+  const notesText = (match.notes ?? "").trim();
+
+  const estFor = (t: (typeof MATCH_TIERS)[number]) => {
+    const pitchW = Math.round(t.pitchH * 260 / 360);
+    const rightW = 718 - pitchW - 16;
+    const starterRows = Math.max(1, Math.ceil(match.starters.length / 2));
+    // Struttura riga: nome (una riga, ellissi se lunghissimo) + ruolo/badge
+    const textH = t.playerFontPx * 1.3 + 15;
+    // Panchina: larghezza stimata di ogni chip (numero + cognome)
+    let benchH = 0;
+    if (match.bench.length > 0) {
+      const chipWs = match.bench.map((p) => 36 + surnameOf(p.name).length * t.chipFontPx * 0.62);
+      let rows = 1; let acc = 0;
+      for (const w of chipWs) {
+        if (acc + w > rightW && acc > 0) { rows++; acc = 0; }
+        acc += w + 5;
+      }
+      const chipH = t.chipFontPx * 1.3 + 12;
+      benchH = 30 + rows * chipH + (rows - 1) * 5; // titolo sezione + chips
+    }
+    // Le righe titolari si distribuiscono sull'altezza del campo
+    const rowsAvail = t.pitchH - 30 - benchH - (starterRows - 1) * 5;
+    const playerRowMinH = Math.max(
+      Math.round(textH + 8),
+      Math.min(58, Math.floor(rowsAvail / starterRows))
+    );
+    const rightH = 30 + starterRows * playerRowMinH + (starterRows - 1) * 5 + benchH;
+    const mainH = Math.max(t.pitchH, rightH);
+
+    const headerH = 82;
+    const metaH = 38;
+    const specRowH = t.specFontPx * 1.3 + 2 * t.specPadPx + 1;
+    const specH = 30 + 6 * specRowH;
+    const notesTitleH = 30;
+    const footH = 20;
+    const gapsH = 34;
+    const nonNotes = headerH + metaH + mainH + specH + notesTitleH + footH + gapsH;
+
+    // Righe di testo da stampare in Note/eventi (eventi + note del mister)
+    const noteChars = Math.max(60, Math.floor(690 / (13.5 * 0.55)));
+    let textLines = 0;
+    for (const e of eventLines) textLines += Math.max(1, Math.ceil(e.length / noteChars));
+    if (notesText) {
+      for (const p of notesText.split("\n")) textLines += Math.max(1, Math.ceil(p.length / noteChars));
+    }
+    // Corpo note allineato a righe intere: niente mezza riga in fondo
+    const availLines = Math.floor((MATCH_BUDGET_PX - nonNotes - 6) / t.notesLinePx);
+    const notesLines = Math.max(Math.max(textLines, 4), availLines);
+    const notesBodyPx = notesLines * t.notesLinePx + 6;
+    return { pitchW, playerRowMinH, textLines, notesLines, notesBodyPx, total: nonNotes + notesBodyPx };
+  };
+
+  for (let i = 0; i < MATCH_TIERS.length; i++) {
+    const t = MATCH_TIERS[i];
+    const e = estFor(t);
+    if (e.total <= MATCH_BUDGET_PX + 6 || i === MATCH_TIERS.length - 1) {
+      return { tier: i, pitchW: e.pitchW, pitchH: t.pitchH, playerFontPx: t.playerFontPx, playerRowMinH: e.playerRowMinH, chipFontPx: t.chipFontPx, specFontPx: t.specFontPx, specPadPx: t.specPadPx, notesLinePx: t.notesLinePx, notesLines: e.notesLines, notesBodyPx: e.notesBodyPx, textLines: e.textLines, estHeightPx: Math.round(e.total) };
+    }
+  }
+  const t = MATCH_TIERS[MATCH_TIERS.length - 1];
+  const e = estFor(t);
+  return { tier: MATCH_TIERS.length - 1, pitchW: e.pitchW, pitchH: t.pitchH, playerFontPx: t.playerFontPx, playerRowMinH: e.playerRowMinH, chipFontPx: t.chipFontPx, specFontPx: t.specFontPx, specPadPx: t.specPadPx, notesLinePx: t.notesLinePx, notesLines: e.notesLines, notesBodyPx: e.notesBodyPx, textLines: e.textLines, estHeightPx: Math.round(e.total) };
+}
+
+export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): string {
+  const esc = (v: string) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const fmtDate = (d: string) => {
-    const [y, m, day] = d.split("-"); return `${day}/${m}/${y}`;
+    const [y, m, day] = String(d).split("-"); return day && m && y ? `${day}/${m}/${y}` : String(d);
   };
   const homeAwayLabel = match.homeAway === "home" ? "CASA" : "TRASFERTA";
   const homeAwayClass = match.homeAway === "home" ? "badge-home" : "badge-away";
+  const L = computeMatchLayout(match);
 
   // Foglio partita: titolari e panchina in ordine di numero maglia crescente
   // (senza numero in fondo, pari numero → cognome). Il campo usa le coordinate
@@ -243,20 +354,18 @@ export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
   const sortedBench = sortByJerseyNumber(match.bench, (p) => p.number, (p) => p.name);
 
   const startersHtml = sortedStarters.map(p => `
-    <div class="player-row">
-      <div class="player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${p.number}</div>
-      <div>
-        <span class="player-name">${p.name}</span>
-        <span class="player-role">${p.posRole}</span>
-        ${p.isCaptain ? `<span class="captain-badge">C</span>` : ""}
-        ${p.isViceCaptain ? `<span class="captain-badge" style="background:#aaa">VC</span>` : ""}
+    <div class="fp-player-row">
+      <div class="fp-player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${esc(String(p.number))}</div>
+      <div class="fp-player-text">
+        <div class="fp-player-name">${esc(p.name)}</div>
+        <div class="fp-player-sub"><span class="fp-player-role">${esc(p.posRole ?? "")}</span>${p.isCaptain ? `<span class="captain-badge">C</span>` : ""}${p.isViceCaptain ? `<span class="captain-badge" style="background:#aaa">VC</span>` : ""}</div>
       </div>
     </div>`).join("");
 
   const benchHtml = sortedBench.map(p => `
-    <div class="bench-chip">
-      <span class="bench-num">${p.number}</span>
-      <span>${p.name?.split(" ").pop()}</span>
+    <div class="fp-bench-chip">
+      <span class="bench-num">${esc(String(p.number))}</span>
+      <span>${esc(p.name?.split(" ").pop() ?? "?")}</span>
     </div>`).join("");
 
   const specRows = [
@@ -268,37 +377,110 @@ export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
     ["🧱 Barriera", match.wallPlayers?.join(", ") || "—"],
   ];
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Foglio Partita</title><style>${BASE_CSS}</style></head><body>
-    ${headerHtml(header)}
-    <div class="match-meta">
-      ${match.competition ? `<span class="badge badge-comp">${match.competition.toUpperCase()}</span>` : ""}
-      <span class="vs-title">vs <span class="vs-opp">${match.opponent}</span></span>
-      <span class="meta-detail">${fmtDate(match.date)}${match.time ? `  ${match.time}` : ""}</span>
-      ${match.venue ? `<span class="meta-detail">📍 ${match.venue}</span>` : ""}
+  // Note partita / eventi: eventi registrati e note del mister stampati,
+  // spazio residuo con righe per annotare a mano gol, cambi e cartellini.
+  const eventLines = (match.events ?? []).filter((e) => e.trim().length > 0);
+  const notesText = (match.notes ?? "").trim();
+  const eventHtml = eventLines.map((e) => {
+    const m = e.match(/^(\d{1,3}'(?:\+\d{1,2})?)\s+(.*)$/);
+    return m
+      ? `<div class="fp-event-line"><span class="fp-event-min">${esc(m[1])}</span> ${esc(m[2])}</div>`
+      : `<div class="fp-event-line">${esc(e)}</div>`;
+  }).join("");
+  const notesTextHtml = notesText
+    ? `<div class="fp-notes-text">${esc(notesText).replace(/\n/g, "<br/>")}</div>`
+    : "";
+
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Foglio Partita</title><style>${BASE_CSS}${FIT_PAGE_CSS}
+  /* Foglio Partita: pagina piena, stile neutro coerente con i Comandi —
+     campo grande, righe leggibili da panchina, eventi/note in fondo. */
+  body { color:#111; }
+  .fp-header { display:flex; align-items:center; justify-content:space-between; margin-bottom:4px; }
+  .fp-header-left { display:flex; align-items:center; gap:14px; }
+  .fp-logo-box { width:140px; height:56px; flex-shrink:0; display:flex; align-items:center; justify-content:flex-start; }
+  .fp-logo-box .logo-img { height:56px !important; width:auto !important; max-width:140px !important; object-fit:contain !important; border-radius:6px !important; }
+  .fp-logo-box .logo-placeholder { width:56px !important; height:56px !important; border-radius:28px !important; font-size:26px !important; background:#0E5A3C !important; color:#D4AF37 !important; }
+  .fp-team-name { font-size:24px; font-weight:900; color:#0E5A3C; }
+  .fp-doc-title { font-size:14px; font-weight:600; color:#555; margin-top:2px; }
+  .fp-doc-subtitle { font-size:12.5px; color:#888; margin-top:2px; }
+  .fp-gold-rule { border:none; border-top:3px solid #D4AF37; margin:2px 0 10px; }
+  .fp-meta { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
+  .fp-meta .badge { font-size:12px; padding:4px 12px; }
+  .fp-vs-title { font-size:20px; font-weight:900; color:#1a1a1a; }
+  .fp-vs-opp { color:#0E5A3C; }
+  .fp-meta-detail { font-size:13px; color:#555; }
+  .fp-main { display:flex; gap:16px; align-items:flex-start; }
+  .fp-section-title { background:#e8e8e8; color:#111; border:1.5px solid #111; font-size:13px; font-weight:900; text-transform:uppercase; letter-spacing:0.5px; padding:5px 9px; margin-bottom:6px; }
+  .fp-players-grid { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .fp-player-row { display:flex; align-items:center; gap:8px; padding:4px 8px; border:1px solid #d9d9d9; border-radius:6px; background:#fafafa; min-height:${L.playerRowMinH}px; }
+  .fp-player-num { width:28px; height:28px; border-radius:14px; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:900; color:#fff; flex-shrink:0; }
+  .fp-player-text { min-width:0; }
+  .fp-player-name { font-size:${L.playerFontPx}px; font-weight:700; color:#1a1a1a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.3; }
+  .fp-player-sub { display:flex; align-items:center; gap:4px; margin-top:1px; }
+  .fp-player-role { font-size:10.5px; color:#888; font-weight:800; letter-spacing:0.4px; }
+  .fp-bench-grid { display:flex; flex-wrap:wrap; gap:5px; }
+  .fp-bench-chip { display:flex; align-items:center; gap:6px; padding:5px 10px; background:#f4f4f4; border:1px solid #ddd; border-radius:14px; font-size:${L.chipFontPx}px; font-weight:600; color:#222; }
+  .fp-spec-table { width:100%; border-collapse:collapse; border:1.5px solid #111; }
+  .fp-spec-table td { padding:${L.specPadPx}px 10px; border-bottom:1px solid #d9d9d9; font-size:${L.specFontPx}px; vertical-align:middle; }
+  .fp-spec-table tr:last-child td { border-bottom:none; }
+  .fp-spec-label { font-weight:800; color:#333; width:32%; text-transform:uppercase; font-size:12px !important; letter-spacing:0.3px; }
+  .fp-spec-val { color:#111; font-weight:700; }
+  .fp-spec-table tr:nth-child(even) td { background:#fafafa; }
+  .fp-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:13.5px; line-height:${L.notesLinePx}px; color:#111; height:${L.notesBodyPx}px; overflow:hidden; background:repeating-linear-gradient(to bottom, transparent 0, transparent ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx}px); }
+  .fp-event-min { font-weight:900; color:#0E5A3C; }
+  .fp-foot { margin-top:6px; font-size:9.5px; color:#888; text-align:right; }
+  .fp-foot .brand { color:#0E5A3C; font-weight:800; }
+  </style></head><body>
+    <div id="fitwrap"><div id="fitpage">
+    <div class="fp-header">
+      <div class="fp-header-left">
+        <div class="fp-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
+        <div>
+          <div class="fp-team-name">${esc(header.teamName || "MisterProLab")}</div>
+          <div class="fp-doc-title">${esc(header.title)}</div>
+          ${header.subtitle ? `<div class="fp-doc-subtitle">${esc(header.subtitle)}</div>` : ""}
+        </div>
+      </div>
+      <div class="header-brand">
+        <img src="https://app.misterprolab.it/logo.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
+      </div>
+    </div>
+    <hr class="fp-gold-rule" />
+    <div class="fp-meta">
+      ${match.competition ? `<span class="badge badge-comp">${esc(match.competition.toUpperCase())}</span>` : ""}
+      <span class="fp-vs-title">vs <span class="fp-vs-opp">${esc(match.opponent)}</span></span>
+      <span class="fp-meta-detail">${fmtDate(match.date)}${match.time ? `  ${esc(match.time)}` : ""}</span>
+      ${match.venue ? `<span class="fp-meta-detail">📍 ${esc(match.venue)}</span>` : ""}
       <span class="badge ${homeAwayClass}">${homeAwayLabel}</span>
-      <span class="badge badge-form">${match.formation}</span>
+      <span class="badge badge-form">${esc(match.formation)}</span>
     </div>
 
-    <div style="display:flex;gap:16px;align-items:flex-start">
-      <div style="flex-shrink:0">
-        <div class="pitch-wrap">${pitchSvg(match.starters, match.formation)}</div>
-      </div>
+    <div class="fp-main">
+      <div style="flex-shrink:0">${pitchSvg(match.starters, match.formation, L.pitchW, L.pitchH)}</div>
       <div style="flex:1;min-width:0">
-        <div class="section-label">Titolari</div>
-        <div class="players-grid">${startersHtml}</div>
-        ${match.bench.length > 0 ? `<div class="section-label">Panchina</div><div class="bench-grid">${benchHtml}</div>` : ""}
+        <div class="fp-section-title">Titolari</div>
+        <div class="fp-players-grid">${startersHtml}</div>
+        ${match.bench.length > 0 ? `<div class="fp-section-title" style="margin-top:10px">Panchina</div><div class="fp-bench-grid">${benchHtml}</div>` : ""}
       </div>
     </div>
 
-    <div class="section-label">Specialisti</div>
-    <table class="spec-table">
-      ${specRows.map(([l, v]) => `<tr><td class="spec-label">${l}</td><td class="spec-val">${v}</td></tr>`).join("")}
+    <div class="fp-section-title" style="margin-top:12px">Specialisti</div>
+    <table class="fp-spec-table">
+      ${specRows.map(([l, v]) => `<tr><td class="fp-spec-label">${l}</td><td class="fp-spec-val">${esc(v)}</td></tr>`).join("")}
     </table>
 
-    ${match.notes ? `<div class="notes-label">Note</div><div class="notes-box">${match.notes}</div>` : ""}
+    <div class="fp-section-title" style="margin-top:12px">Note partita / eventi</div>
+    <div class="fp-notes-body">${eventHtml}${notesTextHtml}</div>
+    <div class="fp-foot">Foglio Partita · <span class="brand">MisterProLab</span> CoachBoard</div>
+    </div></div>
+    ${FIT_PAGE_SCRIPT}
   </body></html>`;
 
-  _printHtml(html, `Foglio Partita vs ${match.opponent}`);
+  return html;
+}
+
+export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
+  _printHtml(buildMatchPdfHtml(header, match), `Foglio Partita vs ${match.opponent}`);
 }
 
 // ─── Seduta di allenamento ────────────────────────────────────────────────────
