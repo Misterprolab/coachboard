@@ -13,7 +13,7 @@ import { QueryError } from "../../components/QueryError";
 import { MagnifyingGlass, Plus, Star, Trash, X, Football, PencilSimple } from "phosphor-react-native";
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
-import { getExercises, createExercise as dbCreateExercise, updateExercise as dbUpdateExercise, deleteExercise as dbDeleteExercise } from "../../lib/db/queries";
+import { getExercises, createExercise as dbCreateExercise, updateExercise as dbUpdateExercise, deleteExercise as dbDeleteExercise, setExerciseFavorite } from "../../lib/db/queries";
 import { getRole, isStaffRole } from "../../lib/authStore";
 import { useDiagramStore } from "../../lib/diagramStore";
 import { SvgXml } from "react-native-svg";
@@ -33,6 +33,7 @@ type Exercise = {
   materials?: string | null;
   isCustom?: boolean | null;
   isShared?: boolean | null;
+  isFavorite?: boolean | null;
   userId?: string | null;
   diagramImage?: string | null;
 };
@@ -93,7 +94,15 @@ export default function LibraryScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      loadFavorites().then(setFavorites);
+      // Preferiti sul server: i vecchi preferiti solo-locali vengono migrati una volta.
+      loadFavorites().then(async (local) => {
+        const migrated = await AsyncStorage.getItem("exercise_favorites_migrated_v2").catch(() => null);
+        if (!migrated && local.size > 0) {
+          await Promise.all([...local].map(id => setExerciseFavorite(id, true).catch(() => null)));
+          await AsyncStorage.setItem("exercise_favorites_migrated_v2", "1").catch(() => {});
+          qc.invalidateQueries({ queryKey: ["exercises"] });
+        }
+      });
       // When returning from tactical with a diagram (via Zustand store)
       if (pendingDiagram) {
         setForm(f => ({ ...f, diagramImage: pendingDiagram }));
@@ -177,18 +186,21 @@ export default function LibraryScreen() {
 
   const toggleFavorite = useCallback(async (id: string, e: any) => {
     e?.stopPropagation?.();
-    setFavorites(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      saveFavorites(next);
-      return next;
-    });
-  }, []);
+    const current = (exercises.data ?? []).find(x => x.id === id);
+    const nextFav = !(current?.isFavorite ?? favorites.has(id));
+    // Aggiornamento ottimistico + salvataggio sul server (sincronizzato tra dispositivi).
+    setFavorites(prev => { const n = new Set(prev); if (nextFav) n.add(id); else n.delete(id); saveFavorites(n); return n; });
+    qc.setQueryData(["exercises"], (old: any) => (old ?? []).map((x: any) => x.id === id ? { ...x, isFavorite: nextFav } : x));
+    try { await setExerciseFavorite(id, nextFav); } catch { qc.invalidateQueries({ queryKey: ["exercises"] }); }
+  }, [exercises.data, favorites, qc]);
 
   const all = exercises.data || [];
+  // Il server è la fonte di verità dei preferiti; il set locale resta come cache ottimistica.
+  const serverFavIds = useMemo(() => new Set(all.filter(e => e.isFavorite).map(e => e.id)), [all]);
+  const effectiveFavorites = all.length > 0 ? serverFavIds : favorites;
   const filtered = useMemo(() => {
     return all.filter(e => {
-      if (activeTab === "favorites" && !favorites.has(e.id)) return false;
+      if (activeTab === "favorites" && !effectiveFavorites.has(e.id)) return false;
       if (activeTab === "all") {
         if (activeCategory !== "tutti" && e.category !== activeCategory) return false;
       }
@@ -196,9 +208,9 @@ export default function LibraryScreen() {
       if (search && !name.toLowerCase().includes(search.toLowerCase())) return false;
       return true;
     });
-  }, [all, activeTab, activeCategory, favorites, search, lang]);
+  }, [all, activeTab, activeCategory, effectiveFavorites, search, lang]);
 
-  const favCount = useMemo(() => all.filter(e => favorites.has(e.id)).length, [all, favorites]);
+  const favCount = useMemo(() => all.filter(e => effectiveFavorites.has(e.id)).length, [all, effectiveFavorites]);
 
   return (
     <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
@@ -435,7 +447,7 @@ export default function LibraryScreen() {
             </View>
           ) : (
             filtered.map(ex => {
-              const isFav = favorites.has(ex.id);
+              const isFav = effectiveFavorites.has(ex.id);
               const name = lang === "it" ? ex.name : (ex.nameEn || ex.name);
               return (
                 <TouchableOpacity
