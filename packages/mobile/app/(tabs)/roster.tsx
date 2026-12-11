@@ -7,7 +7,7 @@ import type { ThemeColors } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
 import { Plus, Trash, PencilSimple, X, User, ArrowsDownUp, ChartBar, FilePdf } from "phosphor-react-native";
 import {
-  getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, computePlayerStats,
+  getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, computePlayerStats, getTopScorers,
 } from "../../lib/db/queries";
 import { compareBySurname } from "../../lib/playerSort";
 import { exportRosterPdf } from "../../lib/pdfExport";
@@ -102,9 +102,14 @@ type Player = {
 
 type PlayerStats = {
   convocazioni: number;
+  convocazioniFuture?: number;
   titolare: number;
+  subentrato?: number;
   presenze: number;
+  minutesTotal?: number;
   goalsScored: number;
+  assists?: number;
+  cleanSheets?: number;
   yellowCards: number;
   redCards: number;
   wins: number;
@@ -122,8 +127,14 @@ type PlayerStats = {
     yellowCard: boolean;
     redCard: boolean;
     goalsScored: number;
+    assists?: number;
+    minutesPlayed?: number;
+    cleanSheet?: boolean;
+    rating?: number | null;
   }[];
 };
+
+type TopScorer = { playerId: string; name: string; role: string; number?: number | null; goals: number; assists: number; presenze: number; minutes: number; cleanSheets: number; avgRating: number | null };
 
 const emptyForm = () => ({
   name: "", role: "centrocampista",
@@ -226,6 +237,11 @@ export default function RosterScreen() {
     enabled: !!statsPlayerId,
     staleTime: 0,
     gcTime: 0,
+  });
+
+  const topScorers = useQuery<TopScorer[]>({
+    queryKey: ["top-scorers"],
+    queryFn: () => getTopScorers() as Promise<TopScorer[]>,
   });
 
   const deletePlayerMutation = useMutation({
@@ -411,6 +427,19 @@ export default function RosterScreen() {
         ))}
       </View>
 
+      {(topScorers.data ?? []).some(x => x.goals > 0 || x.assists > 0) && (
+        <View style={s.topScorersBox}>
+          <Text style={s.topScorersTitle}>⚽ {t("Classifica marcatori", "Top scorers")}</Text>
+          {(topScorers.data ?? []).filter(x => x.goals > 0 || x.assists > 0).slice(0, 5).map((x, i) => (
+            <TouchableOpacity key={x.playerId} style={s.topScorerRow} onPress={() => setStatsPlayerId(x.playerId)} activeOpacity={0.8}>
+              <Text style={s.topScorerPos}>{i + 1}°</Text>
+              <Text style={s.topScorerName} numberOfLines={1}>{x.name}</Text>
+              <Text style={s.topScorerMeta}>{x.goals} {t("gol", "goals")} · {x.assists} assist · {x.minutes}'</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+
       <View style={s.sortRow}>
         <ArrowsDownUp color={c.textDim} size={13} />
         {SORT_OPTIONS.map(opt => (
@@ -536,14 +565,22 @@ export default function RosterScreen() {
             </View>
             <View style={s.statsGrid}>
               <StatCell emoji="⚽" value={st.goalsScored} label={t("GOL", "GOALS")} color={color} s={s} />
+              <StatCell emoji="🎯" value={st.assists ?? 0} label={t("ASSIST", "ASSISTS")} color={color} s={s} />
+              <StatCell emoji="⏱️" value={st.minutesTotal ?? 0} label={t("MINUTI", "MINUTES")} color={color} s={s} />
+            </View>
+            <View style={s.statsGrid}>
+              <StatCell emoji="🧤" value={st.cleanSheets ?? 0} label={t("CLEAN SHEET", "CLEAN SHEETS")} color="#1abc9c" s={s} />
               <StatCell emoji="🟨" value={st.yellowCards} label={t("AMMONIZIONI", "BOOKINGS")} color="#f1c40f" s={s} />
               <StatCell emoji="🟥" value={st.redCards} label={t("ESPULSIONI", "RED CARDS")} color="#e74c3c" s={s} />
             </View>
+            <Text style={{ fontSize: 11, color: c.textDim, textAlign: "center", marginBottom: 8, fontStyle: "italic" }}>
+              {t("Solo partite già giocate · minuti dai cambi e dalla durata gara · clean sheet = partita giocata senza subire gol", "Played matches only · minutes from subs and match duration · clean sheet = played match with no goals conceded")}
+            </Text>
             {st.avgRating != null && (
               <View style={s.statsGrid}>
                 <StatCell
                   emoji="⭐"
-                  value={st.avgRating.toFixed(1)}
+                  value={st.avgRating.toFixed(1).replace(".", ",")}
                   label={t("MEDIA VOTO", "AVG RATING")}
                   color={st.avgRating >= 7 ? "#2ecc71" : st.avgRating >= 5 ? "#f1c40f" : "#e74c3c"}
                   s={s}
@@ -605,7 +642,10 @@ export default function RosterScreen() {
                           </Text>
                         </View>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          {m.goalsScored > 0 && <Text style={{ fontSize: 13 }}>⚽</Text>}
+                          {m.minutesPlayed != null && m.minutesPlayed > 0 && <Text style={{ fontSize: 11, color: c.textDim, fontWeight: "700" }}>{m.minutesPlayed}'</Text>}
+                          {m.goalsScored > 0 && <Text style={{ fontSize: 13 }}>⚽{m.goalsScored > 1 ? `×${m.goalsScored}` : ""}</Text>}
+                          {(m.assists ?? 0) > 0 && <Text style={{ fontSize: 13 }}>🎯</Text>}
+                          {m.cleanSheet && <Text style={{ fontSize: 13 }}>🧤</Text>}
                           {m.yellowCard && <Text style={{ fontSize: 13 }}>🟨</Text>}
                           {m.redCard && <Text style={{ fontSize: 13 }}>🟥</Text>}
                           {hasResult && (
@@ -813,6 +853,12 @@ function mkStyles(c: ThemeColors) {
     sortChipText: { fontSize: 11, fontWeight: "600", color: c.textDim },
     sortChipTextActive: { color: c.text },
     statsRow: { flexDirection: "row", paddingHorizontal: 16, gap: 10, marginBottom: 12 },
+    topScorersBox: { marginHorizontal: 16, marginBottom: 12, backgroundColor: c.bgCard, borderRadius: 14, padding: 12, borderWidth: 1, borderColor: c.border },
+    topScorersTitle: { fontSize: 13, fontWeight: "800", color: c.text, marginBottom: 8 },
+    topScorerRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 6, borderTopWidth: 1, borderTopColor: c.border },
+    topScorerPos: { fontSize: 12, fontWeight: "900", color: c.primary, width: 24 },
+    topScorerName: { flex: 1, fontSize: 13, fontWeight: "700", color: c.text },
+    topScorerMeta: { fontSize: 11, color: c.textDim, fontWeight: "600" },
     statBox: { flex: 1, backgroundColor: c.bgCard, borderRadius: 12, padding: 10, alignItems: "center", borderWidth: 1, borderColor: c.border },
     statNum: { fontSize: 20, fontWeight: "800" },
     statLabel: { fontSize: 9, color: c.textDim, marginTop: 2, textAlign: "center" },
