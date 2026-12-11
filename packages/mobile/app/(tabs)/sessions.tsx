@@ -9,6 +9,7 @@ import { useState, useMemo } from "react";
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getSessions, deleteSession as dbDeleteSession } from "../../lib/db/queries";
+import { SkeletonList } from "../../components/Skeleton";
 
 type Session = {
   id: string;
@@ -58,7 +59,7 @@ export default function SessionsScreen() {
       </View>
 
       {sessions.isLoading ? (
-        <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+        <SkeletonList count={5} />
       ) : sessions.isError ? (
         <QueryError c={c} message={t('Non riesco a caricare le sedute. Controlla la connessione e riprova.', 'Could not load sessions. Check your connection and retry.')} onRetry={() => sessions.refetch()} retryLabel={t('Riprova', 'Retry')} />
       ) : (
