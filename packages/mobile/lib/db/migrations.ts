@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS match_lineup (
   match_id TEXT NOT NULL,
   player_id TEXT NOT NULL,
   position_role TEXT,
+  role_manual INTEGER DEFAULT 0,
   jersey_number INTEGER,
   is_captain INTEGER DEFAULT 0,
   is_vice_captain INTEGER DEFAULT 0,
