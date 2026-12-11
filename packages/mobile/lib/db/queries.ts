@@ -215,10 +215,12 @@ export async function createMatch(data: {
   opponent: string; date: string; time?: string | null; venue?: string | null;
   homeAway?: string; competition?: string | null; formation?: string | null;
   notes?: string | null; meetingTime?: string | null; meetingPlace?: string | null;
+  copyFromPrevious?: boolean; copyFromMatchId?: string;
 }) {
+  const { copyFromPrevious: _cfp, copyFromMatchId: _cfm, ...restData } = data as any;
   const id = uid();
   await db.insert(matches).values({
-    id, ...data,
+    id, ...restData,
     homeAway: data.homeAway ?? 'home',
     createdAt: Date.now(),
   });
@@ -491,3 +493,14 @@ export async function createTacticalScheme(data: any) { return data; }
 export async function updateTacticalScheme(_id: string, data: any) { return data; }
 export async function deleteTacticalScheme(_id: string) { return; }
 export async function importTacticalSchemes(schemes: any[]) { return { imported: schemes.length, updated: 0 }; }
+
+// ─── FASE 3 (native: funzioni server-side, su app nativa restituiscono vuoti) ─
+export async function getPreviousMatchCandidate(_matchId: string) { return { previous: null }; }
+export async function copyFromPreviousMatch(_matchId: string, _fromMatchId?: string) { return { success: false }; }
+export async function getComandi(_matchId: string) { return { assignments: {}, rowNotes: {}, matchNotes: null }; }
+export async function saveComandi(_matchId: string, data: any) { return { success: true, ...data }; }
+export async function getSessionAttendance(_sessionId: string) { return { entries: [] }; }
+export async function saveSessionAttendance(_sessionId: string, _entries: any[]) { return { success: true }; }
+export async function getAttendanceStats() { return { sessionsHeld: 0, squadPercent: null, players: [] }; }
+export async function previewRosterImport(_text: string) { return { rows: [], total: 0, duplicates: 0 }; }
+export async function importRosterPlayers(_rows: any[]) { return { success: true, imported: 0, skipped: [] }; }
