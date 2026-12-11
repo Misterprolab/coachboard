@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { categoryColors, categoryLabels } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
+import { QueryError } from "../../components/QueryError";
 import { ArrowLeft, Timer, CalendarBlank, Note, Trash, X, Check, FilePdf } from "phosphor-react-native";
 import { useState, useMemo } from "react";
 import { useTheme } from "../../lib/themeStore";
@@ -45,6 +46,14 @@ export default function SessionDetailScreen() {
     return (
       <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
         <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+      </SafeAreaView>
+    );
+  }
+
+  if (session.isError) {
+    return (
+      <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
+        <QueryError c={c} message={t('Non riesco a caricare la seduta. Controlla la connessione e riprova.', 'Could not load the session. Check your connection and retry.')} onRetry={() => session.refetch()} retryLabel={t('Riprova', 'Retry')} />
       </SafeAreaView>
     );
   }
