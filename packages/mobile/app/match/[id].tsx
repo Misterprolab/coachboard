@@ -12,8 +12,13 @@ import type { ThemeColors } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
 import {
   ArrowLeft, Trash, X, Check, Plus, PencilSimple, FilePdf,
+  Crown, Star, Flag, Crosshair, SoccerBall, Wall, ArrowsLeftRight, MapPin, Armchair, FirstAid,
 } from "phosphor-react-native";
 import { exportMatchPdf, exportConvocationPdf } from "../../lib/pdfExport";
+import ComandiSection from "../../components/ComandiSection";
+import { DateField, TimeField } from "../../components/DateTimeFields";
+import { formatDateIt } from "../../lib/dateUtils";
+import { copyFromPreviousMatch, getPreviousMatchCandidate } from "../../lib/db/queries";
 import { useProfile } from "../../lib/profile";
 import { compareBySurname, sortByJerseyNumber } from "../../lib/playerSort";
 
@@ -130,20 +135,19 @@ function PitchLegend({ t }: { t: (it: string, en: string) => string }) {
   );
 }
 
-type Section = "info" | "convocati" | "formazione" | "specialisti" | "risultato" | "riepilogo";
+type Section = "info" | "convocati" | "formazione" | "comandi" | "specialisti" | "risultato" | "riepilogo";
 const SECTIONS: { key: Section; it: string; en: string }[] = [
   { key: "info", it: "Info", en: "Info" },
   { key: "convocati", it: "Convocati", en: "Squad" },
   { key: "formazione", it: "Formazione", en: "Lineup" },
+  { key: "comandi", it: "Comandi", en: "Set pieces" },
   { key: "specialisti", it: "Specialisti", en: "Roles" },
   { key: "riepilogo", it: "Riepilogo", en: "Summary" },
   { key: "risultato", it: "Risultato", en: "Result" },
 ];
 
 function formatDate(d: string) {
-  if (!d) return "";
-  const [y, m, day] = d.split("-");
-  return `${day}/${m}/${y}`;
+  return formatDateIt(d);
 }
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
@@ -257,6 +261,7 @@ export default function MatchDetailScreen() {
         {section === "info" && <InfoSection match={match} id={id} qc={qc} c={c} />}
         {section === "convocati" && <ConvocatiSection match={match} allPlayers={allPlayers} id={id} qc={qc} c={c} />}
         {section === "formazione" && <FormazioneSection match={match} allPlayers={allPlayers} id={id} qc={qc} c={c} scrollRef={mainScrollRef} />}
+        {section === "comandi" && <ComandiSection match={match} matchId={id!} qc={qc} />}
         {section === "specialisti" && <SpecialistiSection match={match} allPlayers={allPlayers} id={id} qc={qc} c={c} />}
         {section === "risultato" && <RisultatoSection match={match} allPlayers={allPlayers} id={id} qc={qc} c={c} />}
         {section === "riepilogo" && <RiepilogoSection match={match} allPlayers={allPlayers} id={id} qc={qc} c={c} />}
@@ -322,18 +327,16 @@ function InfoSection({ match, id, qc, c }: { match: Match; id: string; qc: any; 
   }
   return (
     <View>
-      {([
-        { label: t("Avversario","Opponent"), key: "opponent" },
-        { label: t("Data (YYYY-MM-DD)","Date (YYYY-MM-DD)"), key: "date" },
-        { label: t("Orario","Time"), key: "time", placeholder: "15:00" },
-        { label: t("Campo","Venue"), key: "venue" },
-        { label: t("Competizione","Competition"), key: "competition" },
-      ] as { label: string; key: keyof typeof form; placeholder?: string }[]).map(({ label, key, placeholder }) => (
-        <View key={key}>
-          <Text style={s2.label}>{label}</Text>
-          <TextInput style={s2.input} value={form[key] as string} onChangeText={v => setForm(f => ({ ...f, [key]: v }))} placeholder={placeholder} placeholderTextColor={c.textDim} />
-        </View>
-      ))}
+      <Text style={s2.label}>{t("Avversario","Opponent")}</Text>
+      <TextInput style={s2.input} value={form.opponent} onChangeText={v => setForm(f => ({ ...f, opponent: v }))} placeholderTextColor={c.textDim} />
+      <Text style={s2.label}>{t("Data","Date")}</Text>
+      <DateField value={form.date} onChange={v => setForm(f => ({ ...f, date: v }))} />
+      <Text style={s2.label}>{t("Orario","Time")}</Text>
+      <TimeField value={form.time} onChange={v => setForm(f => ({ ...f, time: v }))} />
+      <Text style={s2.label}>{t("Campo","Venue")}</Text>
+      <TextInput style={s2.input} value={form.venue} onChangeText={v => setForm(f => ({ ...f, venue: v }))} placeholderTextColor={c.textDim} />
+      <Text style={s2.label}>{t("Competizione","Competition")}</Text>
+      <TextInput style={s2.input} value={form.competition} onChangeText={v => setForm(f => ({ ...f, competition: v }))} placeholderTextColor={c.textDim} />
       <Text style={s2.label}>{t("Modulo","Formation")}</Text>
       <View style={s2.formChips}>
         {FORMATIONS.map(f => (
@@ -489,14 +492,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
         <View style={{ flex: 1 }}>
           <Text style={[s2.label, { marginBottom: 3 }]}>{t("Ora ritrovo","Meeting time")}</Text>
-          <TextInput
-            style={s2.input}
-            value={meetingTime}
-            onChangeText={v => setMeetingTime(v)}
-            onBlur={saveMeetingInfo}
-            placeholder="es. 14:30"
-            placeholderTextColor={c.textDim}
-          />
+          <TimeField value={meetingTime} onChange={v => { setMeetingTime(v); meetingTimeRef.current = v; saveMeetingInfo(); }} />
         </View>
         <View style={{ flex: 2 }}>
           <Text style={[s2.label, { marginBottom: 3 }]}>{t("Luogo ritrovo","Meeting place")}</Text>
@@ -511,8 +507,9 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
         </View>
       </View>
       <Text style={{ fontSize: 11, color: c.textDim, marginBottom: 10, fontStyle: "italic" }}>
-        {t("Tocca per selezionare · Il numero di maglia si assegna nella sezione Formazione","Tap to select · Jersey number is assigned in the Formation section")}
+        {t("Tocca per selezionare · I numeri partono da quelli di rosa e si possono cambiare in Formazione","Tap to select · Numbers start from roster numbers and can be changed in Lineup")}
       </Text>
+      {selected.size === 0 && <CopyFromPreviousBanner matchId={id} qc={qc} c={c} />}
       {allPlayers.length === 0 ? <Text style={s2.emptyTxt}>{t("Nessun giocatore in rosa","No players in roster")}</Text> : (
         groups.map(g => (
           <View key={g.role}>
@@ -646,7 +643,7 @@ function DraggableToken({ playerId, num, name, color, posRole, isCaptain, isVice
       <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: color, borderWidth: dragging ? 3 : 2, borderColor: dragging ? "#D4AF37" : "#fff", alignItems: "center", justifyContent: "center", elevation: dragging ? 12 : 6, shadowColor: "#000", shadowOffset: { width: 0, height: dragging ? 6 : 2 }, shadowOpacity: dragging ? 0.6 : 0.4, shadowRadius: dragging ? 6 : 3 }}>
         <Text style={{ fontSize: 13, fontWeight: "900", color: "#000" }}>{num}</Text>
       </View>
-      {isCaptain && <View style={{ position: "absolute", top: -10, right: 4 }}><Text style={{ fontSize: 11 }}>👑</Text></View>}
+      {isCaptain && <View style={{ position: "absolute", top: -11, right: 2 }}><Crown color="#f1c40f" size={14} weight="fill" /></View>}
       {isViceCaptain && <View style={{ position: "absolute", top: -10, left: 4 }}><Text style={{ fontSize: 11 }}>⭐</Text></View>}
       <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1.5, marginTop: 3, maxWidth: 80, alignItems: "center" }}>
         <Text style={{ fontSize: 9.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{name}</Text>
@@ -825,12 +822,13 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
   const editLP = editIdx != null ? lineup[editIdx] : null;
   const SCREEN_W = Dimensions.get("window").width;
   const SCREEN_H = Dimensions.get("window").height;
-  const W = SCREEN_W - 32;
+  // Campo a proporzioni fisse: mai più largo di 520px, centrato; token scalati
+  const W = Math.min(SCREEN_W - 32, 520);
   const H = W * 1.42;
-  // Pitch modal dimensions — use most of the screen
-  const PW = SCREEN_W - 32;
+  const PW = Math.min(SCREEN_W - 32, 560);
   const PH = Math.min(PW * 1.42, SCREEN_H * 0.72);
-  const TOKEN_W = 58; const TOKEN_H = 70;
+  const TOKEN_SCALE = Math.max(0.72, Math.min(1.15, W / 420));
+  const TOKEN_W = Math.round(58 * TOKEN_SCALE); const TOKEN_H = Math.round(70 * TOKEN_SCALE);
 
   // Build default positions from formation
   const positions = match.formation ? getFormationPositions(match.formation) : [];
@@ -996,7 +994,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
       )}
       <View style={s2.benchPanel}>
         <View style={s2.benchHeader}>
-          <Text style={s2.benchTitle}>🪑 {t("Panchina","Bench")} ({bench.length})</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Armchair color={c.textMuted} size={16} weight="fill" /><Text style={s2.benchTitle}>{t("Panchina","Bench")} ({bench.length})</Text></View>
           {bench.length > 0 && <TouchableOpacity style={s2.saveSmall} onPress={() => setShowAdd(true)}><Text style={s2.saveSmallTxt}>+ {t("Titolare","Starter")}</Text></TouchableOpacity>}
         </View>
         {bench.length > 0 && (
@@ -1047,9 +1045,9 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
                       </View>
                     </ScrollView>
                     <Text style={s2.label}>{t("Ruolo speciale","Special role")}</Text>
-                    {([{ field: "isCaptain" as const, label: t("Capitano","Captain"), emoji: "👑" }, { field: "isViceCaptain" as const, label: t("Vice-capitano","Vice-captain"), emoji: "⭐" }]).map(({ field, label, emoji }) => (
+                    {([{ field: "isCaptain" as const, label: t("Capitano","Captain") }, { field: "isViceCaptain" as const, label: t("Vice-capitano","Vice-captain") }]).map(({ field, label }) => (
                       <View key={field} style={s2.toggleRow}>
-                        <Text style={s2.toggleLabel}>{emoji} {label}</Text>
+                        <Text style={s2.toggleLabel}>{label}</Text>
                         <Switch value={editLP[field]} onValueChange={v => setOnlyOne(editIdx!, field, v)} trackColor={{ false: c.border, true: c.primary + "80" }} thumbColor={editLP[field] ? c.primary : c.textDim} />
                       </View>
                     ))}
@@ -1170,13 +1168,13 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
   };
   if (lineup.length === 0) return <Text style={s2.emptyTxt}>{t("Prima schiera i titolari nella sezione Formazione","Set starters in Formation first")}</Text>;
 
-  type SpecRole = { kind: "exclusive"|"multi"; field: any; it: string; en: string; emoji: string; color: string };
+  type SpecRole = { kind: "exclusive"|"multi"; field: any; it: string; en: string; icon: React.ReactNode; color: string };
   const SPEC_ROLES: SpecRole[] = [
-    { kind: "exclusive", field: "isCaptain", it: "Capitano", en: "Captain", emoji: "👑", color: c.primary },
-    { kind: "exclusive", field: "isViceCaptain", it: "Vice-capitano", en: "Vice-captain", emoji: "⭐", color: c.accent },
-    { kind: "multi", field: "isCornerTaker", it: "Tiratori Corner", en: "Corner takers", emoji: "🚩", color: "#3498db" },
-    { kind: "multi", field: "isFreekickTaker", it: "Battitori Punizioni", en: "Free kick takers", emoji: "🎯", color: "#9b59b6" },
-    { kind: "multi", field: "isPenaltyTaker", it: "Rigoristi", en: "Penalty takers", emoji: "⚽", color: c.danger },
+    { kind: "exclusive", field: "isCaptain", it: "Capitano", en: "Captain", icon: <Crown color="#f1c40f" size={22} weight="fill" />, color: c.primary },
+    { kind: "exclusive", field: "isViceCaptain", it: "Vice-capitano", en: "Vice-captain", icon: <Star color={c.accent} size={22} weight="fill" />, color: c.accent },
+    { kind: "multi", field: "isCornerTaker", it: "Tiratori Corner", en: "Corner takers", icon: <Flag color="#3498db" size={22} weight="fill" />, color: "#3498db" },
+    { kind: "multi", field: "isFreekickTaker", it: "Battitori Punizioni", en: "Free kick takers", icon: <Crosshair color="#9b59b6" size={22} weight="fill" />, color: "#9b59b6" },
+    { kind: "multi", field: "isPenaltyTaker", it: "Rigoristi", en: "Penalty takers", icon: <SoccerBall color={c.danger} size={22} weight="fill" />, color: c.danger },
   ];
 
   return (
@@ -1188,14 +1186,14 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
         </TouchableOpacity>
       </View>
       {SPEC_ROLES.map(role => {
-        const { field, it, en, emoji, color } = role;
+        const { field, it, en, icon, color } = role;
         const currentId = role.kind === "exclusive" ? getExclusive(field) : null;
         const selectedIds = role.kind === "multi" ? getMulti(field) : [];
         const currentPlayer = currentId ? getPlayer(currentId) : null;
         return (
           <View key={field} style={s2.specCard}>
             <View style={s2.specCardHeader}>
-              <Text style={s2.specEmoji}>{emoji}</Text>
+              <View style={s2.specEmoji}>{icon}</View>
               <View style={{ flex: 1 }}>
                 <Text style={[s2.specTitle, { color }]}>{t(it, en)}</Text>
                 {role.kind === "exclusive" && currentPlayer && <Text style={s2.specCurrent}>{currentPlayer.name}</Text>}
@@ -1231,7 +1229,7 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
       {/* Barriera */}
       <View style={s2.specCard}>
         <View style={s2.specCardHeader}>
-          <Text style={s2.specEmoji}>🧱</Text>
+          <View style={s2.specEmoji}><Wall color={c.textMuted} size={22} weight="fill" /></View>
           <View style={{ flex: 1 }}>
             <Text style={[s2.specTitle, { color: c.textMuted }]}>{t("Barriera","Wall players")}</Text>
             <Text style={s2.specCurrent}>{getWall().length} {t("selezionati (in ordine)","selected (in order)")}</Text>
@@ -1505,7 +1503,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
         const pIn = allPlayers.find(p => p.id === s.playerInId);
         return (
           <View key={idx} style={s2.goalCard}>
-            <Text style={{ fontSize: 18 }}>🔄</Text>
+            <ArrowsLeftRight color={c.primary} size={20} weight="bold" />
             <View style={s2.goalInfo}>
               <Text style={s2.goalPlayer}>
                 <Text style={{ color: c.danger }}>↓ {pOut?.name?.split(" ").pop() ?? "?"}</Text>
@@ -1530,11 +1528,12 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       {cards.map((cd, idx) => {
         const player = allPlayers.find(p => p.id === cd.playerId);
         const CARD_COLORS: Record<string,string> = { yellow: "#f1c40f", red: c.danger, injury: c.accent };
-        const CARD_ICONS: Record<string,string> = { yellow: "🟨", red: "🟥", injury: "🩹" };
         const CARD_LABELS: Record<string,{it:string;en:string}> = { yellow:{it:"Giallo",en:"Yellow"}, red:{it:"Rosso",en:"Red"}, injury:{it:"Infortunio",en:"Injury"} };
         return (
           <View key={idx} style={s2.goalCard}>
-            <Text style={{ fontSize: 18 }}>{CARD_ICONS[cd.type]}</Text>
+            {cd.type === "injury"
+              ? <FirstAid color={c.accent} size={20} weight="fill" />
+              : <View style={{ width: 13, height: 19, borderRadius: 3, backgroundColor: cd.type === "yellow" ? "#f1c40f" : c.danger }} />}
             <View style={s2.goalInfo}>
               <Text style={s2.goalPlayer}>
                 {player?.name ?? t("Giocatore sconosciuto","Unknown player")}
@@ -1679,7 +1678,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={s2.overlay}>
           <View style={s2.miniModal}>
             <View style={s2.miniModalHeader}>
-              <Text style={s2.modalTitle}>🔄 {t("Sostituzione","Substitution")}</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}><ArrowsLeftRight color={c.primary} size={19} weight="bold" /><Text style={s2.modalTitle}>{t("Sostituzione","Substitution")}</Text></View>
               <TouchableOpacity onPress={() => setShowAddSub(false)}><X color={c.textMuted} size={20} /></TouchableOpacity>
             </View>
             <ScrollView showsVerticalScrollIndicator={false}>
@@ -1723,7 +1722,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={s2.overlay}>
           <View style={s2.miniModal}>
             <View style={s2.miniModalHeader}>
-              <Text style={s2.modalTitle}>🟨 {t("Cartellino / Infortunio","Card / Injury")}</Text>
+              <Text style={s2.modalTitle}>{t("Cartellino / Infortunio","Card / Injury")}</Text>
               <TouchableOpacity onPress={() => setShowAddCard(false)}><X color={c.textMuted} size={20} /></TouchableOpacity>
             </View>
             <ScrollView showsVerticalScrollIndicator={false}>
@@ -1836,8 +1835,8 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       }
     );
   };
-  const W = Dimensions.get("window").width - 32;
-  const PITCH_W = W * 0.72;
+  const W = Math.min(Dimensions.get("window").width - 32, 760);
+  const PITCH_W = Math.min(W * 0.72, 420);
   const PITCH_H = PITCH_W * 1.08;
 
   const convIds = new Set(match.convocations.map(cv => cv.playerId));
@@ -1876,7 +1875,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
 
   // Pitch con le stesse proporzioni del campo Formazione (verticale 1.42):
   // niente campo schiacciato, etichette leggibili.
-  const PITCH_W2 = Math.floor(W * 0.88);
+  const PITCH_W2 = Math.min(Math.floor(W * 0.88), 460);
   const PITCH_H2 = Math.floor(PITCH_W2 * 1.42);
 
   return (
@@ -1899,7 +1898,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
           </TouchableOpacity>
         </View>
         <Text style={s2.compactMeta}>{formatDate(match.date)}{match.time ? `  ${match.time}` : ""}</Text>
-        {match.venue ? <Text style={s2.compactMeta} numberOfLines={1}>📍 {match.venue}</Text> : null}
+        {match.venue ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}><MapPin color={c.textDim} size={13} weight="fill" /><Text style={s2.compactMeta} numberOfLines={1}>{match.venue}</Text></View> : null}
         <View style={[s2.homeAwayBadge, match.homeAway === "home" ? s2.homeAwayHome : s2.homeAwayAway]}>
           <Text style={[s2.homeAwayTxt, match.homeAway === "home" ? s2.homeAwayHomeTxt : s2.homeAwayAwayTxt]}>{homeAwayLabel}</Text>
         </View>
@@ -1928,7 +1927,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
               <View style={{ width: 27, height: 27, borderRadius: 13.5, backgroundColor: color, borderWidth: 1.5, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 3 }}>
                 <Text style={{ fontSize: 9.5, fontWeight: "900", color: "#000" }}>{num}</Text>
               </View>
-              {isCaptain && <View style={{ position: "absolute", top: -7, right: 2 }}><Text style={{ fontSize: 8 }}>👑</Text></View>}
+              {isCaptain && <View style={{ position: "absolute", top: -8, right: 1 }}><Crown color="#f1c40f" size={10} weight="fill" /></View>}
               {isViceCaptain && !isCaptain && <View style={{ position: "absolute", top: -7, right: 2 }}><Text style={{ fontSize: 8 }}>⭐</Text></View>}
               <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 3, paddingHorizontal: 3, paddingVertical: 1, marginTop: 1.5, maxWidth: 52, alignItems: "center" }}>
                 <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{surname}</Text>
@@ -1958,8 +1957,8 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       <View style={s2.specHorizTable}>
         {/* riga 1: Capitano | V.Capitano */}
         {[
-          { icon: "👑", label: lang === "it" ? "Capitano" : "Captain",   val: specName(captain ? [captain] : []) },
-          { icon: "⭐", label: lang === "it" ? "V.Cap" : "V.Cap",        val: specName(viceCaptain ? [viceCaptain] : []) },
+          { icon: <Crown color="#f1c40f" size={15} weight="fill" />, label: lang === "it" ? "Capitano" : "Captain",   val: specName(captain ? [captain] : []) },
+          { icon: <Star color={c.accent} size={15} weight="fill" />, label: lang === "it" ? "V.Cap" : "V.Cap",        val: specName(viceCaptain ? [viceCaptain] : []) },
         ].map(({ icon, label, val }, i) => (
           <View key={i} style={[
             s2.specHorizCellHalf,
@@ -1967,14 +1966,14 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
             i === 0 ? { borderRightWidth: 1, borderRightColor: "#00000020" } : {},
             { borderBottomWidth: 1, borderBottomColor: "#00000020" },
           ]}>
-            <Text style={s2.specHorizIcon}>{icon} <Text style={s2.specHorizLabel}>{label}</Text></Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>{icon}<Text style={s2.specHorizLabel}>{label}</Text></View>
             <Text style={s2.specHorizVal} numberOfLines={2}>{val}</Text>
           </View>
         ))}
         {/* riga 2: Angoli | Punizioni */}
         {[
-          { icon: "🚩", label: lang === "it" ? "Angoli" : "Corners",     val: specName(cornerTakers) },
-          { icon: "🎯", label: lang === "it" ? "Punizioni" : "Freekick", val: specName(freekickTakers) },
+          { icon: <Flag color="#3498db" size={15} weight="fill" />, label: lang === "it" ? "Angoli" : "Corners",     val: specName(cornerTakers) },
+          { icon: <Crosshair color="#9b59b6" size={15} weight="fill" />, label: lang === "it" ? "Punizioni" : "Freekick", val: specName(freekickTakers) },
         ].map(({ icon, label, val }, i) => (
           <View key={i + 2} style={[
             s2.specHorizCellHalf,
@@ -1982,7 +1981,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
             i === 0 ? { borderRightWidth: 1, borderRightColor: "#00000020" } : {},
             { borderBottomWidth: 1, borderBottomColor: "#00000020" },
           ]}>
-            <Text style={s2.specHorizIcon}>{icon} <Text style={s2.specHorizLabel}>{label}</Text></Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>{icon}<Text style={s2.specHorizLabel}>{label}</Text></View>
             <Text style={s2.specHorizVal} numberOfLines={2}>{val}</Text>
           </View>
         ))}
@@ -1992,13 +1991,13 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
           s2.specHorizCellEven,
           { borderRightWidth: 1, borderRightColor: "#00000020", borderBottomWidth: 1, borderBottomColor: "#00000020" },
         ]}>
-          <Text style={s2.specHorizIcon}>⚽ <Text style={s2.specHorizLabel}>{lang === "it" ? "Rigori" : "Penalties"}</Text></Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}><SoccerBall color={c.danger} size={15} weight="fill" /><Text style={s2.specHorizLabel}>{lang === "it" ? "Rigori" : "Penalties"}</Text></View>
           <Text style={s2.specHorizVal} numberOfLines={2}>{specName(penaltyTakers)}</Text>
         </View>
         <View style={[s2.specHorizCellHalf, { borderBottomWidth: 1, borderBottomColor: "#00000020" }]} />
         {/* riga 4: Barriera full-width */}
         <View style={[s2.specHorizCellFull, s2.specHorizCellEven]}>
-          <Text style={s2.specHorizIcon}>🧱 <Text style={s2.specHorizLabel}>{lang === "it" ? "Barriera" : "Wall"}</Text></Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}><Wall color={c.textMuted} size={15} weight="fill" /><Text style={s2.specHorizLabel}>{lang === "it" ? "Barriera" : "Wall"}</Text></View>
           <Text style={[s2.specHorizVal, { fontSize: 12, flexWrap: "wrap" }]} numberOfLines={4}>
             {wallPlayers.length === 0 ? "—" : wallPlayers.map(l => l.player?.name?.split(" ").pop() ?? "?").join(", ")}
           </Text>
@@ -2013,6 +2012,42 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
         </View>
       ) : null}
 
+    </View>
+  );
+}
+
+// ─── Banner "Copia dalla scorsa partita" ─────────────────────────────────────
+function CopyFromPreviousBanner({ matchId, qc, c }: { matchId: string; qc: any; c: ThemeColors }) {
+  const { t } = useI18n();
+  const prevQ = useQuery({
+    queryKey: ["previous-candidate", matchId],
+    queryFn: () => getPreviousMatchCandidate(matchId),
+  });
+  const copyM = useMutation({
+    mutationFn: () => copyFromPreviousMatch(matchId),
+    onSuccess: (res: any) => {
+      qc.invalidateQueries({ queryKey: ["match", matchId] });
+      qc.invalidateQueries({ queryKey: ["comandi", matchId] });
+      showToast(t(`Copiati ${res?.convocati ?? 0} convocati, formazione e comandi dalla partita vs ${res?.sourceOpponent ?? "precedente"}`, "Copied from previous match"));
+    },
+    onError: (e: any) => showToast(e?.message ?? t("Copia non riuscita", "Copy failed")),
+  });
+  const prev = (prevQ.data as any)?.previous;
+  if (!prev) return null;
+  return (
+    <View style={{ backgroundColor: c.primary + "14", borderWidth: 1, borderColor: c.primary + "55", borderRadius: 12, padding: 12, marginBottom: 12 }}>
+      <Text style={{ fontSize: 13, fontWeight: "800", color: c.text }}>{t("Parti dalla scorsa partita", "Start from the previous match")}</Text>
+      <Text style={{ fontSize: 12.5, color: c.textMuted, marginTop: 3, lineHeight: 17 }}>
+        {t(`Copia convocati, numeri, formazione, specialisti e comandi dalla partita vs ${prev.opponent} (${formatDateIt(prev.date)}). Poi modifichi solo le differenze.`, "Copy squad, numbers, lineup, specialists and set pieces from the previous match.")}
+      </Text>
+      <TouchableOpacity
+        onPress={() => copyM.mutate()}
+        disabled={copyM.isPending}
+        style={{ flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 14, minHeight: 46, alignSelf: "flex-start", marginTop: 10 }}
+      >
+        {copyM.isPending ? <ActivityIndicator size="small" color="#fff" /> : null}
+        <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13.5 }}>{t("Copia dalla scorsa partita", "Copy from previous match")}</Text>
+      </TouchableOpacity>
     </View>
   );
 }
@@ -2041,11 +2076,11 @@ function mkStyles(c: ThemeColors) {
     tabsFade: { position: "absolute", top: 0, bottom: 0, width: 22 },
     tabsFadeLeft: { left: 0, backgroundColor: c.bg, opacity: 0.55 },
     tabsFadeRight: { right: 0, backgroundColor: c.bg, opacity: 0.55 },
-    tab: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: c.border, alignItems: "center", minHeight: 38, justifyContent: "center" },
+    tab: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: c.border, alignItems: "center", minHeight: 44, justifyContent: "center" },
     tabActive: { borderColor: c.primary, backgroundColor: c.primary + "18" },
     tabTxt: { fontSize: 12, fontWeight: "700", color: c.textDim },
     tabTxtActive: { color: c.primary },
-    content: { paddingHorizontal: 16, paddingBottom: 80, paddingTop: 8 },
+    content: { paddingHorizontal: 16, paddingBottom: 80, paddingTop: 8, maxWidth: 1100, width: "100%", alignSelf: "center" },
     errorTxt: { color: c.danger, textAlign: "center", marginTop: 40 },
   });
 }
@@ -2111,7 +2146,7 @@ function mkStyles2(c: ThemeColors) {
     swapBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#000" },
     specCard: { backgroundColor: c.bgCard, borderRadius: 14, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: c.border },
     specCardHeader: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 10 },
-    specEmoji: { fontSize: 22 },
+    specEmoji: { width: 26, alignItems: "center" },
     specTitle: { fontSize: 14, fontWeight: "800" },
     specCurrent: { fontSize: 12, color: c.textDim, marginTop: 2 },
     specScroll: { marginBottom: 4 },
