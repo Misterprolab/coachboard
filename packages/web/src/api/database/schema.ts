@@ -134,6 +134,7 @@ export const matchLineup = sqliteTable("match_lineup", {
   matchId: text("match_id").notNull().references(() => matches.id, { onDelete: "cascade" }),
   playerId: text("player_id").notNull().references(() => players.id, { onDelete: "cascade" }),
   positionRole: text("position_role"),   // ruolo in campo es. "DC", "TT", "CC", "AT"
+  roleManual: integer("role_manual", { mode: "boolean" }).default(false), // true = ruolo scelto a mano dal mister (vince sulla derivazione automatica dalla posizione)
   jerseyNumber: integer("jersey_number"),
   isCaptain: integer("is_captain", { mode: "boolean" }).default(false),
   isViceCaptain: integer("is_vice_captain", { mode: "boolean" }).default(false),
