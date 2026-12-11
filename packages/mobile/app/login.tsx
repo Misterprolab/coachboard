@@ -8,36 +8,42 @@ import { useRouter } from "expo-router";
 import { setAuth } from "../lib/authStore";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "../lib/themeStore";
+import { BookOpen, Users, CalendarBlank, SoccerBall, Crosshair } from "phosphor-react-native";
 
 type Mode = "login" | "register";
 
 const INSTAGRAM_URL = "https://www.instagram.com/misterprolab/";
 
-const FEATURES: Array<{ icon: string; title: string; text: string }> = [
+const FEATURES: Array<{ icon: React.ReactNode; title: string; text: string }> = [
   {
-    icon: "📚",
+    icon: <BookOpen color="#2ecc71" size={22} weight="fill" />,
     title: "130+ esercitazioni",
     text: "Una libreria completa in 7 categorie, pronta da usare in ogni seduta.",
   },
   {
-    icon: "👥",
+    icon: <Users color="#2ecc71" size={22} weight="fill" />,
     title: "Gestione rosa",
     text: "Giocatori, ruoli e schede sempre in ordine, esportabili in PDF.",
   },
   {
-    icon: "🗓️",
+    icon: <CalendarBlank color="#2ecc71" size={22} weight="fill" />,
     title: "Sedute di allenamento",
     text: "Costruisci la seduta con le esercitazioni in ordine e i tempi giusti.",
   },
   {
-    icon: "⚽",
+    icon: <SoccerBall color="#2ecc71" size={22} weight="fill" />,
     title: "Partite e statistiche",
     text: "Convocazioni, formazione, gol, cambi, cartellini, voti e statistiche per giocatore.",
   },
   {
-    icon: "🎯",
+    icon: <Crosshair color="#2ecc71" size={22} weight="fill" />,
     title: "Campo tattico",
     text: "Disegna schemi e movimenti con frecce, direttamente in app.",
+  },
+  {
+    icon: <SoccerBall color="#f1c40f" size={22} weight="fill" />,
+    title: "Comandi Partita e presenze",
+    text: "La scheda dei calci piazzati pronta da stampare in A4 e le presenze agli allenamenti con le statistiche di ogni giocatore.",
   },
 ];
 
@@ -151,7 +157,7 @@ export default function LoginScreen() {
           <Text style={styles.sectionTitle}>Cosa trovi in CoachBoard</Text>
           {FEATURES.map((f) => (
             <View key={f.title} style={styles.featureRow}>
-              <Text style={styles.featureIcon}>{f.icon}</Text>
+              <View style={styles.featureIcon}>{f.icon}</View>
               <View style={styles.featureBody}>
                 <Text style={styles.featureTitle}>{f.title}</Text>
                 <Text style={styles.featureText}>{f.text}</Text>
@@ -398,7 +404,8 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   featureIcon: {
-    fontSize: 22,
+    width: 26,
+    alignItems: "center",
   },
   featureBody: {
     flex: 1,
