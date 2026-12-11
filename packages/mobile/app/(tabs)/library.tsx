@@ -10,10 +10,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { categoryColors, categoryLabels, intensityColors, intensityLabels } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { QueryError } from "../../components/QueryError";
-import { MagnifyingGlass, Plus, Star, Trash, X, Football } from "phosphor-react-native";
+import { MagnifyingGlass, Plus, Star, Trash, X, Football, PencilSimple } from "phosphor-react-native";
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
-import { getExercises, createExercise as dbCreateExercise, deleteExercise as dbDeleteExercise } from "../../lib/db/queries";
+import { getExercises, createExercise as dbCreateExercise, updateExercise as dbUpdateExercise, deleteExercise as dbDeleteExercise } from "../../lib/db/queries";
+import { getRole, isStaffRole } from "../../lib/authStore";
 import { useDiagramStore } from "../../lib/diagramStore";
 import { SvgXml } from "react-native-svg";
 import { SkeletonList } from "../../components/Skeleton";
@@ -31,6 +32,8 @@ type Exercise = {
   intensity: string;
   materials?: string | null;
   isCustom?: boolean | null;
+  isShared?: boolean | null;
+  userId?: string | null;
   diagramImage?: string | null;
 };
 
@@ -69,7 +72,13 @@ export default function LibraryScreen() {
   const [search, setSearch] = useState("");
   const [favorites, setFavorites] = useState<Set<string>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Exercise | null>(null);
+  // Libreria condivisa MisterProLab: modificabile/eliminabile solo da admin/superadmin.
+  // Il coach gestisce solo le proprie esercitazioni personalizzate (il server applica le stesse regole).
+  const isStaff = isStaffRole(getRole());
+  const isSharedExercise = (ex: Exercise) => ex.isShared ?? (!ex.isCustom || ex.userId === "system-admin");
+  const canManageExercise = (ex: Exercise) => isStaff || !isSharedExercise(ex);
 
   const [form, setForm] = useState({
     name: "", nameEn: "",
@@ -101,7 +110,7 @@ export default function LibraryScreen() {
 
   const addMutation = useMutation({
     mutationFn: async () => {
-      return dbCreateExercise({
+      const payload = {
         name: form.name.trim(),
         nameEn: form.nameEn.trim() || null,
         category: form.category,
@@ -113,18 +122,37 @@ export default function LibraryScreen() {
         materials: form.materials.trim() || null,
         isCustom: true,
         diagramImage: form.diagramImage || null,
-      });
+      };
+      return editingId ? dbUpdateExercise(editingId, payload) : dbCreateExercise(payload);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["exercises"] });
       showToast(t("Salvato ✓", "Saved ✓"));
       setAddOpen(false);
+      setEditingId(null);
       resetForm();
     },
-    onError: () => {
-      Alert.alert(t("Errore", "Error"), t("Impossibile salvare l'esercizio.", "Could not save the exercise."));
+    onError: (e: any) => {
+      Alert.alert(t("Errore", "Error"), e?.message || t("Impossibile salvare l'esercizio.", "Could not save the exercise."));
     },
   });
+
+  const openEdit = (ex: Exercise) => {
+    setEditingId(ex.id);
+    setForm({
+      name: ex.name || "",
+      nameEn: ex.nameEn || "",
+      category: ex.category || "tecnica",
+      description: ex.description || "",
+      descriptionEn: ex.descriptionEn || "",
+      duration: String(ex.duration ?? 30),
+      players: ex.players != null ? String(ex.players) : "",
+      intensity: ex.intensity || "media",
+      materials: ex.materials || "",
+      diagramImage: ex.diagramImage || null,
+    });
+    setAddOpen(true);
+  };
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => dbDeleteExercise(id),
@@ -132,8 +160,9 @@ export default function LibraryScreen() {
       qc.invalidateQueries({ queryKey: ["exercises"] });
       setDeleteTarget(null);
     },
-    onError: () => {
-      Alert.alert(t("Errore", "Error"), t("Impossibile eliminare l'esercizio.", "Could not delete the exercise."));
+    onError: (e: any) => {
+      setDeleteTarget(null);
+      Alert.alert(t("Errore", "Error"), e?.message || t("Impossibile eliminare l'esercizio.", "Could not delete the exercise."));
     },
   });
 
@@ -199,12 +228,12 @@ export default function LibraryScreen() {
         </View>
       </Modal>
 
-      <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => { setAddOpen(false); resetForm(); }}>
+      <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => { setAddOpen(false); setEditingId(null); resetForm(); }}>
         <View style={s.modalOverlay}>
           <View style={s.modalCard}>
             <View style={s.modalHeader}>
-              <Text style={s.modalTitle}>{t("Nuova esercitazione", "New exercise")}</Text>
-              <TouchableOpacity onPress={() => { setAddOpen(false); resetForm(); }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <Text style={s.modalTitle}>{editingId ? t("Modifica esercitazione", "Edit exercise") : t("Nuova esercitazione", "New exercise")}</Text>
+              <TouchableOpacity onPress={() => { setAddOpen(false); setEditingId(null); resetForm(); }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                 <X color={c.textMuted} size={20} />
               </TouchableOpacity>
             </View>
@@ -306,7 +335,7 @@ export default function LibraryScreen() {
               )}
 
               <View style={s.modalBtns}>
-                <TouchableOpacity style={s.btnCancel} onPress={() => { setAddOpen(false); resetForm(); }}>
+                <TouchableOpacity style={s.btnCancel} onPress={() => { setAddOpen(false); setEditingId(null); resetForm(); }}>
                   <Text style={s.btnCancelTxt}>{t("Annulla", "Cancel")}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -422,13 +451,23 @@ export default function LibraryScreen() {
                         <View style={s.cardTop}>
                           <Text style={s.cardName} numberOfLines={1}>{name}</Text>
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                            {ex.isCustom && (
-                              <TouchableOpacity
-                                onPress={(e) => { e.stopPropagation?.(); setDeleteTarget(ex); }}
-                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                              >
-                                <Trash size={16} color={c.danger} />
-                              </TouchableOpacity>
+                            {canManageExercise(ex) && (
+                              <>
+                                <TouchableOpacity
+                                  onPress={(e) => { e.stopPropagation?.(); openEdit(ex); }}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                  accessibilityLabel={t("Modifica esercitazione", "Edit exercise")}
+                                >
+                                  <PencilSimple size={16} color={c.textMuted} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  onPress={(e) => { e.stopPropagation?.(); setDeleteTarget(ex); }}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                  accessibilityLabel={t("Elimina esercitazione", "Delete exercise")}
+                                >
+                                  <Trash size={16} color={c.danger} />
+                                </TouchableOpacity>
+                              </>
                             )}
                             <TouchableOpacity onPress={(e) => toggleFavorite(ex.id, e)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={s.starBtn}>
                               <Star size={18} weight={isFav ? "fill" : "regular"} color={isFav ? "#f59e0b" : c.textMuted} />
@@ -444,9 +483,13 @@ export default function LibraryScreen() {
                               {lang === "it" ? intensityLabels[ex.intensity]?.it : intensityLabels[ex.intensity]?.en}
                             </Text>
                           </View>
-                          {ex.isCustom && (
+                          {isSharedExercise(ex) ? (
+                            <View style={s.sharedBadge}>
+                              <Text style={s.sharedBadgeTxt}>{t("Libreria MisterProLab", "MisterProLab Library")}</Text>
+                            </View>
+                          ) : (
                             <View style={s.customBadge}>
-                              <Text style={s.customBadgeTxt}>{t("Custom", "Custom")}</Text>
+                              <Text style={s.customBadgeTxt}>{t("Personalizzata", "Custom")}</Text>
                             </View>
                           )}
                         </View>
@@ -505,6 +548,8 @@ function mkStyles(c: ThemeColors) {
     intTxt: { fontSize: 10, fontWeight: "700" },
     customBadge: { backgroundColor: c.primary + "25", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2 },
     customBadgeTxt: { fontSize: 10, color: c.primary, fontWeight: "700" },
+    sharedBadge: { backgroundColor: c.accent + "25", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, borderWidth: 1, borderColor: c.accent + "60" },
+    sharedBadgeTxt: { fontSize: 10, color: c.accent, fontWeight: "700" },
     diagramThumb: { marginLeft: 8, borderRadius: 6, overflow: "hidden", borderWidth: 1, borderColor: c.border },
     emptyWrap: { alignItems: "center", paddingTop: 80, gap: 12, paddingHorizontal: 32 },
     emptyTitle: { fontSize: 17, fontWeight: "700", color: c.text, textAlign: "center" },
