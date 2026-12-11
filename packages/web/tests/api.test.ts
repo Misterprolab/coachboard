@@ -808,6 +808,29 @@ describe("fase 3: import rosa, numeri di maglia, comandi, copia partita, presenz
     expect(self.status).toBe(400);
   });
 
+  test("override manuale ruolo (roleManual): persiste via PATCH e copia partita", async () => {
+    const patch = await req("PATCH", `/matches/${matchA}/lineup`, { players: [
+      { playerId: p2, positionRole: "LIB", roleManual: true },
+    ] }, coachToken);
+    expect(patch.status).toBe(200);
+    const det = await req("GET", `/matches/${matchA}`, undefined, coachToken);
+    const line = det.data.lineup.find((l: any) => l.playerId === p2);
+    expect(line.positionRole).toBe("LIB");
+    expect(line.roleManual).toBeTruthy();
+    // tipo non valido → 400
+    const bad = await req("PATCH", `/matches/${matchA}/lineup`, { players: [
+      { playerId: p2, roleManual: "si" },
+    ] }, coachToken);
+    expect(bad.status).toBe(400);
+    // ritorno ad automatico
+    const auto = await req("PATCH", `/matches/${matchA}/lineup`, { players: [
+      { playerId: p2, positionRole: "DC", roleManual: false },
+    ] }, coachToken);
+    expect(auto.status).toBe(200);
+    const det2 = await req("GET", `/matches/${matchA}`, undefined, coachToken);
+    expect(det2.data.lineup.find((l: any) => l.playerId === p2).roleManual).toBeFalsy();
+  });
+
   test("creazione partita con copia immediata (copyFromPrevious)", async () => {
     const m3 = await req("POST", "/matches", { opponent: "Fase3 C", date: "2027-01-19", copyFromMatchId: matchB }, coachToken);
     expect(m3.status).toBe(201);
