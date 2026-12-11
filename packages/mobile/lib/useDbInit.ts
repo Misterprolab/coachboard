@@ -28,6 +28,7 @@ export function useDbInit() {
           try { expo.execSync("ALTER TABLE matches ADD COLUMN meeting_time TEXT;"); } catch (_) {}
           try { expo.execSync("ALTER TABLE matches ADD COLUMN meeting_place TEXT;"); } catch (_) {}
           try { expo.execSync("ALTER TABLE match_convocations ADD COLUMN rating REAL;"); } catch (_) {}
+          try { expo.execSync("ALTER TABLE match_lineup ADD COLUMN role_manual INTEGER DEFAULT 0;"); } catch (_) {}
           await seedDefaultExercises();
         }
       } catch (e) {
