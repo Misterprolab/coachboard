@@ -404,8 +404,8 @@ export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
   .comandi-meta strong { color:#0E5A3C; }
   .comandi-section { margin-bottom:5px; page-break-inside:avoid; }
   .comandi-section-title { background:#0E5A3C; color:#fff; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:0.6px; padding:4px 9px; border-radius:5px 5px 0 0; }
-  .comandi-table { width:100%; border-collapse:collapse; border:1px solid #dfe7e1; border-top:none; }
-  .comandi-table td { padding:2.6px 9px; border-bottom:1px solid #eef2ef; font-size:11.5px; vertical-align:top; line-height:1.25; }
+  .comandi-table { width:100%; border-collapse:collapse; border:1px solid #dfe7e1; border-top:none; table-layout:fixed; }
+  .comandi-table td { padding:2.6px 9px; border-bottom:1px solid #eef2ef; font-size:11.5px; vertical-align:top; line-height:1.25; overflow-wrap:anywhere; }
   .comandi-table tr:nth-child(even) td { background:#f7faf8; }
   .comandi-table tr:last-child td { border-bottom:none; }
   .comandi-label { font-weight:700; color:#333; width:34%; }
@@ -665,6 +665,24 @@ function _showIOSViewer(html: string) {
   frame.style.cssText = "flex:1;width:100%;border:0;background:#fff";
   root.appendChild(bar); root.appendChild(frame);
   document.body.appendChild(root);
+  // Fit-to-phone: documents are laid out at A4 width (718px fit-page / 794px).
+  // Scale the frame content down to the phone width so nothing is cut off
+  // horizontally (labels included); the user can still pinch-zoom.
+  const fitFrame = () => {
+    try {
+      const docW = html.includes('id="fitpage"') ? FIT_W : 794;
+      const avail = frame.clientWidth || window.innerWidth || docW;
+      const s = Math.min(1, avail / docW);
+      const d = frame.contentDocument;
+      if (d?.body) {
+        d.body.style.transform = s < 1 ? `scale(${s})` : "";
+        d.body.style.transformOrigin = "top left";
+        d.body.style.width = `${docW}px`;
+      }
+    } catch {}
+  };
+  frame.addEventListener("load", fitFrame);
+  window.addEventListener("resize", fitFrame);
   // The app's touch/responder system (react-native-web) listens on document and can swallow
   // events for elements outside the React tree. Keep every pointer/touch event inside the
   // viewer, and bind the actions to both touchend and click (deduplicated).
@@ -706,19 +724,28 @@ function _titleFromHtml(html: string): string {
   return (m?.[1] ?? "CoachBoard").trim() || "CoachBoard";
 }
 
-// Same scaling as FIT_PAGE_SCRIPT, run directly on the off-screen render
-// (scripts inserted via innerHTML never execute).
-function _fitToOnePage(root: HTMLElement) {
+// Fit-to-one-page WITHOUT CSS transforms (html2canvas mis-crops transformed
+// elements, cutting the left edge). Widen the layout instead: text wraps
+// less, and the PDF scales the captured image back to page width, so the
+// visual result is identical. Returns the layout width to capture.
+function _fitToOnePage(root: HTMLElement): number {
   const el = root.querySelector("#fitpage") as HTMLElement | null;
-  if (!el) return;
+  if (!el) return FIT_W;
+  const wrap = root.querySelector("#fitwrap") as HTMLElement | null;
+  if (wrap) { wrap.style.height = "auto"; wrap.style.overflow = "visible"; }
   el.style.transform = "none";
   el.style.width = `${FIT_W}px`;
-  if (el.scrollHeight <= FIT_H) return;
+  // Printable height with 10mm margins ≈ 1020px; keep a safety margin so
+  // jsPDF never spills a blank second page.
+  const targetH = FIT_H - 27;
+  if (el.scrollHeight <= targetH) return FIT_W;
   for (let s = 0.99; s >= 0.3; s -= 0.01) {
-    el.style.width = `${Math.floor(FIT_W / s)}px`;
-    el.style.transform = `scale(${s})`;
-    if (el.scrollHeight * s <= FIT_H) return;
+    const w = Math.floor(FIT_W / s);
+    el.style.width = `${w}px`;
+    if (wrap) wrap.style.width = `${w}px`;
+    if (el.scrollHeight * s <= targetH) return w;
   }
+  return Math.floor(FIT_W / 0.3);
 }
 
 async function _waitForImages(root: HTMLElement, timeoutMs = 3000) {
@@ -732,15 +759,17 @@ async function _waitForImages(root: HTMLElement, timeoutMs = 3000) {
   try { await (document as any).fonts?.ready; } catch {}
 }
 
-async function _generatePdfBlobWeb(html: string, filename: string): Promise<Blob> {
+async function _generatePdfBlobWeb(html: string, filename: string, scale = 2): Promise<Blob> {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const css = Array.from(parsed.querySelectorAll("style")).map(s => s.textContent ?? "").join("\n")
     .replace(/(^|[}\s])body\s*\{/g, "$1.cb-pdf-root {");
   const isFit = !!parsed.querySelector("#fitpage");
-  const width = isFit ? FIT_W : 794;
+  let width = isFit ? FIT_W : 794;
 
   const host = document.createElement("div");
-  host.style.cssText = "position:fixed;left:-10000px;top:0;background:#fff;z-index:-1";
+  // Keep the render on-screen (invisible) — far off-screen positioning
+  // breaks html2canvas cropping in some browsers.
+  host.style.cssText = "position:fixed;left:0;top:0;background:#fff;z-index:-1;opacity:0;pointer-events:none";
   const style = document.createElement("style");
   style.textContent = css;
   const root = document.createElement("div");
@@ -752,7 +781,10 @@ async function _generatePdfBlobWeb(html: string, filename: string): Promise<Blob
   document.body.appendChild(host);
   try {
     await _waitForImages(root);
-    _fitToOnePage(root);
+    if (isFit) {
+      width = _fitToOnePage(root);
+      root.style.width = `${width}px`;
+    }
     await new Promise(res => setTimeout(res, 150));
     // @ts-ignore - html2pdf.js ships no TypeScript types
     const html2pdf = (await import("html2pdf.js")).default;
@@ -760,7 +792,7 @@ async function _generatePdfBlobWeb(html: string, filename: string): Promise<Blob
       filename,
       margin: isFit ? [10, 10, 10, 10] : [8, 8, 8, 8],
       image: { type: "jpeg", quality: 0.98 },
-      html2canvas: { scale: 2, useCORS: true, logging: false, width, windowWidth: width },
+      html2canvas: { scale, useCORS: true, logging: false, width, windowWidth: width, x: 0, y: 0, scrollX: 0, scrollY: 0 },
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
       pagebreak: { mode: ["css", "legacy"] },
     }).from(root).outputPdf("blob");
@@ -815,6 +847,7 @@ function _printHtml(html: string, filename?: string) {
   }
   if (typeof window === "undefined") return;
   _generatePdfBlobWeb(html, name)
+    .catch(() => _generatePdfBlobWeb(html, name, 1.5)) // retry lighter (iOS canvas limits)
     .then(blob => _deliverPdfWeb(blob, name))
     .catch(() => _printHtmlLegacy(html));
 }
