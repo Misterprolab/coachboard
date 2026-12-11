@@ -49,6 +49,9 @@ export async function getExercise(id: string) {
 export async function createExercise(data: any) {
   return apiPost("/exercises", data);
 }
+export async function updateExercise(id: string, data: any) {
+  return apiPut(`/exercises/${id}`, data);
+}
 export async function deleteExercise(id: string) {
   await apiDelete(`/exercises/${id}`);
 }
