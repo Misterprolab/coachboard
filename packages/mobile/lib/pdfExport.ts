@@ -375,10 +375,12 @@ export interface ComandiPdfData {
 
 export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
   const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const sectionsHtml = data.sections.map((sec) => `
+
+  const sectionHtml = (sec: ComandiPdfData["sections"][number], num: number) => `
     <div class="comandi-section">
-      <div class="comandi-section-title">${esc(sec.title)}</div>
+      <div class="comandi-section-title">${num}. ${esc(sec.title)}</div>
       <table class="comandi-table">
+        <thead><tr><th class="comandi-th-label">Comando / Ruolo</th><th>Giocatore</th></tr></thead>
         <tbody>
         ${sec.rows.map((r) => `
           <tr>
@@ -387,45 +389,74 @@ export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
           </tr>`).join("")}
         </tbody>
       </table>
-    </div>`).join("");
+    </div>`;
 
-  const notesHtml = data.matchNotes
-    ? `<div class="comandi-section"><div class="comandi-section-title">Note partita</div><div class="comandi-notes">${esc(data.matchNotes).replace(/\n/g, "<br/>")}</div></div>`
-    : "";
+  // Due colonne come la scheda cartacea di Giacomo: sezioni dispari a
+  // sinistra (1, 3, 5…), pari a destra (2, 4, 6…), nell'ordine del mister.
+  const leftHtml = data.sections.filter((_, i) => i % 2 === 0).map((sec, j) => sectionHtml(sec, j * 2 + 1)).join("");
+  const rightHtml = data.sections.filter((_, i) => i % 2 === 1).map((sec, j) => sectionHtml(sec, j * 2 + 2)).join("");
+
+  // Note Partita: SEMPRE presenti. Con testo del mister lo stampano;
+  // vuote restano righe da compilare a mano in panchina.
+  const notesText = (data.matchNotes ?? "").trim();
+  const notesHtml = `
+    <div class="comandi-notes-section">
+      <div class="comandi-section-title">${data.sections.length + 1}. Note partita</div>
+      <div class="comandi-notes-body">${notesText ? esc(notesText).replace(/\n/g, "<br/>") : ""}</div>
+    </div>`;
+
+  const dateCell = `${esc(data.date)}${data.time ? ` · ${esc(data.time)}` : ""}${data.venue ? ` · Campo: ${esc(data.venue)}` : ""}`;
+  const misterCell = `${data.coachName ? esc(data.coachName) : "—"}${data.formation ? ` · Modulo: ${esc(data.formation)}` : ""}`;
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}
+  /* Comandi Partita: scheda neutra da panchina (bianco/nero/grigio, niente verde) */
   #fitwrap { height: 1028px !important; }
-  .logo-placeholder { width:52px !important; height:52px !important; font-size:24px !important; }
-  .logo-img { width:52px !important; height:52px !important; }
-  .header-text .team-name { font-size:16px !important; }
-  .pdf-header { margin-bottom:6px !important; }
-  .header-divider { margin-bottom:8px !important; }
-  .comandi-meta { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:11.5px; color:#444; margin-bottom:8px; }
-  .comandi-meta strong { color:#0E5A3C; }
-  .comandi-section { margin-bottom:5px; page-break-inside:avoid; }
-  .comandi-section-title { background:#0E5A3C; color:#fff; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:0.6px; padding:4px 9px; border-radius:5px 5px 0 0; }
-  .comandi-table { width:100%; border-collapse:collapse; border:1px solid #dfe7e1; border-top:none; table-layout:fixed; }
-  .comandi-table td { padding:2.6px 9px; border-bottom:1px solid #eef2ef; font-size:11.5px; vertical-align:top; line-height:1.25; overflow-wrap:anywhere; }
-  .comandi-table tr:nth-child(even) td { background:#f7faf8; }
-  .comandi-table tr:last-child td { border-bottom:none; }
-  .comandi-label { font-weight:700; color:#333; width:34%; }
-  .comandi-val { font-weight:700; color:#0E5A3C; }
+  body { color:#111; }
+  .comandi-title-row { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
+  .comandi-title-row .logo-img { width:44px !important; height:44px !important; border-radius:8px !important; }
+  .comandi-title-row .logo-placeholder { width:44px !important; height:44px !important; border-radius:22px !important; font-size:20px !important; background:#fff !important; color:#111 !important; border:2px solid #111; }
+  .comandi-title { flex:1; text-align:center; font-size:27px; font-weight:900; letter-spacing:1px; text-transform:uppercase; color:#111; }
+  .comandi-title-spacer { width:44px; }
+  .comandi-head-grid { width:100%; border-collapse:collapse; border:1.5px solid #111; margin-bottom:10px; table-layout:fixed; }
+  .comandi-head-grid td { border:1px solid #111; padding:5px 9px; font-size:13.5px; vertical-align:top; overflow-wrap:anywhere; }
+  .comandi-head-grid .hg-label { font-weight:800; text-transform:uppercase; }
+  .comandi-head-grid .hg-sub { font-size:11.5px; color:#444; margin-top:1px; }
+  .comandi-cols { display:flex; gap:12px; align-items:flex-start; }
+  .comandi-col { flex:1; min-width:0; }
+  .comandi-section { margin-bottom:8px; page-break-inside:avoid; }
+  .comandi-section-title { background:#e8e8e8; color:#111; border:1.5px solid #111; border-bottom:none; font-size:14.5px; font-weight:900; text-transform:uppercase; letter-spacing:0.4px; padding:5px 8px; }
+  .comandi-table { width:100%; border-collapse:collapse; border:1.5px solid #111; table-layout:fixed; }
+  .comandi-table th { background:#f2f2f2; border:1px solid #111; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:0.5px; text-align:left; padding:3px 8px; color:#111; }
+  .comandi-table td { border:1px solid #111; padding:5px 8px; font-size:14.5px; line-height:1.25; vertical-align:top; overflow-wrap:anywhere; }
+  .comandi-th-label { width:44%; }
+  .comandi-label { font-weight:700; text-transform:uppercase; color:#111; width:44%; font-size:13.5px !important; }
+  .comandi-val { font-weight:800; color:#111; }
   .comandi-empty { color:#bbb; font-weight:500; }
-  .comandi-note { font-size:10.5px; color:#777; font-style:italic; font-weight:500; margin-top:2px; }
-  .comandi-notes { border:1px solid #dfe7e1; border-top:none; padding:6px 9px; font-size:11.5px; line-height:1.45; color:#222; }
-  .comandi-foot { margin-top:5px; font-size:9.5px; color:#999; text-align:right; }
+  .comandi-note { font-size:11px; color:#555; font-style:italic; font-weight:500; margin-top:2px; }
+  .comandi-notes-section { margin-top:2px; }
+  .comandi-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:14.5px; line-height:27px; color:#111; min-height:148px; background:repeating-linear-gradient(to bottom, transparent 0, transparent 26px, #c9c9c9 26px, #c9c9c9 27px); }
+  .comandi-foot { margin-top:6px; font-size:9.5px; color:#888; text-align:right; }
   </style></head><body>
     <div id="fitwrap"><div id="fitpage">
-    ${headerHtml(header)}
-    <div class="comandi-meta">
-      <span>Avversario: <strong>${esc(data.opponent)}</strong></span>
-      <span>Data: <strong>${esc(data.date)}${data.time ? ` · ${esc(data.time)}` : ""}</strong></span>
-      ${data.venue ? `<span>Campo: <strong>${esc(data.venue)}</strong></span>` : ""}
-      ${data.competition ? `<span>${esc(data.competition)}</span>` : ""}
-      ${data.formation ? `<span>Modulo: <strong>${esc(data.formation)}</strong></span>` : ""}
-      ${data.coachName ? `<span>Mister: <strong>${esc(data.coachName)}</strong></span>` : ""}
+    <div class="comandi-title-row">
+      ${logoHtml(header.logoUrl, header.teamName)}
+      <div class="comandi-title">Comandi Partita</div>
+      <div class="comandi-title-spacer"></div>
     </div>
-    ${sectionsHtml}
+    <table class="comandi-head-grid">
+      <tr>
+        <td><span class="hg-label">Squadra:</span> ${esc(header.teamName || "—")}</td>
+        <td><span class="hg-label">Avversario:</span> ${esc(data.opponent)}</td>
+      </tr>
+      <tr>
+        <td><span class="hg-label">Data:</span> ${dateCell}${data.competition ? `<div class="hg-sub">${esc(data.competition)}</div>` : ""}</td>
+        <td><span class="hg-label">Mister:</span> ${misterCell}</td>
+      </tr>
+    </table>
+    <div class="comandi-cols">
+      <div class="comandi-col comandi-col-left">${leftHtml}</div>
+      <div class="comandi-col comandi-col-right">${rightHtml}</div>
+    </div>
     ${notesHtml}
     <div class="comandi-foot">Comandi Partita · MisterProLab CoachBoard</div>
     </div></div>
