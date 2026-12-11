@@ -122,6 +122,9 @@ const BASE_CSS = `
   .ex-cat { display: inline-block; font-size: 10px; font-weight: 700; border: 1px solid; border-radius: 5px; padding: 1px 7px; margin-bottom: 4px; }
   .ex-meta { font-size: 11px; color: #888; }
   .ex-notes { font-size: 11px; color: #999; font-style: italic; margin-top: 2px; }
+  .ex-desc { font-size: 11.5px; color: #333; line-height: 1.45; margin-top: 4px; white-space: pre-wrap; }
+  .ex-diagram { width: 150px; height: 110px; object-fit: contain; border: 1px solid #e5e5e5; border-radius: 8px; flex-shrink: 0; background: #f7faf8; }
+  .ex-card { page-break-inside: avoid; }
   .total-bar { display: flex; align-items: center; gap: 8px; background: #f0f7f3; border: 1px solid #0E5A3C30; border-radius: 8px; padding: 10px 14px; margin-top: 10px; font-size: 13px; color: #555; }
   .total-bar strong { color: #0E5A3C; }
 
@@ -312,6 +315,11 @@ export interface SessionPdfData {
     categoryColor: string;
     duration: number;
     notes?: string;
+    description?: string;
+    diagramImage?: string | null;
+    players?: number | null;
+    intensity?: string;
+    materials?: string | null;
   }>;
 }
 
@@ -324,25 +332,107 @@ export function exportSessionPdf(header: PdfHeader, session: SessionPdfData) {
         <div style="flex:1">
           <div class="ex-name">${ex.name}</div>
           <span class="ex-cat" style="color:${ex.categoryColor};border-color:${ex.categoryColor}">${ex.categoryLabel}</span>
-          <div class="ex-meta">⏱ ${ex.duration} min${ex.notes ? ` · <span class="ex-notes">${ex.notes}</span>` : ""}</div>
+          <div class="ex-meta">${ex.duration} min${ex.players ? ` · ${ex.players} giocatori` : ""}${ex.intensity ? ` · intensità ${ex.intensity}` : ""}${ex.materials ? ` · ${ex.materials}` : ""}</div>
+          ${ex.description ? `<div class="ex-desc">${ex.description}</div>` : ""}
+          ${ex.notes ? `<div class="ex-notes">Nota seduta: ${ex.notes}</div>` : ""}
         </div>
+        ${ex.diagramImage ? `<img src="${ex.diagramImage}" class="ex-diagram" alt="diagramma" />` : ""}
       </div>`).join("");
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Seduta di Allenamento</title><style>${BASE_CSS}</style></head><body>
     ${headerHtml(header)}
     <div class="session-title">${session.title}</div>
     <div class="session-meta">
-      <span>📅 ${session.date}</span>
-      <span>⏱ ${session.duration} min</span>
-      <span>📋 ${session.exercises.length} esercizi</span>
+      <span>${session.date}</span>
+      <span>${session.duration} min</span>
+      <span>${session.exercises.length} esercizi</span>
     </div>
     ${session.notes ? `<div class="notes-box" style="margin-bottom:12px">${session.notes}</div>` : ""}
     <div class="section-label">Programma</div>
     ${exercisesHtml}
-    <div class="total-bar">⏱ Durata totale: <strong>${session.duration} min</strong></div>
+    <div class="total-bar">Durata totale: <strong>${session.duration} min</strong></div>
   </body></html>`;
 
   _printHtml(html, `Seduta - ${session.title}`);
+}
+
+
+// ─── Comandi Partita (scheda calci piazzati, A4 stampabile) ──────────────────
+export interface ComandiPdfData {
+  opponent: string;
+  date: string; // già formattata in italiano
+  time?: string | null;
+  venue?: string | null;
+  competition?: string | null;
+  formation?: string | null;
+  coachName?: string;
+  sections: Array<{
+    title: string;
+    rows: Array<{ label: string; players: string; note?: string }>;
+  }>;
+  matchNotes?: string | null;
+}
+
+export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
+  const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const sectionsHtml = data.sections.map((sec) => `
+    <div class="comandi-section">
+      <div class="comandi-section-title">${esc(sec.title)}</div>
+      <table class="comandi-table">
+        <tbody>
+        ${sec.rows.map((r) => `
+          <tr>
+            <td class="comandi-label">${esc(r.label)}</td>
+            <td class="comandi-val">${r.players ? esc(r.players) : '<span class="comandi-empty">—</span>'}${r.note ? `<div class="comandi-note">${esc(r.note)}</div>` : ""}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`).join("");
+
+  const notesHtml = data.matchNotes
+    ? `<div class="comandi-section"><div class="comandi-section-title">Note partita</div><div class="comandi-notes">${esc(data.matchNotes).replace(/\n/g, "<br/>")}</div></div>`
+    : "";
+
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}
+  #fitwrap { height: 1028px !important; }
+  .logo-placeholder { width:52px !important; height:52px !important; font-size:24px !important; }
+  .logo-img { width:52px !important; height:52px !important; }
+  .header-text .team-name { font-size:16px !important; }
+  .pdf-header { margin-bottom:6px !important; }
+  .header-divider { margin-bottom:8px !important; }
+  .comandi-meta { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:11.5px; color:#444; margin-bottom:8px; }
+  .comandi-meta strong { color:#0E5A3C; }
+  .comandi-section { margin-bottom:5px; page-break-inside:avoid; }
+  .comandi-section-title { background:#0E5A3C; color:#fff; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:0.6px; padding:4px 9px; border-radius:5px 5px 0 0; }
+  .comandi-table { width:100%; border-collapse:collapse; border:1px solid #dfe7e1; border-top:none; }
+  .comandi-table td { padding:2.6px 9px; border-bottom:1px solid #eef2ef; font-size:11.5px; vertical-align:top; line-height:1.25; }
+  .comandi-table tr:nth-child(even) td { background:#f7faf8; }
+  .comandi-table tr:last-child td { border-bottom:none; }
+  .comandi-label { font-weight:700; color:#333; width:34%; }
+  .comandi-val { font-weight:700; color:#0E5A3C; }
+  .comandi-empty { color:#bbb; font-weight:500; }
+  .comandi-note { font-size:10.5px; color:#777; font-style:italic; font-weight:500; margin-top:2px; }
+  .comandi-notes { border:1px solid #dfe7e1; border-top:none; padding:6px 9px; font-size:11.5px; line-height:1.45; color:#222; }
+  .comandi-foot { margin-top:5px; font-size:9.5px; color:#999; text-align:right; }
+  </style></head><body>
+    <div id="fitwrap"><div id="fitpage">
+    ${headerHtml(header)}
+    <div class="comandi-meta">
+      <span>Avversario: <strong>${esc(data.opponent)}</strong></span>
+      <span>Data: <strong>${esc(data.date)}${data.time ? ` · ${esc(data.time)}` : ""}</strong></span>
+      ${data.venue ? `<span>Campo: <strong>${esc(data.venue)}</strong></span>` : ""}
+      ${data.competition ? `<span>${esc(data.competition)}</span>` : ""}
+      ${data.formation ? `<span>Modulo: <strong>${esc(data.formation)}</strong></span>` : ""}
+      ${data.coachName ? `<span>Mister: <strong>${esc(data.coachName)}</strong></span>` : ""}
+    </div>
+    ${sectionsHtml}
+    ${notesHtml}
+    <div class="comandi-foot">Comandi Partita · MisterProLab CoachBoard</div>
+    </div></div>
+    ${FIT_PAGE_SCRIPT}
+  </body></html>`;
+
+  _printHtml(html, `Comandi Partita vs ${data.opponent}`);
 }
 
 // ─── Convocazione ─────────────────────────────────────────────────────────────
