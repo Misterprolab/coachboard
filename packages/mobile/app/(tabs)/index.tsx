@@ -5,6 +5,7 @@ import { useEffect, useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTheme } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
+import { QueryError } from "../../components/QueryError";
 import { useProfile } from "../../lib/profile";
 import { Lightning, Users, BookOpen, Timer, Clipboard, GearSix, CalendarBlank, CaretRight } from "phosphor-react-native";
 import { StatusBar } from "expo-status-bar";
@@ -129,6 +130,10 @@ export default function HomeScreen() {
             <GearSix color={c.textMuted} size={22} weight="bold" />
           </TouchableOpacity>
         </View>
+
+        {(sessions.isError || players.isError || exercises.isError || matchesQ.isError) && (
+          <QueryError c={c} message={t('Alcuni dati non si sono caricati. Controlla la connessione e riprova.', 'Some data could not load. Check your connection and retry.')} onRetry={() => { sessions.refetch(); players.refetch(); exercises.refetch(); matchesQ.refetch(); }} retryLabel={t('Riprova', 'Retry')} />
+        )}
 
         <View style={s.statsRow}>
           {[
