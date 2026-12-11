@@ -107,7 +107,7 @@ export async function getSessionWithExercises(id: string) {
     .where(eq(sessionExercises.sessionId, id))
     .orderBy(asc(sessionExercises.order));
   // Fetch exercise details for each
-  const items = await Promise.all(seRows.map(async se => {
+  const items = await Promise.all(seRows.map(async (se: any) => {
     const ex = await getExercise(se.exerciseId);
     return { ...se, exercise: ex };
   }));
@@ -170,7 +170,7 @@ export async function getMatch(id: string) {
 
   // Convocations
   const convRows = await db.select().from(matchConvocations).where(eq(matchConvocations.matchId, id));
-  const convocations = await Promise.all(convRows.map(async c => {
+  const convocations = await Promise.all(convRows.map(async (c: any) => {
     const p = await getPlayer(c.playerId);
     return { ...c, player: p };
   }));
@@ -179,14 +179,14 @@ export async function getMatch(id: string) {
   const lineupRows = await db.select().from(matchLineup)
     .where(eq(matchLineup.matchId, id))
     .orderBy(asc(matchLineup.order));
-  const lineup = await Promise.all(lineupRows.map(async l => {
+  const lineup = await Promise.all(lineupRows.map(async (l: any) => {
     const p = await getPlayer(l.playerId);
     return { ...l, player: p };
   }));
 
   // Goals
   const goalRows = await db.select().from(matchGoals).where(eq(matchGoals.matchId, id));
-  const goals = await Promise.all(goalRows.map(async g => {
+  const goals = await Promise.all(goalRows.map(async (g: any) => {
     const p = g.playerId ? await getPlayer(g.playerId) : null;
     return { ...g, player: p };
   }));
@@ -197,7 +197,7 @@ export async function getMatch(id: string) {
 export async function createMatch(data: {
   opponent: string; date: string; time?: string | null; venue?: string | null;
   homeAway?: string; competition?: string | null; formation?: string | null;
-  notes?: string | null;
+  notes?: string | null; meetingTime?: string | null; meetingPlace?: string | null;
 }) {
   const id = uid();
   await db.insert(matches).values({
@@ -213,8 +213,59 @@ export async function updateMatch(id: string, data: Partial<{
   homeAway: string; competition: string | null; formation: string | null; notes: string | null;
   goalsFor: number | null; goalsAgainst: number | null;
   substitutions: string | null; cards: string | null;
+  meetingTime: string | null; meetingPlace: string | null;
 }>) {
   await db.update(matches).set(data).where(eq(matches.id, id));
+}
+
+export async function updateMatchSubstitutions(matchId: string, substitutions: any[]) {
+  await db.update(matches)
+    .set({ substitutions: JSON.stringify(substitutions ?? []) })
+    .where(eq(matches.id, matchId));
+}
+
+export async function updateMatchCards(matchId: string, cards: any[]) {
+  await db.update(matches)
+    .set({ cards: JSON.stringify(cards ?? []) })
+    .where(eq(matches.id, matchId));
+}
+
+export async function updateMatchRatings(
+  matchId: string,
+  ratings: { playerId: string; rating: number | null }[]
+) {
+  const rows = await db.select().from(matchConvocations)
+    .where(eq(matchConvocations.matchId, matchId));
+  for (const r of ratings ?? []) {
+    const row = rows.find((x: any) => x.playerId === r.playerId);
+    if (row) {
+      await db.update(matchConvocations)
+        .set({ rating: r.rating })
+        .where(eq(matchConvocations.id, row.id));
+    }
+  }
+}
+
+export async function replaceGoals(
+  matchId: string,
+  goals: { playerId: string | null; minute: number | null; type: string; notes: string | null }[],
+  goalsFor: number | null,
+  goalsAgainst: number | null
+) {
+  await db.delete(matchGoals).where(eq(matchGoals.matchId, matchId));
+  if ((goals ?? []).length > 0) {
+    await db.insert(matchGoals).values(
+      goals.map(g => ({
+        id: uid(),
+        matchId,
+        playerId: g.playerId ?? null,
+        minute: g.minute ?? null,
+        type: g.type ?? 'goal',
+        notes: g.notes ?? null,
+      }))
+    );
+  }
+  await db.update(matches).set({ goalsFor, goalsAgainst }).where(eq(matches.id, matchId));
 }
 
 export async function deleteMatch(id: string) {
@@ -238,14 +289,14 @@ export async function addConvocation(matchId: string, playerId: string, jerseyNu
   // Check not already there
   const existing = await db.select().from(matchConvocations)
     .where(eq(matchConvocations.matchId, matchId));
-  if (existing.some(e => e.playerId === playerId)) return;
+  if (existing.some((e: any) => e.playerId === playerId)) return;
   await db.insert(matchConvocations).values({ id: uid(), matchId, playerId, jerseyNumber: jerseyNumber ?? null });
 }
 
 export async function removeConvocation(matchId: string, playerId: string) {
   const rows = await db.select().from(matchConvocations)
     .where(eq(matchConvocations.matchId, matchId));
-  const row = rows.find(r => r.playerId === playerId);
+  const row = rows.find((r: any) => r.playerId === playerId);
   if (row) await db.delete(matchConvocations).where(eq(matchConvocations.id, row.id));
 }
 
@@ -271,14 +322,14 @@ export async function patchLineup(matchId: string, entries: { playerId: string; 
   for (const e of entries) {
     const { playerId, ...fields } = e;
     if (Object.keys(fields).length === 0) continue;
-    const row = rows.find(r => r.playerId === playerId);
+    const row = rows.find((r: any) => r.playerId === playerId);
     if (row) await db.update(matchLineup).set(fields).where(eq(matchLineup.id, row.id));
   }
 }
 
 export async function addLineupPlayer(matchId: string, playerId: string, data: { positionRole?: string | null; jerseyNumber?: number | null }) {
   const rows = await db.select().from(matchLineup).where(eq(matchLineup.matchId, matchId));
-  const existing = rows.find(r => r.playerId === playerId);
+  const existing = rows.find((r: any) => r.playerId === playerId);
   if (existing) return existing;
   const row = { id: uid(), matchId, playerId, positionRole: data.positionRole ?? null, jerseyNumber: data.jerseyNumber ?? null, order: rows.length };
   await db.insert(matchLineup).values(row);
@@ -286,7 +337,7 @@ export async function addLineupPlayer(matchId: string, playerId: string, data: {
 }
 export async function removeLineupPlayer(matchId: string, playerId: string) {
   const rows = await db.select().from(matchLineup).where(eq(matchLineup.matchId, matchId));
-  const row = rows.find(r => r.playerId === playerId);
+  const row = rows.find((r: any) => r.playerId === playerId);
   if (row) await db.delete(matchLineup).where(eq(matchLineup.id, row.id));
 }
 
@@ -331,8 +382,8 @@ export async function computePlayerStats(playerId: string) {
     const subs = parseJSON<any[]>(match.substitutions, []);
     const cards = parseJSON<any[]>(match.cards, []);
 
-    const inLineup = lineupRows.some(l => l.playerId === playerId);
-    const inConvocations = convRows.some(c => c.playerId === playerId);
+    const inLineup = lineupRows.some((l: any) => l.playerId === playerId);
+    const inConvocations = convRows.some((c: any) => c.playerId === playerId);
     const subIn = subs.find((s: any) => s.playerInId === playerId);
     const subOut = subs.find((s: any) => s.playerOutId === playerId);
 
