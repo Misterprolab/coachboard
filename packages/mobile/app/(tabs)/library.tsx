@@ -16,6 +16,8 @@ import type { ThemeColors } from "../../lib/themeStore";
 import { getExercises, createExercise as dbCreateExercise, deleteExercise as dbDeleteExercise } from "../../lib/db/queries";
 import { useDiagramStore } from "../../lib/diagramStore";
 import { SvgXml } from "react-native-svg";
+import { SkeletonList } from "../../components/Skeleton";
+import { showToast } from "../../lib/toastStore";
 
 type Exercise = {
   id: string;
@@ -115,6 +117,7 @@ export default function LibraryScreen() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["exercises"] });
+      showToast(t("Salvato ✓", "Saved ✓"));
       setAddOpen(false);
       resetForm();
     },
@@ -386,7 +389,7 @@ export default function LibraryScreen() {
       {exercises.isError ? (
         <QueryError c={c} message={t('Non riesco a caricare gli esercizi. Controlla la connessione e riprova.', 'Could not load exercises. Check your connection and retry.')} onRetry={() => exercises.refetch()} retryLabel={t('Riprova', 'Retry')} />
       ) : exercises.isLoading ? (
-        <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+        <SkeletonList count={6} lines={3} />
       ) : (
         <ScrollView style={s.scroll} contentContainerStyle={s.list} showsVerticalScrollIndicator={false}>
           {filtered.length === 0 ? (
