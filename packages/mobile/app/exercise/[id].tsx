@@ -24,6 +24,8 @@ type Exercise = {
   intensity: string;
   materials?: string | null;
   isCustom?: boolean | null;
+  isShared?: boolean | null;
+  userId?: string | null;
   diagramImage?: string | null;
 };
 
@@ -138,7 +140,11 @@ export default function ExerciseDetailScreen() {
           </View>
         )}
 
-        {exercise.isCustom && (
+        {(exercise.isShared ?? (!exercise.isCustom || exercise.userId === 'system-admin')) ? (
+          <View style={s.customBanner}>
+            <Text style={s.customBannerText}>{t('Libreria MisterProLab', 'MisterProLab Library')}</Text>
+          </View>
+        ) : (
           <View style={s.customBanner}>
             <Text style={s.customBannerText}>{t('Esercizio personalizzato', 'Custom exercise')}</Text>
           </View>
