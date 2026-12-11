@@ -413,7 +413,7 @@ export default function ComandiSection({
       }),
     }));
     exportComandiPdf(
-      { teamName: team?.name || "MisterProLab", logoUrl: team?.logoUri, title: "Comandi Partita", subtitle: `vs ${match.opponent}` },
+      { teamName: team?.name || "MisterProLab", logoUrl: team?.logoUri, accentColor: team?.color ?? null, title: "Comandi Partita", subtitle: `vs ${match.opponent}` },
       {
         opponent: match.opponent,
         date: formatDateIt(match.date),
