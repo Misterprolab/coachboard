@@ -21,6 +21,7 @@ import { formatDateIt } from "../../lib/dateUtils";
 import { copyFromPreviousMatch, getPreviousMatchCandidate } from "../../lib/db/queries";
 import { useProfile } from "../../lib/profile";
 import { compareBySurname, sortByJerseyNumber } from "../../lib/playerSort";
+import { effectiveRoles, type RoleSlot } from "../../lib/formationRoles";
 
 import { showToast } from "../../lib/toastStore";
 import {
@@ -33,7 +34,7 @@ import {
 
 type Player = { id: string; name: string; number?: number; role: string };
 type LineupPlayer = {
-  playerId: string; positionRole: string; jerseyNumber: number | null;
+  playerId: string; positionRole: string; roleManual?: boolean | null; jerseyNumber: number | null;
   isCaptain: boolean; isViceCaptain: boolean; isFreekickTaker: boolean;
   isCornerTaker: boolean; isPenaltyTaker: boolean; isWallPlayer: boolean;
   wallOrder?: number | null; cornerOrder?: number | null; freekickOrder?: number | null; penaltyOrder?: number | null;
@@ -53,7 +54,7 @@ type Match = {
 };
 
 const FORMATIONS = ["4-3-3","4-4-2","4-2-3-1","3-5-2","3-4-3","5-3-2","4-5-1","4-1-4-1","3-4-1-2"];
-const POSITION_ROLES = ["POR","DC","DS","DD","TS","TD","LIB","MCD","CC","TRQ","MEZ","ED","ES","ALA-D","ALA-S","PC","SEC","FA","TRP"];
+const POSITION_ROLES = ["POR","DC","DCS","DCD","DS","DD","TS","TD","LIB","CDC","MCD","CC","TRQ","MEZ","ED","ES","AD","AS","ALA-D","ALA-S","PC","SEC","FA","TRP"];
 const ROLE_COLORS: Record<string,string> = {
   portiere: "#1abc9c", difensore: "#3498db", centrocampista: "#f1c40f", attaccante: "#e74c3c",
 };
@@ -85,9 +86,39 @@ function getFormationPositions(formation: string): FieldPos[] {
 
 function posRoleToLineIdx(posRole: string, _formation: string): number {
   if (["POR"].includes(posRole)) return -1;
-  if (["DC","DS","DD","TS","TD","LD","LS","TT","LIB"].includes(posRole)) return 0;
-  if (["PC","SEC","ALA-D","ALA-S","FA"].includes(posRole)) return 2;
+  if (["DC","DCS","DCD","DS","DD","TS","TD","LD","LS","TT","LIB"].includes(posRole)) return 0;
+  if (["PC","SEC","AD","AS","ALA-D","ALA-S","FA"].includes(posRole)) return 2;
   return 1;
+}
+
+/**
+ * Ruoli effettivi dalla posizione: assegna gli slot di default del modulo
+ * (stesso ordine usato per disegnare il campo), applica le coordinate
+ * trascinate e deriva i ruoli con formationRoles. L'override manuale
+ * (roleManual) vince sempre; senza override il ruolo salvato vecchio
+ * (es. DC/PC generici) viene corretto dalla derivazione.
+ */
+function computeEffectiveRoles(
+  lineup: { playerId: string; positionRole: string; roleManual?: boolean | null }[],
+  formation: string | undefined,
+  customPositions: Record<string, { x: number; y: number }>,
+): Map<string, string> {
+  const positions = formation ? getFormationPositions(formation) : [];
+  const sorted = lineup.map((lp, origIdx) => ({ lp, origIdx })).sort((a, b) => {
+    const ai = a.lp.positionRole === "POR" ? -1 : posRoleToLineIdx(a.lp.positionRole, formation ?? "4-3-3");
+    const bi = b.lp.positionRole === "POR" ? -1 : posRoleToLineIdx(b.lp.positionRole, formation ?? "4-3-3");
+    return ai - bi || a.origIdx - b.origIdx;
+  });
+  const slots: RoleSlot[] = sorted.map(({ lp }, slotIdx) => {
+    const defaultPos = positions.length > 0 ? positions[Math.min(slotIdx, positions.length - 1)] : { x: 50, y: 50 };
+    const pos = customPositions[lp.playerId] ?? defaultPos ?? { x: 50, y: 50 };
+    return {
+      playerId: lp.playerId, x: pos.x, y: pos.y,
+      manualRole: lp.roleManual ? (lp.positionRole || null) : null,
+      storedRole: lp.positionRole || null,
+    };
+  });
+  return effectiveRoles(slots);
 }
 
 // ─── Pitch components — always green, no theme ───────────────────────────────
@@ -657,8 +688,8 @@ function DraggableToken({ playerId, num, name, color, posRole, isCaptain, isVice
 function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match: Match; allPlayers: Player[]; id: string; qc: any; c: ThemeColors; scrollRef?: React.RefObject<any> }) {
   const s2 = useMemo(() => mkStyles2(c), [c]);
   const { t } = useI18n();
-  type LP = { playerId: string; positionRole: string; jerseyNumber: string; isCaptain: boolean; isViceCaptain: boolean; isFreekickTaker: boolean; isCornerTaker: boolean; isPenaltyTaker: boolean; isWallPlayer: boolean; wallOrder: number | null; cornerOrder: number | null; freekickOrder: number | null; penaltyOrder: number | null };
-  const toLP = (l: LineupPlayer): LP => ({ playerId: l.playerId, positionRole: l.positionRole || "", jerseyNumber: l.jerseyNumber != null ? String(l.jerseyNumber) : "", isCaptain: l.isCaptain, isViceCaptain: l.isViceCaptain, isFreekickTaker: l.isFreekickTaker, isCornerTaker: l.isCornerTaker, isPenaltyTaker: l.isPenaltyTaker, isWallPlayer: l.isWallPlayer, wallOrder: l.wallOrder ?? null, cornerOrder: l.cornerOrder ?? null, freekickOrder: l.freekickOrder ?? null, penaltyOrder: l.penaltyOrder ?? null });
+  type LP = { playerId: string; positionRole: string; roleManual: boolean; jerseyNumber: string; isCaptain: boolean; isViceCaptain: boolean; isFreekickTaker: boolean; isCornerTaker: boolean; isPenaltyTaker: boolean; isWallPlayer: boolean; wallOrder: number | null; cornerOrder: number | null; freekickOrder: number | null; penaltyOrder: number | null };
+  const toLP = (l: LineupPlayer): LP => ({ playerId: l.playerId, positionRole: l.positionRole || "", roleManual: !!l.roleManual, jerseyNumber: l.jerseyNumber != null ? String(l.jerseyNumber) : "", isCaptain: l.isCaptain, isViceCaptain: l.isViceCaptain, isFreekickTaker: l.isFreekickTaker, isCornerTaker: l.isCornerTaker, isPenaltyTaker: l.isPenaltyTaker, isWallPlayer: l.isWallPlayer, wallOrder: l.wallOrder ?? null, cornerOrder: l.cornerOrder ?? null, freekickOrder: l.freekickOrder ?? null, penaltyOrder: l.penaltyOrder ?? null });
   const [lineup, setLineup] = useState<LP[]>(match.lineup.map(toLP));
   const [benchNums, setBenchNums] = useState<Record<string, string>>(() => {
     const m: Record<string, string> = {};
@@ -723,9 +754,10 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
       // Only patch the fields Formazione owns (position/number/coords) — never touch
       // specialist fields (captain, corner/freekick/penalty/wall + their order), which
       // belong exclusively to the Specialisti section.
+      const effRoles = computeEffectiveRoles(lineup, match.formation, customPositions);
       return Promise.all([
         dbPatchLineup(id, lineup.map(l => ({
-          playerId: l.playerId, positionRole: l.positionRole || null,
+          playerId: l.playerId, positionRole: effRoles.get(l.playerId) || l.positionRole || null, roleManual: l.roleManual,
           jerseyNumber: bn[l.playerId] ? parseInt(bn[l.playerId]) : (l.jerseyNumber ? parseInt(l.jerseyNumber) : null),
           posX: customPositions[l.playerId]?.x ?? null,
           posY: customPositions[l.playerId]?.y ?? null,
@@ -753,8 +785,9 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
       const cp = customPositionsRef.current;
       const bn = benchNumsRef.current;
       // Only patch position/number/coords fields — never touch specialist fields.
+      const effRoles = computeEffectiveRoles(lu, match.formation, cp);
       const luWithNums = lu.map(l => ({
-        playerId: l.playerId, positionRole: l.positionRole || null,
+        playerId: l.playerId, positionRole: effRoles.get(l.playerId) || l.positionRole || null, roleManual: l.roleManual,
         jerseyNumber: bn[l.playerId] ? parseInt(bn[l.playerId]) : (l.jerseyNumber ? parseInt(l.jerseyNumber) : null),
         posX: cp[l.playerId]?.x ?? null,
         posY: cp[l.playerId]?.y ?? null,
@@ -803,10 +836,10 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
     if (lineup.length >= 11) return;
     const positionRole = p.role === "portiere" ? "POR" : p.role === "difensore" ? "DC" : p.role === "centrocampista" ? "CC" : "PC";
     const jerseyNumber = benchNums[p.id] ?? (p.number != null ? String(p.number) : "");
-    setLineup(prev => [...prev, { playerId: p.id, positionRole, jerseyNumber, isCaptain: false, isViceCaptain: false, isFreekickTaker: false, isCornerTaker: false, isPenaltyTaker: false, isWallPlayer: false, wallOrder: null, cornerOrder: null, freekickOrder: null, penaltyOrder: null }]);
+    setLineup(prev => [...prev, { playerId: p.id, positionRole, roleManual: false, jerseyNumber, isCaptain: false, isViceCaptain: false, isFreekickTaker: false, isCornerTaker: false, isPenaltyTaker: false, isWallPlayer: false, wallOrder: null, cornerOrder: null, freekickOrder: null, penaltyOrder: null }]);
     setShowAdd(false);
     // Structural change: create just this one row, don't touch the others.
-    dbAddLineupPlayer(id, p.id, { positionRole, jerseyNumber: jerseyNumber ? parseInt(jerseyNumber) : null })
+    dbAddLineupPlayer(id, p.id, { positionRole, roleManual: false, jerseyNumber: jerseyNumber ? parseInt(jerseyNumber) : null })
       .then(() => qc.invalidateQueries({ queryKey: ["match", id] }));
   };
   const removeFromLineup = (idx: number) => {
@@ -837,6 +870,9 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
     const bi = b.lp.positionRole === "POR" ? -1 : posRoleToLineIdx(b.lp.positionRole, match.formation ?? "4-3-3");
     return ai - bi;
   });
+
+  // Ruoli mostrati sui token: derivati dalla posizione (override manuale vince)
+  const effRoles = computeEffectiveRoles(lineup, match.formation, customPositions);
 
   // Reset custom positions when formation changes
   const prevFormation = useRef(match.formation);
@@ -909,7 +945,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
                   num={num}
                   name={name}
                   color={color}
-                  posRole={lp.positionRole || undefined}
+                  posRole={effRoles.get(lp.playerId) || lp.positionRole || undefined}
                   isCaptain={lp.isCaptain}
                   isViceCaptain={lp.isViceCaptain}
                   initX={px}
@@ -975,7 +1011,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
                 {lp.isViceCaptain && <View style={{ position: "absolute", top: -10, left: 4 }}><Text style={{ fontSize: 11 }}>⭐</Text></View>}
                 <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1.5, marginTop: 3, maxWidth: 80, alignItems: "center" }}>
                   <Text style={{ fontSize: 9.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{name}</Text>
-                  {lp.positionRole ? <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{lp.positionRole}</Text> : null}
+                  {(effRoles.get(lp.playerId) || lp.positionRole) ? <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{effRoles.get(lp.playerId) || lp.positionRole}</Text> : null}
                 </View>
               </View>
             );
@@ -1035,11 +1071,19 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
                     <Text style={s2.label}>{t("Numero maglia","Jersey #")}</Text>
                     <TextInput style={s2.input} value={benchNums[editLP.playerId] ?? editLP.jerseyNumber} onChangeText={v => setJerseyNumber(editLP.playerId, v)} keyboardType="number-pad" placeholder="—" placeholderTextColor={c.textDim} />
                     <Text style={s2.label}>{t("Ruolo in campo","Position")}</Text>
+                    <Text style={{ color: c.textMuted, fontSize: 11.5, marginBottom: 6 }}>
+                      {editLP.roleManual
+                        ? t("Ruolo impostato a mano: resta finché non torni ad Automatico.", "Manual role: it stays until you switch back to Automatic.")
+                        : t(`Automatico dalla posizione: ${effRoles.get(editLP.playerId) || "—"}. Si aggiorna trascinando il giocatore.`, `Automatic from position: ${effRoles.get(editLP.playerId) || "—"}. It updates when you drag the player.`)}
+                    </Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 4 }}>
                       <View style={{ flexDirection: "row", gap: 6 }}>
+                        <TouchableOpacity style={[s2.chip, !editLP.roleManual && s2.chipActive]} onPress={() => updateLP(editIdx!, { roleManual: false })}>
+                          <Text style={[s2.chipTxt, !editLP.roleManual && s2.chipTxtActive]}>{t("Automatico","Automatic")}</Text>
+                        </TouchableOpacity>
                         {POSITION_ROLES.map(r => (
-                          <TouchableOpacity key={r} style={[s2.chip, editLP.positionRole === r && s2.chipActive]} onPress={() => updateLP(editIdx!, { positionRole: r })}>
-                            <Text style={[s2.chipTxt, editLP.positionRole === r && s2.chipTxtActive]}>{r}</Text>
+                          <TouchableOpacity key={r} style={[s2.chip, editLP.roleManual && editLP.positionRole === r && s2.chipActive]} onPress={() => updateLP(editIdx!, { positionRole: r, roleManual: true })}>
+                            <Text style={[s2.chipTxt, editLP.roleManual && editLP.positionRole === r && s2.chipTxtActive]}>{r}</Text>
                           </TouchableOpacity>
                         ))}
                       </View>
@@ -1787,6 +1831,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       const defaultPos = pdfDefaultPositions.length > 0 ? pdfDefaultPositions[Math.min(slotIdx, pdfDefaultPositions.length - 1)] : { x: 50, y: 50 };
       pdfFinalPos[l.playerId] = (l.posX != null && l.posY != null) ? { x: l.posX, y: l.posY } : (defaultPos ?? { x: 50, y: 50 });
     });
+    const pdfEffRoles = computeEffectiveRoles(match.lineup, pdfFormation, pdfFinalPos);
     const startersList = match.lineup.map(l => {
       const p = allPlayers.find(pl => pl.id === l.playerId);
       const jerseyNum = match.convocations.find(cv => cv.playerId === l.playerId)?.jerseyNumber ?? l.jerseyNumber ?? p?.number ?? "?";
@@ -1795,7 +1840,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
         name: p?.name ?? "?",
         number: jerseyNum,
         role: p?.role ?? "difensore",
-        posRole: l.positionRole ?? "",
+        posRole: pdfEffRoles.get(l.playerId) ?? l.positionRole ?? "",
         isCaptain: !!l.isCaptain,
         isViceCaptain: !!l.isViceCaptain,
         posX: pos.x,
@@ -1860,6 +1905,9 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
 
   const formation = match.formation ?? "4-3-3";
   const positions = getFormationPositions(formation);
+  const riepilogoCustom: Record<string, { x: number; y: number }> = {};
+  match.lineup.forEach(l => { if (l.posX != null && l.posY != null) riepilogoCustom[l.playerId] = { x: l.posX, y: l.posY }; });
+  const riepilogoRoles = computeEffectiveRoles(match.lineup, formation, riepilogoCustom);
   const sortedStarters = [...starters].sort((a, b) => {
     const ai = a.positionRole === "POR" ? -1 : posRoleToLineIdx(a.positionRole, formation);
     const bi = b.positionRole === "POR" ? -1 : posRoleToLineIdx(b.positionRole, formation);
@@ -1910,7 +1958,8 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       {/* ── PITCH ── */}
       <View style={{ alignSelf: "center", width: PITCH_W2, height: PITCH_H2, borderRadius: 10, overflow: "hidden" }}>
         <PitchLines W={PITCH_W2} H={PITCH_H2} />
-        {sortedStarters.map(({ player, jerseyNumber, isCaptain, isViceCaptain, posX, posY, positionRole }, slotIdx) => {
+        {sortedStarters.map(({ player, jerseyNumber, isCaptain, isViceCaptain, posX, posY, positionRole, playerId }, slotIdx) => {
+          const effRole = riepilogoRoles.get(playerId) ?? positionRole;
           const defaultPos = positions.length > 0 ? positions[Math.min(slotIdx, positions.length - 1)] : { x: 50, y: 50 };
           const finalPos = (posX != null && posY != null) ? { x: posX, y: posY } : (defaultPos ?? { x: 50, y: 50 });
           const px = (finalPos.x / 100) * PITCH_W2;
@@ -1931,7 +1980,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
               {isViceCaptain && !isCaptain && <View style={{ position: "absolute", top: -7, right: 2 }}><Text style={{ fontSize: 8 }}>⭐</Text></View>}
               <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 3, paddingHorizontal: 3, paddingVertical: 1, marginTop: 1.5, maxWidth: 52, alignItems: "center" }}>
                 <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{surname}</Text>
-                {positionRole ? <Text style={{ fontSize: 6, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{positionRole}</Text> : null}
+                {effRole ? <Text style={{ fontSize: 6, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{effRole}</Text> : null}
               </View>
             </View>
           );
