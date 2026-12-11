@@ -12,6 +12,7 @@ import { StatusBar } from "expo-status-bar";
 import SettingsModal from "../../components/SettingsModal";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getPlayers, getSessions, getExercises, getMatches } from "../../lib/db/queries";
+import { SkeletonList } from "../../components/Skeleton";
 
 type Match = {
   id: string;
@@ -258,7 +259,7 @@ export default function HomeScreen() {
         </TouchableOpacity>
 
         <Text style={s.sectionTitle}>{t('Sedute Recenti', 'Recent Sessions')}</Text>
-        {sessions.isLoading ? <ActivityIndicator color={c.primary} /> : recentSessions.length === 0 ? (
+        {sessions.isLoading ? <SkeletonList count={3} /> : recentSessions.length === 0 ? (
           <View style={s.emptyCard}>
             <Text style={s.emptyText}>{t('Nessuna seduta salvata', 'No saved sessions')}</Text>
             <Text style={s.emptySub}>{t('Genera la tua prima seduta!', 'Generate your first session!')}</Text>
