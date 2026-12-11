@@ -8,6 +8,7 @@ import {
   matches, matchConvocations, matchLineup, matchGoals, profile,
 } from "./schema";
 import { eq, asc, desc } from "drizzle-orm";
+import { DEFAULT_COMANDI_STRUCTURE, cloneStructure } from "../comandi";
 
 function uid() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
@@ -499,6 +500,11 @@ export async function getPreviousMatchCandidate(_matchId: string) { return { pre
 export async function copyFromPreviousMatch(_matchId: string, _fromMatchId?: string) { return { success: false }; }
 export async function getComandi(_matchId: string) { return { assignments: {}, rowNotes: {}, matchNotes: null }; }
 export async function saveComandi(_matchId: string, data: any) { return { success: true, ...data }; }
+export async function getComandiStructure() {
+  return { structure: cloneStructure(DEFAULT_COMANDI_STRUCTURE), customized: false };
+}
+export async function saveComandiStructure(structure: any) { return { success: true, structure }; }
+export async function resetComandiStructure() { return { success: true }; }
 export async function getSessionAttendance(_sessionId: string) { return { entries: [] }; }
 export async function saveSessionAttendance(_sessionId: string, _entries: any[]) { return { success: true }; }
 export async function getAttendanceStats() { return { sessionsHeld: 0, squadPercent: null, players: [] }; }
