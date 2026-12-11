@@ -159,7 +159,7 @@ export async function patchLineup(matchId: string, entries: any[]) {
   await apiPatch(`/matches/${matchId}/lineup`, { players: entries });
 }
 // Structural changes (add/remove a starter) — isolated so they never touch other players' rows.
-export async function addLineupPlayer(matchId: string, playerId: string, data: { positionRole?: string | null; jerseyNumber?: number | null }) {
+export async function addLineupPlayer(matchId: string, playerId: string, data: { positionRole?: string | null; roleManual?: boolean; jerseyNumber?: number | null }) {
   return apiPost(`/matches/${matchId}/lineup/${playerId}`, data);
 }
 export async function removeLineupPlayer(matchId: string, playerId: string) {
