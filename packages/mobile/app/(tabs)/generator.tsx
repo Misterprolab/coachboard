@@ -12,6 +12,7 @@ import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getExercises, createSession as dbCreateSession } from "../../lib/db/queries";
 import { CaretUp, CaretDown, Minus, Plus } from "phosphor-react-native";
+import { DateField } from "../../components/DateTimeFields";
 
 const CATEGORIES = ['riscaldamento', 'tecnica', 'tattica', 'atletico', 'partitella', 'calci_piazzati', 'portieri'];
 const FAV_KEY = 'exercise_favorites_v1';
@@ -279,7 +280,7 @@ export default function GeneratorScreen() {
 
         {ex.primaryObjective && (
           <View style={s.objPrimary}>
-            <Text style={s.objPrimaryLabel}>{t('🎯 Obiettivo primario', '🎯 Primary objective')}</Text>
+            <Text style={s.objPrimaryLabel}>{t('Obiettivo primario', 'Primary objective')}</Text>
             <Text style={s.objPrimaryText}>{ex.primaryObjective}</Text>
           </View>
         )}
@@ -297,8 +298,8 @@ export default function GeneratorScreen() {
 
         <View style={s.exMeta}>
           <Text style={s.exMetaText}>⏱ {ex.duration} min</Text>
-          {ex.players && <Text style={s.exMetaText}>👥 {ex.players}+</Text>}
-          {ex.materials && <Text style={s.exMetaText}>⚙️ {ex.materials}</Text>}
+          {ex.players && <Text style={s.exMetaText}>{ex.players}+ giocatori</Text>}
+          {ex.materials && <Text style={s.exMetaText}>️ {ex.materials}</Text>}
         </View>
       </View>
     );
@@ -487,7 +488,7 @@ export default function GeneratorScreen() {
             <Text style={s.modalSummary}>{totalPicked} {t('esercizi', 'exercises')} · {totalDuration} min</Text>
 
             <TextInput style={s.input} placeholder={t('Titolo seduta', 'Session title')} placeholderTextColor={c.textDim} value={sessionTitle} onChangeText={setSessionTitle} />
-            <TextInput style={s.input} placeholder={t('Data (YYYY-MM-DD)', 'Date (YYYY-MM-DD)')} placeholderTextColor={c.textDim} value={sessionDate} onChangeText={setSessionDate} />
+            <DateField value={sessionDate} onChange={setSessionDate} />
             <TextInput style={[s.input, s.inputMulti]} placeholder={t('Note opzionali...', 'Optional notes...')} placeholderTextColor={c.textDim} value={sessionNotes} onChangeText={setSessionNotes} multiline />
 
             {!!saveError && (
