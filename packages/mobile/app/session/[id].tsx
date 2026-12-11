@@ -12,6 +12,7 @@ import type { ThemeColors } from "../../lib/themeStore";
 import { getSessionWithExercises, deleteSession as dbDeleteSession } from "../../lib/db/queries";
 import { exportSessionPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
+import { SkeletonList } from "../../components/Skeleton";
 
 export default function SessionDetailScreen() {
   const { id, from } = useLocalSearchParams<{ id: string; from?: string }>();
@@ -45,7 +46,7 @@ export default function SessionDetailScreen() {
   if (session.isLoading) {
     return (
       <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
-        <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+        <SkeletonList count={4} />
       </SafeAreaView>
     );
   }
