@@ -489,7 +489,7 @@ export default function LibraryScreen() {
                         <Text style={s.cardCat}>{lang === "it" ? categoryLabels[ex.category]?.it : categoryLabels[ex.category]?.en}</Text>
                         <View style={s.meta}>
                           <Text style={s.metaTxt}>⏱ {ex.duration} min</Text>
-                          {ex.players && <Text style={s.metaTxt}>👥 {ex.players}+</Text>}
+                          {ex.players && <Text style={s.metaTxt}>{ex.players}+ giocatori</Text>}
                           <View style={[s.intBadge, { borderColor: intensityColors[ex.intensity] }]}>
                             <Text style={[s.intTxt, { color: intensityColors[ex.intensity] }]}>
                               {lang === "it" ? intensityLabels[ex.intensity]?.it : intensityLabels[ex.intensity]?.en}
