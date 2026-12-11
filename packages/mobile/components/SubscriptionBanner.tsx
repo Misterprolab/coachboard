@@ -1,0 +1,74 @@
+/**
+ * Stato abbonamento visibile: banner quando restano ≤3 giorni o è scaduto.
+ * In scadenza/scaduto l'app resta consultabile in sola lettura (il server
+ * blocca le scritture); il rinnovo avviene contattando MisterProLab.
+ */
+import React, { useMemo } from "react";
+import { View, Text, StyleSheet } from "react-native";
+import { Warning, LockSimple } from "phosphor-react-native";
+import { useTheme } from "../lib/themeStore";
+import type { ThemeColors } from "../lib/themeStore";
+import { useI18n } from "../lib/i18n";
+import { getSubscriptionExpiry, getSubscriptionStatus, isSubscriptionExpired, isStaffRole, getRole } from "../lib/authStore";
+import { formatTsIt, daysUntil } from "../lib/dateUtils";
+
+export function subscriptionInfo() {
+  const status = getSubscriptionStatus();
+  const expiry = getSubscriptionExpiry();
+  const expired = isSubscriptionExpired() || status === "expired" || (expiry != null && Date.now() > expiry);
+  const daysLeft = daysUntil(expiry);
+  return { status, expiry, expired, daysLeft, isStaff: isStaffRole(getRole()) };
+}
+
+function mkStyles(c: ThemeColors) {
+  return StyleSheet.create({
+    banner: { flexDirection: "row", gap: 11, borderWidth: 1, borderRadius: 14, padding: 14, marginBottom: 16, alignItems: "flex-start" },
+    title: { fontSize: 14, fontWeight: "900" },
+    sub: { fontSize: 12.5, lineHeight: 17, marginTop: 2 },
+  });
+}
+
+export default function SubscriptionBanner() {
+  const c = useTheme((s) => s.colors);
+  const s = useMemo(() => mkStyles(c), [c]);
+  const { t } = useI18n();
+  const info = subscriptionInfo();
+  if (info.isStaff) return null;
+  if (!info.expired && (info.daysLeft == null || info.daysLeft > 3)) return null;
+
+  if (info.expired) {
+    return (
+      <View style={[s.banner, { backgroundColor: c.danger + "14", borderColor: c.danger + "66" }]}>
+        <LockSimple color={c.danger} size={22} weight="fill" />
+        <View style={{ flex: 1 }}>
+          <Text style={[s.title, { color: c.danger }]}>{t("Abbonamento scaduto — sola lettura", "Subscription expired — read-only")}</Text>
+          <Text style={[s.sub, { color: c.textMuted }]}>
+            {t(
+              `Puoi consultare tutti i tuoi dati, ma non salvarne di nuovi. Per rinnovare contatta MisterProLab (Instagram @misterprolab o il gruppo Telegram)${info.expiry ? ` · scaduto il ${formatTsIt(info.expiry)}` : ""}.`,
+              "You can view your data but not save changes. Contact MisterProLab to renew."
+            )}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[s.banner, { backgroundColor: c.accent + "14", borderColor: c.accent + "66" }]}>
+      <Warning color={c.accent} size={22} weight="fill" />
+      <View style={{ flex: 1 }}>
+        <Text style={[s.title, { color: c.accent }]}>
+          {info.status === "trial"
+            ? t(`Prova gratuita: ${info.daysLeft} ${info.daysLeft === 1 ? "giorno rimasto" : "giorni rimasti"}`, `Free trial: ${info.daysLeft} days left`)
+            : t(`Abbonamento in scadenza: ${info.daysLeft} ${info.daysLeft === 1 ? "giorno rimasto" : "giorni rimasti"}`, `Subscription expiring: ${info.daysLeft} days left`)}
+        </Text>
+        <Text style={[s.sub, { color: c.textMuted }]}>
+          {t(
+            `Scade il ${formatTsIt(info.expiry)}. Per continuare senza interruzioni contatta MisterProLab per rinnovare (Instagram @misterprolab o il gruppo Telegram).`,
+            `Expires ${formatTsIt(info.expiry)}. Contact MisterProLab to renew.`
+          )}
+        </Text>
+      </View>
+    </View>
+  );
+}
