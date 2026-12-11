@@ -146,10 +146,34 @@ export default function MatchDetailScreen() {
   if (matchQ.isLoading || allPlayersQ.isLoading) {
     return <SafeAreaView style={s.safe} edges={["top","left","right"]}><ActivityIndicator color={c.primary} style={{ marginTop: 40 }} /></SafeAreaView>;
   }
-  const match = matchQ.data;
-  if (!match || (match as any).error) {
+  if (matchQ.isError) {
+    return (
+      <SafeAreaView style={s.safe} edges={["top","left","right"]}>
+        <View style={{ padding: 24, alignItems: "center", gap: 12 }}>
+          <Text style={s.errorTxt}>{t("Non riesco a caricare la partita. Controlla la connessione e riprova.","Could not load the match. Check your connection and retry.")}</Text>
+          <TouchableOpacity onPress={() => matchQ.refetch()} style={{ backgroundColor: c.primary, paddingVertical: 10, paddingHorizontal: 22, borderRadius: 10 }}>
+            <Text style={{ color: "#fff", fontWeight: "700" }}>{t("Riprova","Retry")}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={goBack} style={{ paddingVertical: 8, paddingHorizontal: 18 }}>
+            <Text style={{ color: c.textMuted, fontWeight: "600" }}>{t("Indietro","Back")}</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+  const rawMatch = matchQ.data;
+  if (!rawMatch || (rawMatch as any).error) {
     return <SafeAreaView style={s.safe} edges={["top","left","right"]}><Text style={s.errorTxt}>{t("Partita non trovata","Match not found")}</Text></SafeAreaView>;
   }
+  // Normalizzazione difensiva: gli array devono esistere sempre, anche con risposte malformate
+  const match: Match = {
+    ...rawMatch,
+    convocations: Array.isArray(rawMatch.convocations) ? rawMatch.convocations : [],
+    lineup: Array.isArray(rawMatch.lineup) ? rawMatch.lineup : [],
+    goals: Array.isArray(rawMatch.goals) ? rawMatch.goals : [],
+    substitutions: Array.isArray(rawMatch.substitutions) ? rawMatch.substitutions : [],
+    cards: Array.isArray(rawMatch.cards) ? rawMatch.cards : [],
+  };
 
   const allPlayers = allPlayersQ.data || [];
   const haScore = match.goalsFor != null && match.goalsAgainst != null;
@@ -325,7 +349,8 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     dbUpdateMatch(id, {
       meetingTime: meetingTimeRef.current || null,
       meetingPlace: meetingPlaceRef.current || null,
-    }).then(() => qc.invalidateQueries({ queryKey: ["match", id] }));
+    }).then(() => qc.invalidateQueries({ queryKey: ["match", id] }))
+      .catch(() => { /* salvataggio fallito: i dati restano modificabili, riprova con Salva */ });
   };
 
   const handleExportPdf = () => {
@@ -341,7 +366,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       }));
     exportConvocationPdf(
       { teamName, logoUrl, title: "Convocazione", subtitle: `vs ${match.opponent}` },
-      { opponent: match.opponent, date: match.date, time: match.time, venue: match.venue, homeAway: match.homeAway, competition: match.competition, players, notes: match.notes, meetingTime: meetingTimeRef.current || undefined, meetingPlace: meetingPlaceRef.current || undefined }
+      { opponent: match.opponent, date: match.date, time: match.time, venue: match.venue, homeAway: (match.homeAway === "away" ? "away" : "home") as "home" | "away", competition: match.competition, players, notes: match.notes, meetingTime: meetingTimeRef.current || undefined, meetingPlace: meetingPlaceRef.current || undefined }
     );
   };
   const convIds = new Set(match.convocations.map(cv => cv.playerId));
@@ -1168,6 +1193,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     match.convocations.forEach(cv => { m[cv.playerId] = cv.rating != null ? String(cv.rating) : ""; });
     return m;
   };
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [ratings, setRatings] = useState<Record<string, string>>(initRatings);
   const [ratingsSaved, setRatingsSaved] = useState(false);
   const saveRatingsMutation = useMutation({
@@ -1178,7 +1204,9 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       }));
       await dbUpdateMatchRatings(id, payload);
     },
+    onError: () => setSaveError(t("Salvataggio valutazioni non riuscito. Controlla la connessione e riprova.","Ratings save failed. Check your connection and retry.")),
     onSuccess: () => {
+      setSaveError(null);
       setRatingsSaved(true);
       setTimeout(() => setRatingsSaved(false), 2000);
       qc.invalidateQueries({ queryKey: ["match", id] });
@@ -1238,7 +1266,9 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       await dbUpdateMatchSubstitutions(id, subsList);
       await dbUpdateMatchCards(id, cardsList);
     },
+    onError: () => setSaveError(t("Salvataggio non riuscito. Controlla la connessione e riprova: i dati inseriti non sono andati persi.","Save failed. Check your connection and retry: your entries are still here.")),
     onSuccess: () => {
+      setSaveError(null);
       setLastSaved({ gf: goalsFor !== "" ? parseInt(goalsFor) : null, ga: goalsAgainst !== "" ? parseInt(goalsAgainst) : null });
       qc.invalidateQueries({ queryKey: ["match", id] });
       qc.invalidateQueries({ queryKey: ["matches"] });
@@ -1369,6 +1399,12 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       <TouchableOpacity style={s2.addPlayerBtn} onPress={() => setShowAddCard(true)}>
         <Plus color={c.primary} size={18} weight="bold" /><Text style={s2.addPlayerTxt}>{t("Aggiungi cartellino/infortunio","Add card/injury")}</Text>
       </TouchableOpacity>
+
+      {saveError && (
+        <View style={{ backgroundColor: "#c0392b22", borderColor: "#c0392b", borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 14 }}>
+          <Text style={{ color: "#e74c3c", fontWeight: "600", fontSize: 13 }}>{saveError}</Text>
+        </View>
+      )}
 
       {/* ── Valutazioni post-partita ── */}
       {match.convocations.length > 0 && (
@@ -1620,7 +1656,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
         date: match.date,
         time: match.time,
         venue: match.venue,
-        homeAway: match.homeAway,
+        homeAway: (match.homeAway === "away" ? "away" : "home") as "home" | "away",
         competition: match.competition,
         formation: match.formation ?? "4-3-3",
         starters: startersList,
