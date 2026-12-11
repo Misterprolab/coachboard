@@ -19,7 +19,8 @@
     "db:migrate": "turbo db:migrate",
     "db:push": "turbo db:push",
     "db:studio": "turbo db:studio",
-    "kill:port": "lsof -t -i :${PORT:-4200} | xargs kill -9"
+    "kill:port": "lsof -t -i :${PORT:-4200} | xargs kill -9",
+    "test": "cd packages/web && bun test tests/"
   },
   "devDependencies": {
     "@tursodatabase/api": "^1.9.2",
