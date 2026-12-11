@@ -7,7 +7,7 @@ import { useTheme } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
 import { QueryError } from "../../components/QueryError";
 import { useProfile } from "../../lib/profile";
-import { Lightning, Users, BookOpen, Timer, Clipboard, GearSix, CalendarBlank, CaretRight } from "phosphor-react-native";
+import { Lightning, Users, BookOpen, Timer, Clipboard, GearSix, CalendarBlank, CaretRight, X } from "phosphor-react-native";
 import { StatusBar } from "expo-status-bar";
 import SettingsModal from "../../components/SettingsModal";
 import type { ThemeColors } from "../../lib/themeStore";
@@ -66,6 +66,11 @@ export default function HomeScreen() {
   const profile = useProfile();
   const c = useTheme((s) => s.colors);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'menu' | 'personalize'>('menu');
+  const personalizeHintSeenAt = useProfile((s) => s.personalizeHintSeenAt);
+  const markPersonalizeHintSeen = useProfile((s) => s.markPersonalizeHintSeen);
+  const [hintLoaded, setHintLoaded] = useState(false);
+  useEffect(() => { const id = setTimeout(() => setHintLoaded(true), 600); return () => clearTimeout(id); }, []);
   const { width } = useWindowDimensions();
   const isWide = width >= 900;
   const s = useMemo(() => mkStyles(c), [c]);
@@ -117,7 +122,7 @@ export default function HomeScreen() {
   return (
     <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
       <StatusBar style="auto" />
-      <SettingsModal visible={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal visible={settingsOpen} initialSection={settingsSection} onClose={() => { setSettingsOpen(false); setSettingsSection('menu'); }} />
       <ScrollView style={s.scroll} contentContainerStyle={[s.content, isWide && { maxWidth: 1100, width: "100%", alignSelf: "center" }]} showsVerticalScrollIndicator={false}>
         <View style={s.header}>
           <View style={s.headerLeft}>
@@ -125,7 +130,12 @@ export default function HomeScreen() {
               ? <Image source={{ uri: activeTeam.logoUri }} style={s.teamLogo} />
               : <Image source={require('../../assets/logo.png')} style={s.appLogo} resizeMode="contain" />}
             <View style={s.headerTexts}>
-              {activeTeam && <Text style={s.teamName} numberOfLines={1}>{activeTeam.name}{activeTeam.season ? ` · ${activeTeam.season}` : ''}</Text>}
+              {activeTeam && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                  <View style={{ width: 4, height: 16, borderRadius: 2, backgroundColor: activeTeam.color ?? c.primary }} />
+                  <Text style={s.teamName} numberOfLines={1}>{activeTeam.name}{activeTeam.season ? ` · ${activeTeam.season}` : ''}</Text>
+                </View>
+              )}
               {coachName ? <Text style={s.coachName}>Mister {coachName}</Text> : null}
               <Text style={s.date}>{today}</Text>
             </View>
@@ -136,6 +146,27 @@ export default function HomeScreen() {
         </View>
 
         <SubscriptionBanner />
+        {hintLoaded && !personalizeHintSeenAt && (
+          <View style={s.personalizeHint} accessibilityLabel={t('Rendi CoachBoard tuo', 'Make CoachBoard yours')}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.personalizeHintTitle}>{t('Rendi CoachBoard tuo', 'Make CoachBoard yours')}</Text>
+              <Text style={s.personalizeHintText}>{t('Scegli tema, logo e colori della squadra: li ritrovi nell\'app e nei PDF.', 'Pick your theme, team logo and colors: they show in the app and in PDFs.')}</Text>
+              <TouchableOpacity
+                style={s.personalizeHintBtn}
+                onPress={() => { markPersonalizeHintSeen(); setSettingsSection('personalize'); setSettingsOpen(true); }}
+              >
+                <Text style={s.personalizeHintBtnText}>{t('Personalizza', 'Personalize')} →</Text>
+              </TouchableOpacity>
+            </View>
+            <TouchableOpacity
+              onPress={markPersonalizeHintSeen}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel={t('Chiudi suggerimento', 'Dismiss hint')}
+            >
+              <X color={c.textMuted} size={18} weight="bold" />
+            </TouchableOpacity>
+          </View>
+        )}
         <OnboardingChecklist
           playersCount={(players.data as any[] || []).length}
           sessionsCount={(sessions.data as any[] || []).length}
@@ -305,6 +336,11 @@ function mkStyles(c: ThemeColors) {
     coachName: { fontSize: 15, fontWeight: '800', color: c.text, marginBottom: 2 },
     date: { fontSize: 12, color: c.textMuted, textTransform: 'capitalize' },
     settingsBtn: { width: 44, height: 44, borderRadius: 20, backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center', marginLeft: 12 },
+    personalizeHint: { flexDirection: 'row', gap: 10, backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.accent, borderRadius: 14, padding: 14, marginBottom: 12 },
+    personalizeHintTitle: { color: c.text, fontSize: 15, fontWeight: '800' },
+    personalizeHintText: { color: c.textMuted, fontSize: 12.5, lineHeight: 17, marginTop: 3 },
+    personalizeHintBtn: { alignSelf: 'flex-start', backgroundColor: c.primary, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7, marginTop: 9 },
+    personalizeHintBtnText: { color: c.bg, fontSize: 12.5, fontWeight: '800' },
     statsRow: { flexDirection: 'row', gap: 8, marginBottom: 20 },
     statCard: { flex: 1, backgroundColor: c.bgCard, borderRadius: 14, padding: 12, alignItems: 'center', borderWidth: 1, borderColor: c.border },
     statNum: { fontSize: 22, fontWeight: '800', color: c.primary },
