@@ -15,7 +15,7 @@ import {
 } from "phosphor-react-native";
 import { exportMatchPdf, exportConvocationPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
-import { compareBySurname } from "../../lib/playerSort";
+import { compareBySurname, sortByJerseyNumber } from "../../lib/playerSort";
 
 import { showToast } from "../../lib/toastStore";
 import {
@@ -87,7 +87,7 @@ function posRoleToLineIdx(posRole: string, _formation: string): number {
 
 // ─── Pitch components — always green, no theme ───────────────────────────────
 function PitchLines({ W, H }: { W: number; H: number }) {
-  const lw = 1.5; const lc = "rgba(255,255,255,0.35)"; const stripes = 8; const stripeH = H / stripes;
+  const lw = 2; const lc = "rgba(255,255,255,0.55)"; const stripes = 8; const stripeH = H / stripes;
   return (
     <View style={{ position: "absolute", inset: 0 }}>
       {Array.from({ length: stripes }).map((_, i) => (
@@ -101,6 +101,31 @@ function PitchLines({ W, H }: { W: number; H: number }) {
       <View style={{ position: "absolute", left: W * 0.36, right: W * 0.36, top: 8, height: H * 0.08, borderWidth: lw, borderColor: lc, borderTopWidth: 0 }} />
       <View style={{ position: "absolute", left: W * 0.22, right: W * 0.22, bottom: 8, height: H * 0.18, borderWidth: lw, borderColor: lc, borderBottomWidth: 0 }} />
       <View style={{ position: "absolute", left: W * 0.36, right: W * 0.36, bottom: 8, height: H * 0.08, borderWidth: lw, borderColor: lc, borderBottomWidth: 0 }} />
+      {/* Dischetti del rigore */}
+      <View style={{ position: "absolute", width: 5, height: 5, borderRadius: 2.5, backgroundColor: lc, left: W / 2 - 2.5, top: 8 + H * 0.12 }} />
+      <View style={{ position: "absolute", width: 5, height: 5, borderRadius: 2.5, backgroundColor: lc, left: W / 2 - 2.5, bottom: 8 + H * 0.12 }} />
+      {/* Le linee si leggono dai colori ruolo + etichette ruolo sui token;
+          la legenda è sotto il campo (vedi PitchLegend). */}
+    </View>
+  );
+}
+
+/** Legenda colori linee sotto il campo: Portiere · Difesa · Centrocampo · Attacco. */
+function PitchLegend({ t }: { t: (it: string, en: string) => string }) {
+  const items: Array<[string, string]> = [
+    [ROLE_COLORS.portiere, t("Portiere", "Goalkeeper")],
+    [ROLE_COLORS.difensore, t("Difesa", "Defense")],
+    [ROLE_COLORS.centrocampista, t("Centrocampo", "Midfield")],
+    [ROLE_COLORS.attaccante, t("Attacco", "Attack")],
+  ];
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 12, marginTop: 8, marginBottom: 4 }}>
+      {items.map(([color, label]) => (
+        <View key={label} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+          <View style={{ width: 11, height: 11, borderRadius: 5.5, backgroundColor: color, borderWidth: 1, borderColor: "#fff" }} />
+          <Text style={{ fontSize: 11, fontWeight: "700", color: "rgba(255,255,255,0.85)" }}>{label}</Text>
+        </View>
+      ))}
     </View>
   );
 }
@@ -358,12 +383,14 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     const teamName = profile.activeTeam()?.name || profile.displayName() || "MisterProLab";
     const logoUrl = profile.activeTeam()?.logoUri || null;
     const convIds2 = new Set(match.convocations.map(cv => cv.playerId));
-    const players = allPlayers
-      .filter(p => convIds2.has(p.id))
-      .sort((a, b) => compareBySurname(a.name, b.name))
-      .map(p => ({
+    const players = sortByJerseyNumber(
+      allPlayers.filter(p => convIds2.has(p.id)),
+      (p) => match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? null,
+      (p) => p.name,
+    ).map(p => ({
         name: p.name,
         role: p.role,
+        number: match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? null,
       }));
     exportConvocationPdf(
       { teamName, logoUrl, title: "Convocazione", subtitle: `vs ${match.opponent}` },
@@ -492,7 +519,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
 
 // ─── Draggable Token ──────────────────────────────────────────────────────────
 type DragTokenProps = {
-  playerId: string; num: string; name: string; color: string;
+  playerId: string; num: string; name: string; color: string; posRole?: string;
   isCaptain: boolean; isViceCaptain: boolean;
   initX: number; initY: number; // pixel coords of token center
   W: number; H: number;
@@ -501,7 +528,8 @@ type DragTokenProps = {
   onTap: () => void;
   onLongPress: () => void;
 };
-function DraggableToken({ playerId, num, name, color, isCaptain, isViceCaptain, initX, initY, W, H, onDragStart, onDragEnd, onTap, onLongPress }: DragTokenProps) {
+function DraggableToken({ playerId, num, name, color, posRole, isCaptain, isViceCaptain, initX, initY, W, H, onDragStart, onDragEnd, onTap, onLongPress }: DragTokenProps) {
+  const [dragging, setDragging] = useState(false);
   const pan = useRef(new Animated.ValueXY({ x: initX, y: initY })).current;
   const lastPos = useRef({ x: initX, y: initY });
   const isDragging = useRef(false);
@@ -517,7 +545,7 @@ function DraggableToken({ playerId, num, name, color, isCaptain, isViceCaptain, 
     lastPos.current = { x: initX, y: initY };
   }, [initX, initY]);
 
-  const TOKEN_W = 48; const TOKEN_H = 52;
+  const TOKEN_W = 58; const TOKEN_H = 70;
   const minX = 0; const minY = 0;
   const maxX = W - TOKEN_W; const maxY = H - TOKEN_H;
 
@@ -541,6 +569,7 @@ function DraggableToken({ playerId, num, name, color, isCaptain, isViceCaptain, 
         if (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4) {
           moved.current = true;
           isDragging.current = true;
+          setDragging(true);
           if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null; }
         }
         // clamp the delta so token stays within pitch bounds
@@ -569,6 +598,7 @@ function DraggableToken({ playerId, num, name, color, isCaptain, isViceCaptain, 
         }
         isDragging.current = false;
         moved.current = false;
+        setDragging(false);
       },
       onPanResponderTerminate: () => {
         if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null; }
@@ -579,6 +609,7 @@ function DraggableToken({ playerId, num, name, color, isCaptain, isViceCaptain, 
         );
         isDragging.current = false;
         moved.current = false;
+        setDragging(false);
       },
     })
   ).current;
@@ -586,17 +617,17 @@ function DraggableToken({ playerId, num, name, color, isCaptain, isViceCaptain, 
   return (
     <Animated.View
       {...panResponder.panHandlers}
-      style={{ position: "absolute", left: pan.x, top: pan.y, width: TOKEN_W, height: TOKEN_H, alignItems: "center", zIndex: 10 }}
+      style={{ position: "absolute", left: pan.x, top: pan.y, width: TOKEN_W, height: TOKEN_H, alignItems: "center", zIndex: dragging ? 30 : 10, transform: [{ scale: dragging ? 1.15 : 1 }] }}
     >
-      <View style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: color, borderWidth: 2, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 6, shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.4, shadowRadius: 3 }}>
-        <Text style={{ fontSize: 10, fontWeight: "900", color: "#000" }}>{num}</Text>
+      <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: color, borderWidth: dragging ? 3 : 2, borderColor: dragging ? "#D4AF37" : "#fff", alignItems: "center", justifyContent: "center", elevation: dragging ? 12 : 6, shadowColor: "#000", shadowOffset: { width: 0, height: dragging ? 6 : 2 }, shadowOpacity: dragging ? 0.6 : 0.4, shadowRadius: dragging ? 6 : 3 }}>
+        <Text style={{ fontSize: 13, fontWeight: "900", color: "#000" }}>{num}</Text>
       </View>
-      {isCaptain && <View style={{ position: "absolute", top: -10, right: 2 }}><Text style={{ fontSize: 10 }}>👑</Text></View>}
-      {isViceCaptain && <View style={{ position: "absolute", top: -10, left: 2 }}><Text style={{ fontSize: 10 }}>⭐</Text></View>}
-      <View style={{ backgroundColor: "#00000088", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, marginTop: 3, maxWidth: 56 }}>
-        <Text style={{ fontSize: 8, fontWeight: "700", color: "#fff" }} numberOfLines={1}>{name}</Text>
+      {isCaptain && <View style={{ position: "absolute", top: -10, right: 4 }}><Text style={{ fontSize: 11 }}>👑</Text></View>}
+      {isViceCaptain && <View style={{ position: "absolute", top: -10, left: 4 }}><Text style={{ fontSize: 11 }}>⭐</Text></View>}
+      <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1.5, marginTop: 3, maxWidth: 80, alignItems: "center" }}>
+        <Text style={{ fontSize: 9.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{name}</Text>
+        {posRole ? <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{posRole}</Text> : null}
       </View>
-      <Text style={{ fontSize: 7, color: "rgba(255,255,255,0.5)", marginTop: 1 }}>✎</Text>
     </Animated.View>
   );
 }
@@ -653,7 +684,10 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
   const [pitchEditMode, setPitchEditMode] = useState(false);
 
   const convIds = new Set(match.convocations.map(cv => cv.playerId));
-  const eligible = allPlayers.filter(p => convIds.has(p.id)).sort((a, b) => compareBySurname(a.name, b.name));
+  // Numero maglia effettivo per questa partita: input locale → convocazione → rosa.
+  const effNum = (p: Player) => benchNums[p.id] ?? match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? null;
+  // Panchina in ordine di numero maglia (come sul foglio partita), non alfabetico.
+  const eligible = sortByJerseyNumber(allPlayers.filter(p => convIds.has(p.id)), effNum, (p) => p.name);
   const inLineupIds = new Set(lineup.map(l => l.playerId));
   const bench = eligible.filter(p => !inLineupIds.has(p.id));
 
@@ -772,7 +806,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
   // Pitch modal dimensions — use most of the screen
   const PW = SCREEN_W - 32;
   const PH = Math.min(PW * 1.42, SCREEN_H * 0.72);
-  const TOKEN_W = 48; const TOKEN_H = 52;
+  const TOKEN_W = 58; const TOKEN_H = 70;
 
   // Build default positions from formation
   const positions = match.formation ? getFormationPositions(match.formation) : [];
@@ -853,6 +887,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
                   num={num}
                   name={name}
                   color={color}
+                  posRole={lp.positionRole || undefined}
                   isCaptain={lp.isCaptain}
                   isViceCaptain={lp.isViceCaptain}
                   initX={px}
@@ -870,6 +905,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
               );
             })}
           </View>
+          <PitchLegend t={t} />
         </View>
       </Modal>
 
@@ -888,10 +924,11 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
       )}
       {/* Static pitch preview (not draggable) */}
       {lineup.length > 0 && match.formation ? (
+        <>
         <TouchableOpacity
           activeOpacity={0.9}
           onPress={() => setPitchEditMode(true)}
-          style={{ width: W, height: H, borderRadius: 16, overflow: "hidden", marginBottom: 16, alignSelf: "center" }}
+          style={{ width: W, height: H, borderRadius: 16, overflow: "hidden", alignSelf: "center" }}
         >
           <View style={{ position: "absolute", inset: 0, backgroundColor: "#1a472a" }} />
           <PitchLines W={W} H={H} />
@@ -906,16 +943,17 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
             return (
               <View
                 key={`preview-${lp.playerId}-${slotIdx}`}
-                style={{ position: "absolute", left: px, top: py, width: 48, height: 52, alignItems: "center" }}
+                style={{ position: "absolute", left: px, top: py, width: 58, height: 70, alignItems: "center" }}
                 pointerEvents="none"
               >
-                <View style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: color, borderWidth: 2, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 4, shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.4, shadowRadius: 3 }}>
-                  <Text style={{ fontSize: 10, fontWeight: "900", color: "#000" }}>{num}</Text>
+                <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: color, borderWidth: 2, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 4, shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.4, shadowRadius: 3 }}>
+                  <Text style={{ fontSize: 13, fontWeight: "900", color: "#000" }}>{num}</Text>
                 </View>
-                {lp.isCaptain && <View style={{ position: "absolute", top: -10, right: 2 }}><Text style={{ fontSize: 10 }}>👑</Text></View>}
-                {lp.isViceCaptain && <View style={{ position: "absolute", top: -10, left: 2 }}><Text style={{ fontSize: 10 }}>⭐</Text></View>}
-                <View style={{ backgroundColor: "#00000088", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1, marginTop: 3, maxWidth: 56 }}>
-                  <Text style={{ fontSize: 8, fontWeight: "700", color: "#fff" }} numberOfLines={1}>{name}</Text>
+                {lp.isCaptain && <View style={{ position: "absolute", top: -10, right: 4 }}><Text style={{ fontSize: 11 }}>👑</Text></View>}
+                {lp.isViceCaptain && <View style={{ position: "absolute", top: -10, left: 4 }}><Text style={{ fontSize: 11 }}>⭐</Text></View>}
+                <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1.5, marginTop: 3, maxWidth: 80, alignItems: "center" }}>
+                  <Text style={{ fontSize: 9.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{name}</Text>
+                  {lp.positionRole ? <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{lp.positionRole}</Text> : null}
                 </View>
               </View>
             );
@@ -925,22 +963,36 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
             <Text style={{ color: "#fff", fontSize: 10, fontWeight: "700" }}>✎ {t("Modifica","Edit")}</Text>
           </View>
         </TouchableOpacity>
+        <View style={{ backgroundColor: "#12261a", borderRadius: 10, paddingVertical: 4, marginTop: 8 }}>
+          <PitchLegend t={t} />
+        </View>
+        </>
       ) : (
         <Text style={s2.emptyTxt}>{t("Nessun titolare. Aggiungi giocatori dalla panchina sotto.","No starters. Add players from bench below.")}</Text>
       )}
-      <View style={s2.benchHeader}>
-        <Text style={s2.benchTitle}>🪑 {t("Panchina","Bench")} ({bench.length})</Text>
-        {bench.length > 0 && <TouchableOpacity style={s2.saveSmall} onPress={() => setShowAdd(true)}><Text style={s2.saveSmallTxt}>+ {t("Titolare","Starter")}</Text></TouchableOpacity>}
+      <View style={s2.benchPanel}>
+        <View style={s2.benchHeader}>
+          <Text style={s2.benchTitle}>🪑 {t("Panchina","Bench")} ({bench.length})</Text>
+          {bench.length > 0 && <TouchableOpacity style={s2.saveSmall} onPress={() => setShowAdd(true)}><Text style={s2.saveSmallTxt}>+ {t("Titolare","Starter")}</Text></TouchableOpacity>}
+        </View>
+        {bench.length > 0 && (
+          <Text style={s2.benchHint}>{t("In ordine di numero maglia · tocca un giocatore per metterlo in campo","Ordered by shirt number · tap a player to put him on the pitch")}</Text>
+        )}
+        {eligible.length === 0 && <Text style={s2.emptyTxt}>{t("Prima convoca i giocatori nella sezione Convocati","Convoke players first in Convocati")}</Text>}
+        {bench.map(p => (
+          <TouchableOpacity key={p.id} style={s2.benchCard} onPress={() => handleBenchTap(p)} activeOpacity={0.75}>
+            <View style={[s2.benchNumCircle, { backgroundColor: ROLE_COLORS[p.role] || c.primary }]}>
+              <Text style={s2.benchNumCircleTxt}>{effNum(p) ?? "?"}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={s2.benchName} numberOfLines={1}>{p.name}</Text>
+              <Text style={s2.benchRole}>{({ portiere: t("Portiere","Goalkeeper"), difensore: t("Difensore","Defender"), centrocampista: t("Centrocampista","Midfielder"), attaccante: t("Attaccante","Forward") } as Record<string,string>)[p.role] ?? p.role}</Text>
+            </View>
+            <TextInput style={s2.benchNumInput} value={benchNums[p.id] ?? (p.number != null ? String(p.number) : "")} onChangeText={v => setJerseyNumber(p.id, v)} keyboardType="number-pad" placeholder="#" placeholderTextColor={c.textDim} maxLength={3} />
+          </TouchableOpacity>
+        ))}
+        {bench.length === 0 && eligible.length > 0 && <Text style={s2.emptyTxt}>{t("Tutti i convocati sono in campo","All convocated players are on the pitch")}</Text>}
       </View>
-      {eligible.length === 0 && <Text style={s2.emptyTxt}>{t("Prima convoca i giocatori nella sezione Convocati","Convoke players first in Convocati")}</Text>}
-      {bench.map(p => (
-        <TouchableOpacity key={p.id} style={s2.benchCard} onPress={() => handleBenchTap(p)} activeOpacity={0.75}>
-          <View style={[s2.benchDot, { backgroundColor: ROLE_COLORS[p.role] || c.primary }]} />
-          <Text style={s2.benchName}>{p.name}</Text>
-          <TextInput style={s2.benchNumInput} value={benchNums[p.id] ?? (p.number != null ? String(p.number) : "")} onChangeText={v => setJerseyNumber(p.id, v)} keyboardType="number-pad" placeholder="#" placeholderTextColor={c.textDim} maxLength={3} />
-        </TouchableOpacity>
-      ))}
-      {bench.length === 0 && eligible.length > 0 && <Text style={s2.emptyTxt}>{t("Tutti i convocati sono in campo","All convocated players are on the pitch")}</Text>}
 
       {/* Edit player modal */}
       <Modal visible={editIdx !== null} transparent animationType="slide" onRequestClose={() => setEditIdx(null)}>
@@ -1279,7 +1331,11 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
 
   const lineupPlayerIds = new Set(match.lineup.map(l => l.playerId));
   const convPlayerIds = new Set(match.convocations.map(cv => cv.playerId));
-  const allConvocated = allPlayers.filter(p => lineupPlayerIds.has(p.id) || convPlayerIds.has(p.id)).sort((a, b) => compareBySurname(a.name, b.name));
+  const allConvocated = sortByJerseyNumber(
+    allPlayers.filter(p => lineupPlayerIds.has(p.id) || convPlayerIds.has(p.id)),
+    (p) => match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? match.lineup.find(l => l.playerId === p.id)?.jerseyNumber ?? p.number ?? null,
+    (p) => p.name,
+  );
   const scorerOptions = allConvocated;
 
   // Dynamically compute who is currently on the field / on the bench
@@ -1681,7 +1737,12 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
   const convJerseyMap: Record<string, number | null> = {};
   match.convocations.forEach(cv => { convJerseyMap[cv.playerId] = cv.jerseyNumber ?? null; });
   const inLineupIds = new Set(match.lineup.map(l => l.playerId));
-  const bench = allPlayers.filter(p => convIds.has(p.id) && !inLineupIds.has(p.id));
+  // Panchina in ordine di numero maglia, come sul foglio partita PDF.
+  const bench = sortByJerseyNumber(
+    allPlayers.filter(p => convIds.has(p.id) && !inLineupIds.has(p.id)),
+    (p) => convJerseyMap[p.id] ?? p.number ?? null,
+    (p) => p.name,
+  );
   const starters = match.lineup.map(l => ({ ...l, player: allPlayers.find(p => p.id === l.playerId) }));
 
   const captain = starters.find(l => l.isCaptain);
@@ -1742,7 +1803,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       {/* ── PITCH ── */}
       <View style={{ alignSelf: "center", width: PITCH_W2, height: PITCH_H2, borderRadius: 10, overflow: "hidden" }}>
         <PitchLines W={PITCH_W2} H={PITCH_H2} />
-        {sortedStarters.map(({ player, jerseyNumber, isCaptain, isViceCaptain, posX, posY }, slotIdx) => {
+        {sortedStarters.map(({ player, jerseyNumber, isCaptain, isViceCaptain, posX, posY, positionRole }, slotIdx) => {
           const defaultPos = positions.length > 0 ? positions[Math.min(slotIdx, positions.length - 1)] : { x: 50, y: 50 };
           const finalPos = (posX != null && posY != null) ? { x: posX, y: posY } : (defaultPos ?? { x: 50, y: 50 });
           const px = (finalPos.x / 100) * PITCH_W2;
@@ -1751,14 +1812,15 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
           const num = convJerseyMap[player?.id ?? ""] != null ? String(convJerseyMap[player?.id ?? ""]) : jerseyNumber != null ? String(jerseyNumber) : (player?.number?.toString() ?? "?");
           const surname = player?.name?.split(" ").pop() ?? "?";
           return (
-            <View key={slotIdx} style={{ position: "absolute", left: px - 14, top: py - 15, width: 28, alignItems: "center" }}>
-              <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: color, borderWidth: 1.5, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 3 }}>
-                <Text style={{ fontSize: 8, fontWeight: "900", color: "#fff" }}>{num}</Text>
+            <View key={slotIdx} style={{ position: "absolute", left: px - 24, top: py - 16, width: 48, alignItems: "center" }}>
+              <View style={{ width: 27, height: 27, borderRadius: 13.5, backgroundColor: color, borderWidth: 1.5, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 3 }}>
+                <Text style={{ fontSize: 9.5, fontWeight: "900", color: "#000" }}>{num}</Text>
               </View>
-              {isCaptain && <View style={{ position: "absolute", top: -6, right: -2 }}><Text style={{ fontSize: 7 }}>©</Text></View>}
-              {isViceCaptain && !isCaptain && <View style={{ position: "absolute", top: -6, right: -2 }}><Text style={{ fontSize: 6 }}>vc</Text></View>}
-              <View style={{ backgroundColor: "rgba(0,0,0,0.75)", borderRadius: 3, paddingHorizontal: 2, paddingVertical: 1, marginTop: 1, maxWidth: 36 }}>
-                <Text style={{ fontSize: 6, fontWeight: "700", color: "#fff", textAlign: "center" }} numberOfLines={1}>{surname}</Text>
+              {isCaptain && <View style={{ position: "absolute", top: -7, right: 2 }}><Text style={{ fontSize: 8 }}>👑</Text></View>}
+              {isViceCaptain && !isCaptain && <View style={{ position: "absolute", top: -7, right: 2 }}><Text style={{ fontSize: 8 }}>⭐</Text></View>}
+              <View style={{ backgroundColor: "rgba(0,0,0,0.82)", borderRadius: 3, paddingHorizontal: 3, paddingVertical: 1, marginTop: 1.5, maxWidth: 52, alignItems: "center" }}>
+                <Text style={{ fontSize: 7.5, fontWeight: "800", color: "#fff", textAlign: "center" }} numberOfLines={1}>{surname}</Text>
+                {positionRole ? <Text style={{ fontSize: 6, fontWeight: "800", color: "#D4AF37", textAlign: "center" }} numberOfLines={1}>{positionRole}</Text> : null}
               </View>
             </View>
           );
@@ -1917,12 +1979,17 @@ function mkStyles2(c: ThemeColors) {
     toggleLabel: { fontSize: 14, color: c.text, fontWeight: "600" },
     swapHint: { backgroundColor: c.primary + "15", borderRadius: 8, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: c.primary + "30" },
     swapHintTxt: { fontSize: 12, color: c.primary, fontWeight: "600", textAlign: "center" },
-    benchHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 16, marginBottom: 8 },
-    benchTitle: { fontSize: 13, fontWeight: "700", color: c.textMuted },
-    benchCard: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: c.bgCard, borderRadius: 10, padding: 10, marginBottom: 6, borderWidth: 1, borderColor: c.border },
+    benchPanel: { backgroundColor: c.bgCard, borderRadius: 14, borderWidth: 1, borderColor: c.border, padding: 12, marginTop: 16 },
+    benchHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 },
+    benchTitle: { fontSize: 14, fontWeight: "800", color: c.text },
+    benchHint: { fontSize: 11, color: c.textMuted, marginBottom: 10 },
+    benchCard: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: c.bg, borderRadius: 10, padding: 10, marginBottom: 6, borderWidth: 1, borderColor: c.border },
     benchCardHighlight: { borderColor: c.primary + "60", backgroundColor: c.primary + "08" },
     benchDot: { width: 10, height: 10, borderRadius: 5 },
-    benchName: { flex: 1, fontSize: 13, fontWeight: "600", color: c.text },
+    benchNumCircle: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#fff" },
+    benchNumCircleTxt: { fontSize: 13, fontWeight: "900", color: "#000" },
+    benchName: { fontSize: 14, fontWeight: "700", color: c.text },
+    benchRole: { fontSize: 11, color: c.textMuted, marginTop: 1 },
     benchNumInput: { width: 44, backgroundColor: c.bg, borderRadius: 8, borderWidth: 1, borderColor: c.border, textAlign: "center", padding: 6, color: c.text, fontSize: 16, fontWeight: "700" },
     swapBadge: { backgroundColor: c.primary, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
     swapBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#000" },
