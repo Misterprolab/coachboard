@@ -9,6 +9,7 @@ import { useToastStore } from "../lib/toastStore";
 export function ToastHost() {
   const colors = useTheme((s) => s.colors);
   const message = useToastStore((s) => s.message);
+  const action = useToastStore((s) => s.action);
   const toastId = useToastStore((s) => s.toastId);
   const hide = useToastStore((s) => s.hide);
   const insets = useSafeAreaInsets();
@@ -37,6 +38,15 @@ export function ToastHost() {
           ]}
         >
           <Text style={[styles.text, { color: colors.text }]}>{message}</Text>
+          {action && (
+            <TouchableOpacity
+              onPress={() => { hide(); action.onPress(); }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel={action.label}
+            >
+              <Text style={[styles.actionText, { color: colors.primary }]}>{action.label}</Text>
+            </TouchableOpacity>
+          )}
         </Animated.View>
       </TouchableOpacity>
     </View>
@@ -58,6 +68,9 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 18,
     maxWidth: "92%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
     shadowColor: "#000",
     shadowOpacity: 0.35,
     shadowRadius: 8,
@@ -67,5 +80,11 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
     textAlign: "center",
+    flexShrink: 1,
+  },
+  actionText: {
+    fontSize: 14,
+    fontWeight: "900",
+    textTransform: "uppercase",
   },
 });
