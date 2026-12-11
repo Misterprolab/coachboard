@@ -4,7 +4,8 @@ import {
   ScrollView, StyleSheet, Image, Alert, Platform, Linking, Clipboard,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown } from 'phosphor-react-native';
+import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown, Sparkle } from 'phosphor-react-native';
+import { useTutorialStore } from '../lib/tutorialStore';
 import { useTheme, PRESET_GREEN, PRESET_DARK, PRESET_LIGHT } from '../lib/themeStore';
 import type { ThemeColors, ThemeId } from '../lib/themeStore';
 import { useI18n } from '../lib/i18n';
@@ -19,14 +20,15 @@ import { DateField } from "./DateTimeFields";
 import { formatTsIt, daysUntil } from "../lib/dateUtils";
 import { subscriptionInfo } from "./SubscriptionBanner";
 import { Copy, ShareNetwork, MagnifyingGlass, Warning, CheckCircle } from "phosphor-react-native";
-type Section = 'menu' | 'profile' | 'team' | 'language' | 'team-edit' | 'theme' | 'info' | 'invite' | 'users';
+type Section = 'menu' | 'profile' | 'team' | 'language' | 'team-edit' | 'theme' | 'personalize' | 'info' | 'invite' | 'users';
 
 interface Props {
   visible: boolean;
   onClose: () => void;
+  initialSection?: Section;
 }
 
-export default function SettingsModal({ visible, onClose }: Props) {
+export default function SettingsModal({ visible, onClose, initialSection }: Props) {
   const c = useTheme((s) => s.colors);
   const s = useMemo(() => mkStyles(c), [c]);
   const themeId = useTheme((s) => s.themeId);
@@ -290,7 +292,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
 
   useEffect(() => {
     if (visible) {
-      setSection('menu');
+      setSection(initialSection ?? 'menu');
       setFirstName(coach.firstName);
       setLastName(coach.lastName);
       setNickname(coach.nickname);
@@ -337,11 +339,27 @@ export default function SettingsModal({ visible, onClose }: Props) {
 
   const themeLabel = () => {
     switch (themeId) {
-      case 'green': return t('Verde scuro', 'Dark green');
-      case 'dark': return t('Nero', 'Black');
-      case 'light': return t('Bianco', 'White');
+      case 'green': return t('Verde MisterProLab', 'MisterProLab green');
+      case 'dark': return t('Scuro', 'Dark');
+      case 'light': return t('Chiaro', 'Light');
       case 'custom': return t('Personalizzato', 'Custom');
       default: return '';
+    }
+  };
+
+  // Colore squadra (personalizzazione)
+  const activeTeamProfile = teams.find((tm) => tm.id === activeTeamId) ?? teams[0] ?? null;
+  const [teamColorInput, setTeamColorInput] = useState<string>(activeTeamProfile?.color ?? '#0E5A3C');
+  useEffect(() => { setTeamColorInput(activeTeamProfile?.color ?? '#0E5A3C'); }, [activeTeamProfile?.id, activeTeamProfile?.color]);
+  const TEAM_COLOR_PALETTE = [
+    '#0E5A3C', '#1a8a4a', '#14532d', '#b91c1c', '#dc2626', '#ea580c',
+    '#d97706', '#ca8a04', '#1d4ed8', '#2563eb', '#0369a1', '#0f766e',
+    '#7c3aed', '#a21caf', '#be185d', '#111827', '#374151', '#78350f',
+  ];
+  const applyTeamColor = (hex: string) => {
+    setTeamColorInput(hex);
+    if (activeTeamProfile && /^#[0-9a-fA-F]{6}$/.test(hex)) {
+      updateTeam(activeTeamProfile.id, { color: hex });
     }
   };
 
@@ -376,11 +394,11 @@ export default function SettingsModal({ visible, onClose }: Props) {
         <CaretRight color={c.textDim} size={16} />
       </TouchableOpacity>
 
-      <TouchableOpacity style={s.menuItem} onPress={() => setSection('theme')}>
+      <TouchableOpacity style={s.menuItem} onPress={() => setSection('personalize')} accessibilityLabel={t('Tema e personalizzazione', 'Theme & personalization')}>
         <View style={s.menuIcon}><Palette color="#9b59b6" size={20} weight="fill" /></View>
         <View style={s.menuText}>
-          <Text style={s.menuTitle}>{t('Tema', 'Theme')}</Text>
-          <Text style={s.menuSub}>{themeLabel()}</Text>
+          <Text style={s.menuTitle}>{t('Tema e personalizzazione', 'Theme & personalization')}</Text>
+          <Text style={s.menuSub}>{t('Tema app, logo e colori della squadra', 'App theme, team logo & colors')} · {themeLabel()}</Text>
         </View>
         <CaretRight color={c.textDim} size={16} />
       </TouchableOpacity>
@@ -390,6 +408,19 @@ export default function SettingsModal({ visible, onClose }: Props) {
         <View style={s.menuText}>
           <Text style={s.menuTitle}>{t('Informazioni', 'About')}</Text>
           <Text style={s.menuSub}>{t('Versione, privacy, contatti', 'Version, privacy, contact')}</Text>
+        </View>
+        <CaretRight color={c.textDim} size={16} />
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={s.menuItem}
+        onPress={() => { onClose(); useTutorialStore.getState().openReplay(); }}
+        accessibilityLabel={t('Rivedi il tutorial', 'Replay tutorial')}
+      >
+        <View style={s.menuIcon}><Sparkle color="#f1c40f" size={20} weight="fill" /></View>
+        <View style={s.menuText}>
+          <Text style={s.menuTitle}>{t('Rivedi il tutorial', 'Replay tutorial')}</Text>
+          <Text style={s.menuSub}>{t('Tour guidato delle funzionalità', 'Guided tour of all features')}</Text>
         </View>
         <CaretRight color={c.textDim} size={16} />
       </TouchableOpacity>
@@ -551,9 +582,9 @@ export default function SettingsModal({ visible, onClose }: Props) {
 
   // Preset theme definitions with real colors
   const PRESETS: { id: ThemeId; labelIt: string; labelEn: string; bg: string; primary: string; accent: string }[] = [
-    { id: 'green',  labelIt: 'Verde scuro', labelEn: 'Dark green', bg: PRESET_GREEN.bg,   primary: PRESET_GREEN.primary,   accent: PRESET_GREEN.accent },
-    { id: 'dark',   labelIt: 'Nero',        labelEn: 'Black',      bg: PRESET_DARK.bg,    primary: PRESET_DARK.primary,    accent: PRESET_DARK.accent },
-    { id: 'light',  labelIt: 'Bianco',      labelEn: 'White',      bg: PRESET_LIGHT.bg,   primary: PRESET_LIGHT.primary,   accent: PRESET_LIGHT.accent },
+    { id: 'light',  labelIt: 'Chiaro',      labelEn: 'Light',      bg: PRESET_LIGHT.bg,   primary: PRESET_LIGHT.primary,   accent: PRESET_LIGHT.accent },
+    { id: 'green',  labelIt: 'Verde MisterProLab', labelEn: 'MisterProLab green', bg: PRESET_GREEN.bg,   primary: PRESET_GREEN.primary,   accent: PRESET_GREEN.accent },
+    { id: 'dark',   labelIt: 'Scuro',       labelEn: 'Dark',       bg: PRESET_DARK.bg,    primary: PRESET_DARK.primary,    accent: PRESET_DARK.accent },
     { id: 'custom', labelIt: 'Personalizzato', labelEn: 'Custom',  bg: '#1a1a2e',         primary: customPrimaryInput,     accent: customAccentInput },
   ];
 
@@ -573,7 +604,8 @@ export default function SettingsModal({ visible, onClose }: Props) {
 
   const renderTheme = () => (
     <ScrollView style={s.form} keyboardShouldPersistTaps="handled">
-      <Text style={s.sectionLabel}>{t('Tema colore', 'Color theme')}</Text>
+      <Text style={s.sectionLabel}>{t('Tema dell\'app', 'App theme')}</Text>
+      <Text style={s.hint}>{t('Cambia i colori di tutta l\'app, subito e su tutti i dispositivi. Chiaro è il tema predefinito.', 'Changes the colors of the whole app, instantly and on all your devices. Light is the default.')}</Text>
 
       <View style={s.themeGrid}>
         {PRESETS.map(preset => {
@@ -640,6 +672,77 @@ export default function SettingsModal({ visible, onClose }: Props) {
             <View style={[s.previewStripAccent, { backgroundColor: customAccentInput }]} />
             <Text style={[s.previewStripText, { color: '#fff' }]}>{t('Anteprima', 'Preview')}</Text>
           </View>
+        </View>
+      )}
+
+      {/* ── Colore squadra ── */}
+      <Text style={[s.sectionLabel, { marginTop: 26 }]}>{t('Colore della squadra', 'Team color')}</Text>
+      <Text style={s.hint}>{t('È il colore di accento della tua squadra: lo vedi nell\'app e nelle intestazioni dei PDF (Foglio Partita, Comandi, convocazioni).', 'Your team accent color: shown in the app and in PDF headers (match sheet, commands, call-ups).')}</Text>
+      {activeTeamProfile ? (
+        <View>
+          <View style={s.paletteGrid}>
+            {TEAM_COLOR_PALETTE.map(color => (
+              <TouchableOpacity
+                key={color}
+                style={[s.paletteCell, { backgroundColor: color }, teamColorInput.toLowerCase() === color.toLowerCase() && s.paletteCellActive]}
+                onPress={() => applyTeamColor(color)}
+                activeOpacity={0.75}
+                accessibilityLabel={`${t('Colore squadra', 'Team color')} ${color}`}
+              >
+                {teamColorInput.toLowerCase() === color.toLowerCase() && <Check color="#fff" size={14} weight="bold" />}
+              </TouchableOpacity>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 }}>
+            <Text style={{ color: c.textMuted, fontSize: 13, fontWeight: '700' }}>{t('Oppure codice colore:', 'Or a color code:')}</Text>
+            <TextInput
+              style={[s.input, { flex: 1, marginBottom: 0, textTransform: 'uppercase' }]}
+              value={teamColorInput}
+              onChangeText={(v) => { setTeamColorInput(v); if (/^#[0-9a-fA-F]{6}$/.test(v.trim())) applyTeamColor(v.trim()); }}
+              placeholder="#0E5A3C"
+              placeholderTextColor={c.textDim}
+              autoCapitalize="characters"
+              maxLength={7}
+            />
+          </View>
+
+          {/* Anteprima: intestazione app + intestazione PDF */}
+          <Text style={[s.sectionLabel, { marginTop: 18 }]}>{t('Anteprima', 'Preview')}</Text>
+          <View style={{ backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.border, borderRadius: 12, padding: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              {activeTeamProfile.logoUri ? (
+                <Image source={{ uri: activeTeamProfile.logoUri }} style={{ width: 34, height: 34, borderRadius: 8 }} resizeMode="contain" />
+              ) : (
+                <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: teamColorInput, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ color: '#fff', fontWeight: '900', fontSize: 15 }}>{(activeTeamProfile.name || '?').charAt(0).toUpperCase()}</Text>
+                </View>
+              )}
+              <View>
+                <Text style={{ color: c.text, fontWeight: '800', fontSize: 15 }}>{activeTeamProfile.name}</Text>
+                <Text style={{ color: c.textMuted, fontSize: 12 }}>{t('Intestazione app', 'App header')}</Text>
+              </View>
+              <View style={{ marginLeft: 'auto', backgroundColor: teamColorInput, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 }}>
+                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>{t('SQUADRA', 'TEAM')}</Text>
+              </View>
+            </View>
+            <View style={{ height: 3, backgroundColor: teamColorInput, borderRadius: 2, marginVertical: 12 }} />
+            <Text style={{ color: '#111', fontWeight: '900', fontSize: 14 }}>{activeTeamProfile.name}</Text>
+            <Text style={{ color: '#666', fontSize: 11.5 }}>{t('Foglio Partita · intestazione PDF con il tuo colore', 'Match sheet · PDF header in your color')}</Text>
+          </View>
+
+          <TouchableOpacity style={[s.saveBtn, { marginTop: 16 }]} onPress={() => openEditTeam(activeTeamProfile)}>
+            <PencilSimple color={c.bg} size={16} weight="bold" />
+            <Text style={s.saveBtnText}>{t('Logo e nome squadra', 'Team logo & name')}</Text>
+          </TouchableOpacity>
+          <Text style={s.hint}>{t('Il logo compare nell\'app e in tutti i PDF: puoi caricarlo, sostituirlo o rimuoverlo.', 'The logo appears in the app and in every PDF: upload, replace or remove it.')}</Text>
+        </View>
+      ) : (
+        <View>
+          <Text style={s.emptyText}>{t('Aggiungi prima una squadra per scegliere logo e colori.', 'Add a team first to choose its logo and colors.')}</Text>
+          <TouchableOpacity style={s.addBtn} onPress={openNewTeam}>
+            <Plus color={c.bg} size={18} weight="bold" />
+            <Text style={s.addBtnText}>{t('Aggiungi squadra', 'Add team')}</Text>
+          </TouchableOpacity>
         </View>
       )}
     </ScrollView>
@@ -1024,7 +1127,8 @@ export default function SettingsModal({ visible, onClose }: Props) {
       case 'team':      return t('Squadra', 'Team');
       case 'team-edit': return editingTeamId ? t('Modifica squadra', 'Edit team') : t('Nuova squadra', 'New team');
       case 'language':  return t('Lingua', 'Language');
-      case 'theme':     return t('Tema', 'Theme');
+      case 'theme':     return t('Tema e personalizzazione', 'Theme & personalization');
+      case 'personalize': return t('Tema e personalizzazione', 'Theme & personalization');
       case 'info':      return t('Informazioni', 'About');
       case 'invite':    return t('Codici Invito', 'Invite Codes');
       case 'users':     return t('Pannello Admin', 'Admin Panel');
@@ -1057,6 +1161,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
           {section === 'team-edit' && renderTeamEdit()}
           {section === 'language'  && renderLanguage()}
           {section === 'theme'     && renderTheme()}
+          {section === 'personalize' && renderTheme()}
           {section === 'info'      && renderInfo()}
           {section === 'invite'    && renderInvite()}
           {section === 'users'     && renderUsers()}
