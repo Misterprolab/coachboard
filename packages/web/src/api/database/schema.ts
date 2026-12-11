@@ -16,6 +16,7 @@ export const users = sqliteTable("users", {
   // Licenza
   subscriptionStatus: text("subscription_status").notNull().default("trial"), // trial | active | expired
   subscriptionExpiry: integer("subscription_expiry"), // Unix ms timestamp
+  defaultMatchDuration: integer("default_match_duration"), // minuti (es. 80 U19, 90 senior); null = 90
 });
 
 // ─── INVITE CODES ─────────────────────────────────────────────────────────────
@@ -104,6 +105,7 @@ export const matches = sqliteTable("matches", {
   // Risultato
   goalsFor: integer("goals_for"),
   goalsAgainst: integer("goals_against"),
+  matchDuration: integer("match_duration"), // durata gara in minuti (80/90/custom); null = default squadra o 90
   // Sostituzioni come JSON: [{playerOutId,playerInId,minute}]
   substitutions: text("substitutions"),
   // Cartellini/Infortuni come JSON: [{playerId,type,minute,notes}]  type: yellow|red|injury
@@ -150,7 +152,31 @@ export const matchGoals = sqliteTable("match_goals", {
   id: text("id").primaryKey(),
   matchId: text("match_id").notNull().references(() => matches.id, { onDelete: "cascade" }),
   playerId: text("player_id").references(() => players.id, { onDelete: "set null" }),
+  assistPlayerId: text("assist_player_id").references(() => players.id, { onDelete: "set null" }),
   minute: integer("minute"),
   type: text("type").notNull().default("goal"), // goal | autogoal | rigore
   notes: text("notes"),
+});
+
+// ─── SCHEMI TATTICI (server-side, sincronizzati tra dispositivi) ─────────────
+export const tacticalSchemes = sqliteTable("tactical_schemes", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  clientId: text("client_id"), // id locale pre-migrazione, per dedupe in import
+  name: text("name").notNull(),
+  formation: text("formation"),
+  fieldType: text("field_type").notNull().default("full"), // full | half | threequarter
+  favorite: integer("favorite", { mode: "boolean" }).default(false),
+  category: text("category"),
+  data: text("data").notNull(), // JSON: { players, lines, fieldTexts, fieldW, fieldH }
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+// ─── ESERCITAZIONI PREFERITE (per utente) ─────────────────────────────────────
+export const exerciseFavorites = sqliteTable("exercise_favorites", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  exerciseId: text("exercise_id").notNull().references(() => exercises.id, { onDelete: "cascade" }),
+  createdAt: integer("created_at").notNull(),
 });
