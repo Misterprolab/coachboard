@@ -7,6 +7,7 @@ import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useI18n } from "../../lib/i18n";
+import { QueryError } from "../../components/QueryError";
 import {
   Plus, CalendarBlank, X, Trash, Check, CaretRight,
   SortAscending, SortDescending,
@@ -265,6 +266,8 @@ export default function CalendarScreen() {
 
       {matchesQ.isLoading ? (
         <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+      ) : matchesQ.isError ? (
+        <QueryError c={c} message={t("Non riesco a caricare le partite. Controlla la connessione e riprova.","Could not load matches. Check your connection and retry.")} onRetry={() => matchesQ.refetch()} retryLabel={t("Riprova","Retry")} />
       ) : (
         <ScrollView contentContainerStyle={s.list} showsVerticalScrollIndicator={false}>
           {sortedMatches.length === 0 ? (
