@@ -86,6 +86,16 @@ export async function createExercise(data: {
   return getExercise(id);
 }
 
+export async function updateExercise(id: string, data: {
+  name?: string; nameEn?: string | null; category?: string; description?: string;
+  descriptionEn?: string | null; duration?: number; players?: number | null;
+  intensity?: string; materials?: string | null; primaryObjective?: string | null;
+  secondaryObjectives?: string | null; diagramImage?: string | null;
+}) {
+  await db.update(exercises).set(data).where(eq(exercises.id, id));
+  return getExercise(id);
+}
+
 export async function deleteExercise(id: string) {
   await db.delete(exercises).where(eq(exercises.id, id));
 }
