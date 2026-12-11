@@ -651,6 +651,13 @@ async function runMigrations() {
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_completed_at INTEGER`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_dismissed_at INTEGER`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_library_seen_at INTEGER`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN tutorial_seen_at INTEGER`); } catch (_) {}
+  // ─── Tema e personalizzazione squadra ───
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_id TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_custom_primary TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_custom_accent TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN team_color TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN personalize_hint_seen_at INTEGER`); } catch (_) {}
   // Ruoli automatici dalla posizione: flag override manuale del mister
   try { await db.$client.execute(`ALTER TABLE match_lineup ADD COLUMN role_manual INTEGER DEFAULT 0`); } catch (_) {}
   try {
@@ -673,6 +680,7 @@ async function getOnboardingState(userId: string) {
     onboardingCompletedAt: users.onboardingCompletedAt,
     onboardingDismissedAt: users.onboardingDismissedAt,
     onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
+    tutorialSeenAt: users.tutorialSeenAt,
   }).from(users).where(eq(users.id, userId));
   if (!user) return null;
   const steps = await onboardingSteps(userId, user.onboardingLibrarySeenAt);
@@ -691,6 +699,7 @@ async function getOnboardingState(userId: string) {
     dismissedAt: user.onboardingDismissedAt ?? null,
     librarySeenAt: user.onboardingLibrarySeenAt ?? null,
     hidden: !!completedAt || !!user.onboardingDismissedAt,
+    tutorialSeenAt: user.tutorialSeenAt ?? null,
   };
 }
 
@@ -802,6 +811,7 @@ const app = new Hono()
       onboardingCompletedAt: users.onboardingCompletedAt,
       onboardingDismissedAt: users.onboardingDismissedAt,
       onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
+      tutorialSeenAt: users.tutorialSeenAt,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
@@ -832,10 +842,18 @@ const app = new Hono()
       onboardingCompletedAt: users.onboardingCompletedAt,
       onboardingDismissedAt: users.onboardingDismissedAt,
       onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
+      tutorialSeenAt: users.tutorialSeenAt,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
 
-    if (action === 'dismiss') {
+    if (action === 'tutorial-seen') {
+      // Tutorial di primo accesso chiuso (completato o saltato): si segna
+      // solo la PRIMA volta. La revisione manuale non sposta la data e non
+      // riapre mai il tour in automatico.
+      if (!user.tutorialSeenAt) {
+        await db.update(users).set({ tutorialSeenAt: now }).where(eq(users.id, userId));
+      }
+    } else if (action === 'dismiss') {
       // Nascondi per sempre (se non è già completata: il completamento vince)
       if (!user.onboardingCompletedAt && !user.onboardingDismissedAt) {
         await db.update(users).set({ onboardingDismissedAt: now }).where(eq(users.id, userId));
@@ -903,9 +921,21 @@ const app = new Hono()
       id: users.id, email: users.email, role: users.role,
       name: users.name, teamName: users.teamName, logoUrl: users.logoUrl,
       defaultMatchDuration: users.defaultMatchDuration,
+      themeId: users.themeId, themeCustomPrimary: users.themeCustomPrimary,
+      themeCustomAccent: users.themeCustomAccent, teamColor: users.teamColor,
+      personalizeHintSeenAt: users.personalizeHintSeenAt,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'not found' }, 404);
-    return c.json({ name: user.name ?? '', teamName: user.teamName ?? '', logoUrl: user.logoUrl ?? null, defaultMatchDuration: user.defaultMatchDuration ?? null }, 200);
+    return c.json({
+      name: user.name ?? '', teamName: user.teamName ?? '', logoUrl: user.logoUrl ?? null,
+      defaultMatchDuration: user.defaultMatchDuration ?? null,
+      // Tema: null = mai scelto → il client applica il default "light" (Chiaro)
+      themeId: user.themeId ?? null,
+      themeCustomPrimary: user.themeCustomPrimary ?? null,
+      themeCustomAccent: user.themeCustomAccent ?? null,
+      teamColor: user.teamColor ?? null,
+      personalizeHintSeenAt: user.personalizeHintSeenAt ?? null,
+    }, 200);
   })
   .put('/profile', authMiddleware, async (c) => {
     const userId = c.get('userId');
@@ -916,6 +946,19 @@ const app = new Hono()
     if ('teamName' in body) { const v = optStr(body.teamName, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome squadra troppo lungo' }, 400); patch.teamName = v; }
     if ('logoUrl' in body) { const v = optStr(body.logoUrl, MAX_IMAGE); if (v === undefined) return c.json({ error: 'Logo troppo grande' }, 400); patch.logoUrl = v; }
     if ('defaultMatchDuration' in body) { const v = optInt(body.defaultMatchDuration, 30, 130); if (v === undefined) return c.json({ error: 'La durata gara predefinita deve essere tra 30 e 130 minuti' }, 400); patch.defaultMatchDuration = v; }
+    const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+    if ('themeId' in body) {
+      const v = body.themeId;
+      if (v !== null && !['light', 'green', 'dark', 'custom'].includes(v)) return c.json({ error: 'Tema non valido' }, 400);
+      patch.themeId = v;
+    }
+    if ('themeCustomPrimary' in body) { const v = body.themeCustomPrimary; if (v !== null && !HEX_RE.test(v)) return c.json({ error: 'Colore primario non valido' }, 400); patch.themeCustomPrimary = v; }
+    if ('themeCustomAccent' in body) { const v = body.themeCustomAccent; if (v !== null && !HEX_RE.test(v)) return c.json({ error: 'Colore accento non valido' }, 400); patch.themeCustomAccent = v; }
+    if ('teamColor' in body) { const v = body.teamColor; if (v !== null && !HEX_RE.test(v)) return c.json({ error: 'Colore squadra non valido' }, 400); patch.teamColor = v; }
+    if ('personalizeHintSeen' in body && body.personalizeHintSeen === true) {
+      const [cur] = await db.select({ personalizeHintSeenAt: users.personalizeHintSeenAt }).from(users).where(eq(users.id, userId));
+      if (!cur?.personalizeHintSeenAt) patch.personalizeHintSeenAt = Date.now();
+    }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
     await db.update(users).set(patch).where(eq(users.id, userId));
     return c.json({ success: true }, 200);
