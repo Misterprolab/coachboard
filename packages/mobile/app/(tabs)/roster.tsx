@@ -1,4 +1,4 @@
-import { View, Text, ScrollView, FlatList, StyleSheet, TouchableOpacity, ActivityIndicator, TextInput, Modal, Image, KeyboardAvoidingView, Platform } from "react-native";
+import { View, Text, ScrollView, FlatList, StyleSheet, TouchableOpacity, ActivityIndicator, TextInput, Modal, Image, KeyboardAvoidingView, Platform, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -7,13 +7,17 @@ import type { ThemeColors } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
 import { Plus, Trash, PencilSimple, X, User, ArrowsDownUp, ChartBar, FilePdf } from "phosphor-react-native";
 import {
-  getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, computePlayerStats, getTopScorers,
+  getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, computePlayerStats, getTopScorers, getAttendanceStats,
 } from "../../lib/db/queries";
 import { compareBySurname } from "../../lib/playerSort";
 import { exportRosterPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
 import { SkeletonList } from "../../components/Skeleton";
 import { showToast } from "../../lib/toastStore";
+import { DateField } from "../../components/DateTimeFields";
+import { formatDateIt } from "../../lib/dateUtils";
+import RosterImport from "../../components/RosterImport";
+import { MagnifyingGlass, UploadSimple, Warning, CheckCircle, XCircle } from "phosphor-react-native";
 
 // ─── Ruoli principali ────────────────────────────────────────────────────────
 const ROLES = ["portiere", "difensore", "centrocampista", "attaccante"];
@@ -137,7 +141,7 @@ type PlayerStats = {
 type TopScorer = { playerId: string; name: string; role: string; number?: number | null; goals: number; assists: number; presenze: number; minutes: number; cleanSheets: number; avgRating: number | null };
 
 const emptyForm = () => ({
-  name: "", role: "centrocampista",
+  name: "", role: "centrocampista", number: "",
   subRole: "", secondaryRole: "", secondarySubRole: "",
   notes: "", dateOfBirth: "", photoUrl: "", foot: "",
 });
@@ -197,10 +201,9 @@ function mkSubRoleStyles(c: ThemeColors) {
 }
 
 // ─── Stats Grid Cell ──────────────────────────────────────────────────────────
-function StatCell({ emoji, value, label, color, s }: { emoji: string; value: string | number; label: string; color: string; s: ReturnType<typeof mkStyles> }) {
+function StatCell({ value, label, color, s }: { emoji?: string; value: string | number; label: string; color: string; s: ReturnType<typeof mkStyles> }) {
   return (
     <View style={s.statsGridCell}>
-      <Text style={{ fontSize: 22, marginBottom: 2 }}>{emoji}</Text>
       <Text style={[s.statsGridValue, { color }]}>{value}</Text>
       <Text style={s.statsGridLabel}>{label}</Text>
     </View>
@@ -225,6 +228,10 @@ export default function RosterScreen() {
   const [sortBy, setSortBy] = useState<SortBy>("ruolo");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [statsPlayerId, setStatsPlayerId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
+  const { width: winW } = useWindowDimensions();
+  const numCols = winW >= 1100 ? 3 : winW >= 720 ? 2 : 1;
 
   const players = useQuery<Player[]>({
     queryKey: ["players"],
@@ -264,6 +271,7 @@ export default function RosterScreen() {
     setForm({
       name: p.name,
       role: p.role,
+      number: p.number != null ? String(p.number) : "",
       subRole: p.subRole ?? "",
       secondaryRole: p.secondaryRole ?? "",
       secondarySubRole: p.secondarySubRole ?? "",
@@ -289,12 +297,18 @@ export default function RosterScreen() {
       return;
     }
     if (form.dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(form.dateOfBirth)) {
-      setSaveError(t("Formato data non valido (AAAA-MM-GG)", "Invalid date format (YYYY-MM-DD)"));
+      setSaveError(t("Scegli una data di nascita valida dal calendario", "Pick a valid birth date"));
+      return;
+    }
+    const parsedNumber = form.number.trim() ? parseInt(form.number, 10) : null;
+    if (form.number.trim() && (!Number.isInteger(parsedNumber) || parsedNumber! < 1 || parsedNumber! > 99)) {
+      setSaveError(t("Il numero di maglia deve essere tra 1 e 99", "Shirt number must be between 1 and 99"));
       return;
     }
     const data = {
       name: form.name.trim(),
       role: form.role,
+      number: parsedNumber,
       subRole: form.subRole.trim() || null,
       secondaryRole: form.secondaryRole.trim() || null,
       secondarySubRole: form.secondarySubRole.trim() || null,
@@ -306,11 +320,15 @@ export default function RosterScreen() {
     setSaving(true);
     setSaveError(null);
     try {
+      let numberWarning: string | null = null;
       if (editing) {
-        await updatePlayer(editing.id, data);
+        const res: any = await updatePlayer(editing.id, data);
+        numberWarning = res?.numberWarning ?? null;
       } else {
-        await createPlayer(data);
+        const res: any = await createPlayer(data);
+        numberWarning = res?.numberWarning ?? null;
       }
+      if (numberWarning) showToast(numberWarning);
       setModal(false);
       setEditing(null);
       setForm(emptyForm());
@@ -333,7 +351,10 @@ export default function RosterScreen() {
   };
 
   const all = players.data ?? [];
-  const filtered = activeRole === "tutti" ? all : all.filter(p => p.role === activeRole);
+  const byRoleFilter = activeRole === "tutti" ? all : all.filter(p => p.role === activeRole);
+  const filtered = search.trim()
+    ? byRoleFilter.filter(p => p.name.toLowerCase().includes(search.trim().toLowerCase()))
+    : byRoleFilter;
   const sorted = sortPlayers(filtered, sortBy);
   const byRole = ROLES.reduce((acc, role) => {
     acc[role] = all.filter(p => p.role === role);
@@ -381,6 +402,12 @@ export default function RosterScreen() {
     );
   };
 
+  const attendanceStats = useQuery({
+    queryKey: ["attendance-stats"],
+    queryFn: () => getAttendanceStats(),
+    staleTime: 30_000,
+  });
+
   const listHeader = (
     <>
       <View style={s.header}>
@@ -392,11 +419,31 @@ export default function RosterScreen() {
               <Text style={s.pdfBtnText}>PDF</Text>
             </TouchableOpacity>
           )}
+          <TouchableOpacity style={s.pdfBtn} onPress={() => setImportOpen(true)} activeOpacity={0.8}>
+            <UploadSimple color="#fff" size={16} weight="bold" />
+            <Text style={s.pdfBtnText}>{t("Importa", "Import")}</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={s.addBtn} onPress={openAdd} activeOpacity={0.8}>
             <Plus color={c.bg} size={18} weight="bold" />
             <Text style={s.addBtnText}>{t("Aggiungi", "Add")}</Text>
           </TouchableOpacity>
         </View>
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 12, minHeight: 46, marginBottom: 10 }}>
+        <MagnifyingGlass color={c.textDim} size={18} />
+        <TextInput
+          style={{ flex: 1, fontSize: 14, color: c.text, paddingVertical: 10 }}
+          value={search}
+          onChangeText={setSearch}
+          placeholder={t("Cerca giocatore per nome…", "Search player by name…")}
+          placeholderTextColor={c.textDim}
+        />
+        {search ? (
+          <TouchableOpacity onPress={() => setSearch("")} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <X color={c.textDim} size={16} weight="bold" />
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow} style={s.filterScroll}>
@@ -418,6 +465,17 @@ export default function RosterScreen() {
         })}
       </ScrollView>
 
+      {(attendanceStats.data as any)?.sessionsHeld > 0 && (
+        <View style={{ backgroundColor: c.primary + "12", borderWidth: 1, borderColor: c.primary + "44", borderRadius: 12, padding: 12, marginBottom: 12 }}>
+          <Text style={{ fontSize: 13, fontWeight: "900", color: c.text }}>
+            {t("Presenze allenamenti", "Training attendance")}: {(attendanceStats.data as any).squadPercent != null ? `${(attendanceStats.data as any).squadPercent}%` : "—"} {t("di squadra", "squad average")} · {(attendanceStats.data as any).sessionsHeld} {t("sedute svolte", "sessions held")}
+          </Text>
+          <Text style={{ fontSize: 12, color: c.textMuted, marginTop: 4 }}>
+            {t("Tocca l'icona statistiche di un giocatore per la sua percentuale personale.", "Tap a player's stats icon for their personal percentage.")}
+          </Text>
+        </View>
+      )}
+
       <View style={s.statsRow}>
         {ROLES.map(role => (
           <View key={role} style={s.statBox}>
@@ -429,7 +487,7 @@ export default function RosterScreen() {
 
       {(topScorers.data ?? []).some(x => x.goals > 0 || x.assists > 0) && (
         <View style={s.topScorersBox}>
-          <Text style={s.topScorersTitle}>⚽ {t("Classifica marcatori", "Top scorers")}</Text>
+          <Text style={s.topScorersTitle}>{t("Classifica marcatori", "Top scorers")}</Text>
           {(topScorers.data ?? []).filter(x => x.goals > 0 || x.assists > 0).slice(0, 5).map((x, i) => (
             <TouchableOpacity key={x.playerId} style={s.topScorerRow} onPress={() => setStatsPlayerId(x.playerId)} activeOpacity={0.8}>
               <Text style={s.topScorerPos}>{i + 1}°</Text>
@@ -475,7 +533,14 @@ export default function RosterScreen() {
             <Text style={s.confirmText}>{t("Rimuovere?", "Remove?")}</Text>
           ) : (
             <>
-              <Text style={s.playerName}>{p.name}</Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                {p.number != null && (
+                  <View style={{ backgroundColor: c.primary + "22", borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "900", color: c.primary }}>{p.number}</Text>
+                  </View>
+                )}
+                <Text style={s.playerName}>{p.name}</Text>
+              </View>
               <View style={s.cardMetaRow}>
                 <Text style={[s.playerRole, { color: ROLE_COLORS[p.role] }]}>{roleLabel(p)}</Text>
                 {secLbl && (
@@ -491,8 +556,8 @@ export default function RosterScreen() {
                   {p.foot ? (
                     <Text style={s.playerNotes}>
                       {lang === "it"
-                        ? (p.foot === "destra" ? "⚡ Destro" : p.foot === "sinistra" ? "⚡ Mancino" : "⚡ Ambidestro")
-                        : (p.foot === "destra" ? "⚡ Right" : p.foot === "sinistra" ? "⚡ Left" : "⚡ Both")}
+                        ? (p.foot === "destra" ? "Destro" : p.foot === "sinistra" ? "Mancino" : "Ambidestro")
+                        : (p.foot === "destra" ? "Right" : p.foot === "sinistra" ? "Left" : "Both")}
                     </Text>
                   ) : null}
                   {p.notes ? <Text style={s.playerNotes} numberOfLines={1}>{p.notes}</Text> : null}
@@ -542,7 +607,7 @@ export default function RosterScreen() {
           <View>
             <Text style={s.modalTitle}>{sp?.name ?? "—"}</Text>
             <Text style={{ fontSize: 12, color: c.textDim, marginTop: 2 }}>
-              {t("Statistiche stagione", "Season statistics")}
+              {t("Statistiche stagione", "Season statistics")}{sp?.number != null ? ` · ${t("maglia", "shirt")} ${sp.number}` : ""}
             </Text>
           </View>
           <TouchableOpacity onPress={() => setStatsPlayerId(null)} style={{ padding: 8 }}>
@@ -573,6 +638,18 @@ export default function RosterScreen() {
               <StatCell emoji="🟨" value={st.yellowCards} label={t("AMMONIZIONI", "BOOKINGS")} color="#f1c40f" s={s} />
               <StatCell emoji="🟥" value={st.redCards} label={t("ESPULSIONI", "RED CARDS")} color="#e74c3c" s={s} />
             </View>
+            {(st as any).attendance && (
+              <View style={{ backgroundColor: c.primary + "12", borderWidth: 1, borderColor: c.primary + "44", borderRadius: 12, padding: 12, marginBottom: 12 }}>
+                <Text style={{ fontSize: 13, fontWeight: "900", color: c.text }}>{t("Presenze agli allenamenti", "Training attendance")}</Text>
+                <View style={{ flexDirection: "row", gap: 14, marginTop: 8, flexWrap: "wrap" }}>
+                  <Text style={{ fontSize: 13, color: c.textMuted }}>
+                    {t("Presenza", "Attendance")}: <Text style={{ fontWeight: "900", color: c.primary }}>{(st as any).attendance.percent != null ? `${(st as any).attendance.percent}%` : "—"}</Text>
+                  </Text>
+                  <Text style={{ fontSize: 13, color: c.textMuted }}>{(st as any).attendance.present} {t("presenti", "present")} · {(st as any).attendance.absent} {t("assenti", "absent")} · {(st as any).attendance.excused} {t("giustificati", "excused")}</Text>
+                  <Text style={{ fontSize: 13, color: c.textMuted }}>{t("su", "of")} {(st as any).attendance.tracked} {t("sedute segnate", "marked sessions")}</Text>
+                </View>
+              </View>
+            )}
             <Text style={{ fontSize: 11, color: c.textDim, textAlign: "center", marginBottom: 8, fontStyle: "italic" }}>
               {t("Solo partite già giocate · minuti dai cambi e dalla durata gara · clean sheet = partita giocata senza subire gol", "Played matches only · minutes from subs and match duration · clean sheet = played match with no goals conceded")}
             </Text>
@@ -589,7 +666,7 @@ export default function RosterScreen() {
             )}
             <View style={s.wdlRow}>
               <View style={[s.wdlCell, { borderColor: "#2ecc71" + "40" }]}>
-                <Text style={{ fontSize: 18 }}>✅</Text>
+                <CheckCircle color="#2ecc71" size={20} weight="fill" />
                 <Text style={[s.wdlNum, { color: "#2ecc71" }]}>{st.wins}</Text>
                 <Text style={s.wdlLabel}>{t("VITTORIE", "WINS")}</Text>
               </View>
@@ -599,7 +676,7 @@ export default function RosterScreen() {
                 <Text style={s.wdlLabel}>{t("PAREGGI", "DRAWS")}</Text>
               </View>
               <View style={[s.wdlCell, { borderColor: "#e74c3c" + "40" }]}>
-                <Text style={{ fontSize: 18 }}>❌</Text>
+                <XCircle color="#e74c3c" size={20} weight="fill" />
                 <Text style={[s.wdlNum, { color: "#e74c3c" }]}>{st.losses}</Text>
                 <Text style={s.wdlLabel}>{t("SCONFITTE", "LOSSES")}</Text>
               </View>
@@ -636,18 +713,18 @@ export default function RosterScreen() {
                         <View style={{ flex: 1 }}>
                           <Text style={s.historyOpponent}>vs {m.opponent}</Text>
                           <Text style={s.historyMeta}>
-                            {m.date}
+                            {formatDateIt(m.date)}
                             {m.competition ? ` · ${m.competition}` : ""}
                             {m.role ? ` · ${roleLbl}` : ""}
                           </Text>
                         </View>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                           {m.minutesPlayed != null && m.minutesPlayed > 0 && <Text style={{ fontSize: 11, color: c.textDim, fontWeight: "700" }}>{m.minutesPlayed}'</Text>}
-                          {m.goalsScored > 0 && <Text style={{ fontSize: 13 }}>⚽{m.goalsScored > 1 ? `×${m.goalsScored}` : ""}</Text>}
-                          {(m.assists ?? 0) > 0 && <Text style={{ fontSize: 13 }}>🎯</Text>}
-                          {m.cleanSheet && <Text style={{ fontSize: 13 }}>🧤</Text>}
-                          {m.yellowCard && <Text style={{ fontSize: 13 }}>🟨</Text>}
-                          {m.redCard && <Text style={{ fontSize: 13 }}>🟥</Text>}
+                          {m.goalsScored > 0 && <Text style={{ fontSize: 11.5, fontWeight: "800", color: c.primary }}>{m.goalsScored} {t("gol", "goals")}</Text>}
+                          {(m.assists ?? 0) > 0 && <Text style={{ fontSize: 11.5, fontWeight: "800", color: c.accent }}>{m.assists} assist</Text>}
+                          {m.cleanSheet && <Text style={{ fontSize: 11.5, fontWeight: "800", color: "#1abc9c" }}>CS</Text>}
+                          {m.yellowCard && <View style={{ width: 9, height: 13, borderRadius: 2, backgroundColor: "#f1c40f" }} />}
+                          {m.redCard && <View style={{ width: 9, height: 13, borderRadius: 2, backgroundColor: "#e74c3c" }} />}
                           {hasResult && (
                             <Text style={[s.historyResult, { color: resultColor }]}>
                               {m.goalsFor}-{m.goalsAgainst}
@@ -685,7 +762,10 @@ export default function RosterScreen() {
         </>
       ) : (
         <FlatList
+          key={`cols-${numCols}`}
           data={sorted}
+          numColumns={numCols}
+          columnWrapperStyle={numCols > 1 ? { gap: 10 } : undefined}
           keyExtractor={p => p.id}
           renderItem={renderCard}
           ListHeaderComponent={listHeader}
@@ -693,7 +773,17 @@ export default function RosterScreen() {
             <View style={s.empty}>
               <User color={c.textDim} size={48} weight="thin" />
               <Text style={s.emptyText}>{t("Nessun giocatore", "No players yet")}</Text>
-              <Text style={s.emptyHint}>{t("Premi Aggiungi per inserire il primo giocatore", "Tap Add to insert the first player")}</Text>
+              <Text style={s.emptyHint}>{t("Aggiungi il primo giocatore o importa tutta la rosa da un elenco", "Add the first player or import the whole roster")}</Text>
+              <View style={{ flexDirection: "row", gap: 8, marginTop: 12, flexWrap: "wrap", justifyContent: "center" }}>
+                <TouchableOpacity onPress={openAdd} style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 15, minHeight: 46 }}>
+                  <Plus color="#fff" size={16} weight="bold" />
+                  <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13 }}>{t("Aggiungi giocatore", "Add player")}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setImportOpen(true)} style={{ flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: c.primary, borderRadius: 10, paddingHorizontal: 15, minHeight: 46 }}>
+                  <UploadSimple color={c.primary} size={16} weight="bold" />
+                  <Text style={{ color: c.primary, fontWeight: "800", fontSize: 13 }}>{t("Importa rosa", "Import roster")}</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           }
           ListFooterComponent={<View style={{ height: 40 }} />}
@@ -728,9 +818,23 @@ export default function RosterScreen() {
 
               <Text style={s.fieldLabel}>{t("Nome e cognome *", "Full name *")}</Text>
               <TextInput style={s.input} placeholder={t("Es. Marco Rossi", "E.g. John Smith")} placeholderTextColor={c.textDim} value={form.name} onChangeText={v => setForm(f => ({ ...f, name: v }))} autoCapitalize="words" />
+              <Text style={s.fieldLabel}>{t("Numero di maglia (di rosa)", "Shirt number (roster)")}</Text>
+              <TextInput style={s.input} placeholder={t("Es. 10 — sarà proposto a ogni partita", "E.g. 10 — suggested every match")} placeholderTextColor={c.textDim} value={form.number} onChangeText={v => setForm(f => ({ ...f, number: v.replace(/[^0-9]/g, "") }))} keyboardType="number-pad" maxLength={2} />
+              {(() => {
+                const n = form.number ? parseInt(form.number, 10) : null;
+                const dup = n != null ? all.find(x => x.number === n && x.id !== editing?.id) : null;
+                return dup ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
+                    <Warning color={c.accent} size={15} weight="fill" />
+                    <Text style={{ fontSize: 12, color: c.accent, fontWeight: "700", flex: 1 }}>
+                      {t(`Attenzione: il numero ${n} è già di ${dup.name}. Puoi salvarlo lo stesso, ma in partita i numeri devono essere unici.`, `Number ${n} is already used by ${dup.name}.`)}
+                    </Text>
+                  </View>
+                ) : null;
+              })()}
 
               <Text style={s.fieldLabel}>{t("Data di nascita", "Date of birth")}</Text>
-              <TextInput style={s.input} placeholder="2000-05-15" placeholderTextColor={c.textDim} value={form.dateOfBirth} onChangeText={v => setForm(f => ({ ...f, dateOfBirth: v }))} keyboardType="numbers-and-punctuation" maxLength={10} />
+              <DateField value={form.dateOfBirth} onChange={v => setForm(f => ({ ...f, dateOfBirth: v }))} placeholder={t("Scegli la data di nascita", "Pick birth date")} allowClear />
 
               <Text style={s.fieldLabel}>{t("Piede dominante", "Dominant foot")}</Text>
               <View style={{ flexDirection: "row", gap: 8, marginBottom: 16 }}>
@@ -830,6 +934,7 @@ export default function RosterScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+      <RosterImport visible={importOpen} onClose={() => setImportOpen(false)} onDone={() => { qc.refetchQueries({ queryKey: ["players"] }); }} />
     </SafeAreaView>
   );
 }
@@ -862,7 +967,7 @@ function mkStyles(c: ThemeColors) {
     statBox: { flex: 1, backgroundColor: c.bgCard, borderRadius: 12, padding: 10, alignItems: "center", borderWidth: 1, borderColor: c.border },
     statNum: { fontSize: 20, fontWeight: "800" },
     statLabel: { fontSize: 9, color: c.textDim, marginTop: 2, textAlign: "center" },
-    list: { paddingHorizontal: 16, paddingTop: 0, paddingBottom: 0 },
+    list: { paddingHorizontal: 16, paddingTop: 0, paddingBottom: 0 , maxWidth: 1100, width: "100%", alignSelf: "center" },
     empty: { alignItems: "center", paddingTop: 60, gap: 8 },
     emptyText: { fontSize: 15, color: c.textMuted },
     emptyHint: { fontSize: 12, color: c.textDim, textAlign: "center", paddingHorizontal: 40 },
@@ -870,7 +975,7 @@ function mkStyles(c: ThemeColors) {
     errorText: { textAlign: "center", color: c.danger },
     retryBtn: { paddingHorizontal: 20, paddingVertical: 8, backgroundColor: c.bgCard, borderRadius: 10, borderWidth: 1, borderColor: c.border },
     retryText: { color: c.textMuted, fontSize: 13, fontWeight: "600" },
-    card: { flexDirection: "row", alignItems: "center", backgroundColor: c.bgCard, borderRadius: 14, padding: 12, borderWidth: 1, borderColor: c.border, gap: 12, marginBottom: 10 },
+    card: { flex: 1, flexDirection: "row", alignItems: "center", backgroundColor: c.bgCard, borderRadius: 14, padding: 12, borderWidth: 1, borderColor: c.border, gap: 12, marginBottom: 10 },
     cardConfirming: { borderColor: c.danger + "60", backgroundColor: c.danger + "0a" },
     avatar: { width: 48, height: 48, borderRadius: 12, borderWidth: 1.5, overflow: "hidden" },
     avatarImg: { width: "100%", height: "100%" },
