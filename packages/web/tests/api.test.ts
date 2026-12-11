@@ -538,3 +538,137 @@ describe("sicurezza dati: proprietà e abbonamento lato server", () => {
     expect((await req("POST", "/players", { name: "Sbloccato", role: "attaccante" }, coach2Token)).status).toBe(201);
   });
 });
+
+// ─── Fase 2: sedute modificabili, schemi tattici, statistiche corrette ────────
+describe("fase 2: sedute modificabili e duplicabili", () => {
+  let exA = "", exB = "", sessionId = "";
+  test("setup: due esercizi custom e seduta con durata calcolata", async () => {
+    const a = await req("POST", "/exercises", { name: "F2 Attivazione", category: "riscaldamento", description: "d", duration: 10, intensity: "bassa" }, coachToken);
+    const b = await req("POST", "/exercises", { name: "F2 Tecnica", category: "tecnica", description: "d", duration: 20, intensity: "media" }, coachToken);
+    exA = a.data.id; exB = b.data.id;
+    const s = await req("POST", "/sessions", { title: "F2 Seduta", date: "2026-12-14", duration: 90, exercises: [{ exerciseId: exA }, { exerciseId: exB, customDuration: 15 }] }, coachToken);
+    expect(s.status).toBe(201);
+    sessionId = s.data.id;
+    expect(s.data.computedDuration).toBe(25); // 10 + 15, non il 90 manuale
+    const list = await req("GET", "/sessions", undefined, coachToken);
+    expect(list.data.find((x: any) => x.id === sessionId).computedDuration).toBe(25);
+  });
+  test("modifica titolo/data/note e riordino con durate", async () => {
+    expect((await req("PUT", `/sessions/${sessionId}`, { title: "F2 Seduta v2", date: "2026-12-15", notes: "nota" }, coachToken)).status).toBe(200);
+    const r = await req("PUT", `/sessions/${sessionId}/exercises`, { exercises: [{ exerciseId: exB, customDuration: 30 }, { exerciseId: exA }] }, coachToken);
+    expect(r.status).toBe(200);
+    expect(r.data.computedDuration).toBe(40);
+    const d = await req("GET", `/sessions/${sessionId}`, undefined, coachToken);
+    expect(d.data.title).toBe("F2 Seduta v2");
+    expect(d.data.exercises[0].exerciseId).toBe(exB);
+    expect(d.data.computedDuration).toBe(40);
+  });
+  test("duplica seduta su nuova data con gli stessi esercizi", async () => {
+    const dup = await req("POST", `/sessions/${sessionId}/duplicate`, { date: "2026-12-21" }, coachToken);
+    expect(dup.status).toBe(201);
+    expect(dup.data.id).not.toBe(sessionId);
+    expect(dup.data.date).toBe("2026-12-21");
+    expect(dup.data.exerciseCount).toBe(2);
+    expect(dup.data.computedDuration).toBe(40);
+    expect((await req("POST", `/sessions/${sessionId}/duplicate`, { date: "non-valida" }, coachToken)).status).toBe(400);
+  });
+  test("preferiti esercizi sincronizzati e duplicazione esercizio", async () => {
+    const fav = await req("POST", `/exercises/${exA}/favorite`, { favorite: true }, coachToken);
+    expect(fav.data.isFavorite).toBe(true);
+    const list = await req("GET", "/exercises", undefined, coachToken);
+    expect(list.data.find((e: any) => e.id === exA).isFavorite).toBe(true);
+    expect(list.data.find((e: any) => e.id === exB).isFavorite).toBe(false);
+    const dup = await req("POST", `/exercises/${exA}/duplicate`, {}, coachToken);
+    expect(dup.status).toBe(201);
+    expect(dup.data.isCustom).toBe(true);
+    expect(dup.data.name).toContain("(copia)");
+  });
+});
+
+describe("fase 2: schemi tattici sul server", () => {
+  let schemeId = "";
+  test("CRUD con proprietà: l'altro coach non vede né tocca lo schema", async () => {
+    const inv = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const other = await req("POST", "/auth/register", { email: "coach3@test.it", password: "coach3-password-1", inviteCode: inv.data.codes[0] });
+    const otherToken = other.data.token;
+    const created = await req("POST", "/tactical-schemes", {
+      name: "Pressing 4-3-3", formation: "4-3-3", fieldType: "full", clientId: "board_locale_1",
+      data: { players: [{ id: 0, x: 0.5, y: 0.9, label: "POR" }], lines: [], fieldTexts: [] },
+    }, coachToken);
+    expect(created.status).toBe(201);
+    schemeId = created.data.id;
+    const list = await req("GET", "/tactical-schemes", undefined, coachToken);
+    expect(list.data.some((x: any) => x.id === schemeId)).toBe(true);
+    expect((await req("GET", "/tactical-schemes", undefined, otherToken)).data.length).toBe(0);
+    expect((await req("PUT", `/tactical-schemes/${schemeId}`, { name: "Rubato" }, otherToken)).status).toBe(404);
+    expect((await req("DELETE", `/tactical-schemes/${schemeId}`, undefined, otherToken)).status).toBe(404);
+    const upd = await req("PUT", `/tactical-schemes/${schemeId}`, { favorite: true }, coachToken);
+    expect(upd.data.favorite).toBe(true);
+  });
+  test("import migrazione: stesso clientId aggiorna senza duplicare", async () => {
+    const imp = await req("POST", "/tactical-schemes/import", { schemes: [
+      { clientId: "board_locale_1", name: "Pressing 4-3-3 v2", formation: "4-3-3", fieldType: "full", data: { players: [], lines: [] } },
+      { clientId: "board_locale_2", name: "Corner offensivo", formation: "4-3-3", fieldType: "half", data: { players: [], lines: [] } },
+    ] }, coachToken);
+    expect(imp.data.updated).toBe(1);
+    expect(imp.data.imported).toBe(1);
+    const list = await req("GET", "/tactical-schemes", undefined, coachToken);
+    expect(list.data.filter((x: any) => x.clientId === "board_locale_1").length).toBe(1);
+    expect((await req("POST", "/tactical-schemes", { name: "", data: {} }, coachToken)).status).toBe(400);
+    expect((await req("DELETE", `/tactical-schemes/${schemeId}`, undefined, coachToken)).status).toBe(200);
+  });
+});
+
+describe("fase 2: statistiche corrette (minuti, futuro, assist, clean sheet)", () => {
+  let gk = "", starter = "", sub = "", scorer = "";
+  const past = "2026-12-01";
+  const future = "2099-01-01";
+  test("setup: partita giocata 80' vinta 2-0 con cambio al 60', gol con assist; partita futura", async () => {
+    const mk = async (name: string, role: string) => (await req("POST", "/players", { name, role }, coachToken)).data.id;
+    gk = await mk("F2 Portiere", "portiere");
+    starter = await mk("F2 Titolare", "difensore");
+    sub = await mk("F2 Subentrato", "centrocampista");
+    scorer = await mk("F2 Marcatore", "attaccante");
+    const ids = [gk, starter, sub, scorer];
+    const m = await req("POST", "/matches", { opponent: "F2 Avversario", date: past, formation: "4-3-3", matchDuration: 80 }, coachToken);
+    const mid = m.data.id;
+    expect((await req("PUT", `/matches/${mid}/convocations`, { playerIds: ids }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${mid}/lineup`, { players: [{ playerId: gk }, { playerId: starter }, { playerId: scorer }] }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${mid}/substitutions`, { substitutions: [{ playerOutId: starter, playerInId: sub, minute: 60 }] }, coachToken)).status).toBe(200);
+    const goals = await req("PUT", `/matches/${mid}/goals`, { goals: [
+      { playerId: scorer, assistPlayerId: sub, minute: 70, type: "goal" },
+      { playerId: scorer, minute: 75, type: "goal" },
+    ], goalsFor: 2, goalsAgainst: 0 }, coachToken);
+    expect(goals.status).toBe(200);
+    expect((await req("PUT", `/matches/${mid}/ratings`, { ratings: [{ playerId: scorer, rating: 8.5 }] }, coachToken)).status).toBe(200);
+    // assist == marcatore → 400
+    expect((await req("PUT", `/matches/${mid}/goals`, { goals: [{ playerId: scorer, assistPlayerId: scorer, minute: 1, type: "goal" }] }, coachToken)).status).toBe(400);
+    // partita futura con gli stessi convocati/titolari
+    const mf = await req("POST", "/matches", { opponent: "F2 Futuro", date: future }, coachToken);
+    await req("PUT", `/matches/${mf.data.id}/convocations`, { playerIds: ids }, coachToken);
+    await req("PUT", `/matches/${mf.data.id}/lineup`, { players: ids.map(id => ({ playerId: id })) }, coachToken);
+  });
+  test("minuti dai cambi, V/P/S, clean sheet, assist, futuro escluso", async () => {
+    const stStarter = (await req("GET", `/players/${starter}/stats`, undefined, coachToken)).data;
+    expect(stStarter.minutesTotal).toBe(60);
+    expect(stStarter.presenze).toBe(1);
+    expect(stStarter.wins).toBe(1);
+    expect(stStarter.cleanSheets).toBe(1);
+    const stSub = (await req("GET", `/players/${sub}/stats`, undefined, coachToken)).data;
+    expect(stSub.minutesTotal).toBe(20); // 80 - 60
+    expect(stSub.subentrato).toBe(1);
+    expect(stSub.assists).toBe(1);
+    expect(stSub.convocazioniFuture).toBe(1);
+    const stGk = (await req("GET", `/players/${gk}/stats`, undefined, coachToken)).data;
+    expect(stGk.minutesTotal).toBe(80);
+    expect(stGk.cleanSheets).toBe(1);
+    const stScorer = (await req("GET", `/players/${scorer}/stats`, undefined, coachToken)).data;
+    expect(stScorer.goalsScored).toBe(2);
+    expect(stScorer.avgRating).toBe(8.5);
+    expect(stScorer.titolare).toBe(1); // la futura non conta
+    const top = (await req("GET", "/stats/top-scorers", undefined, coachToken)).data;
+    expect(top[0].playerId).toBe(scorer);
+    expect(top[0].goals).toBe(2);
+    expect(top.find((x: any) => x.playerId === sub).assists).toBe(1);
+  });
+});
