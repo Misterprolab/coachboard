@@ -2,6 +2,7 @@ import { Slot, useRouter, useSegments } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { ToastHost } from "../components/Toast";
 import { OneDollarStatsProvider } from "../lib/analytics";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { initLang } from "../lib/i18n";
@@ -83,8 +84,10 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const loggedIn = isLoggedIn();
     const inLoginPage = segments[0] === "login";
     const inChangePasswordPage = segments[0] === "change-password";
+    // Pagina pubblica "Password dimenticata?": accessibile senza login
+    const inPublicResetPage = segments[0] === "forgot-password";
 
-    if (!loggedIn && !inLoginPage) {
+    if (!loggedIn && !inLoginPage && !inPublicResetPage) {
       router.replace("/login");
       setChecked(true);
       return;
@@ -179,6 +182,7 @@ function AppWithDb() {
         )}
         <OfflineBanner />
         <Slot />
+        <ToastHost />
       </View>
     </AuthGate>
   );
