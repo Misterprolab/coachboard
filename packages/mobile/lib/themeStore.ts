@@ -45,7 +45,7 @@ export const PRESET_GREEN: ThemeColors = {
   white: '#ffffff',
   text: '#e8f5e9',
   textMuted: '#8fbc8f',
-  textDim: '#5a8a5a',
+  textDim: '#7fb069',
   border: '#2d4a32',
   danger: '#e74c3c',
   dangerLight: '#ff6b6b',
@@ -71,7 +71,7 @@ export const PRESET_DARK: ThemeColors = {
   white: '#ffffff',
   text: '#f0f0f0',
   textMuted: '#888888',
-  textDim: '#555555',
+  textDim: '#8a8a8a',
   border: '#2a2a2a',
   danger: '#e74c3c',
   dangerLight: '#ff6b6b',
@@ -97,7 +97,7 @@ export const PRESET_LIGHT: ThemeColors = {
   white: '#ffffff',
   text: '#1a1a1a',
   textMuted: '#555555',
-  textDim: '#999999',
+  textDim: '#5f6b7a',
   border: '#dde1e7',
   danger: '#c0392b',
   dangerLight: '#e74c3c',
@@ -200,11 +200,22 @@ function resolveColors(id: ThemeId, customPrimary: string, customAccent: string)
   }
 }
 
+// Default per chi non ha mai scelto un tema: Chiaro (bianco, pulito).
+// Il verde MisterProLab resta disponibile come scelta esplicita.
+export const DEFAULT_THEME_ID: ThemeId = 'light';
+
+async function serverPersistTheme(themeId: ThemeId, customPrimary: string, customAccent: string) {
+  try {
+    const { apiPut } = await import('./authStore');
+    await apiPut('/profile', { themeId, themeCustomPrimary: customPrimary, themeCustomAccent: customAccent });
+  } catch (_) {}
+}
+
 export const useTheme = create<ThemeStore>((set, get) => ({
-  themeId: 'green',
+  themeId: DEFAULT_THEME_ID,
   customPrimary: '#e63946',
   customAccent: '#f1c40f',
-  colors: PRESET_GREEN,
+  colors: PRESET_LIGHT,
 
   setTheme: (id) => {
     const { customPrimary, customAccent } = get();
@@ -219,18 +230,43 @@ export const useTheme = create<ThemeStore>((set, get) => ({
 
   load: async () => {
     try {
+      // 1) Il server è la fonte di verità (tema uguale su tutti i dispositivi)
+      let serverTheme: { themeId: ThemeId; customPrimary: string; customAccent: string } | null = null;
+      try {
+        const { apiGet } = await import('./authStore');
+        const p = await apiGet('/profile');
+        if (p && p.themeId) {
+          serverTheme = {
+            themeId: p.themeId as ThemeId,
+            customPrimary: p.themeCustomPrimary ?? '#e63946',
+            customAccent: p.themeCustomAccent ?? '#f1c40f',
+          };
+        }
+      } catch (_) {}
+      if (serverTheme) {
+        set({ themeId: serverTheme.themeId, customPrimary: serverTheme.customPrimary, customAccent: serverTheme.customAccent, colors: resolveColors(serverTheme.themeId, serverTheme.customPrimary, serverTheme.customAccent) });
+        try {
+          await AsyncStorage.setItem(themeStorageKey(), JSON.stringify(serverTheme));
+        } catch (_) {}
+        return;
+      }
+      // 2) Migrazione: scelta esplicita già presente in locale → si conserva
+      //    e viene promossa sul server (chi usava il bianco resta sul bianco).
       const key = themeStorageKey();
       const raw = await AsyncStorage.getItem(key);
       if (raw) {
         const data = JSON.parse(raw);
-        const id: ThemeId = data.themeId ?? 'green';
-        const cp = data.customPrimary ?? '#e63946';
-        const ca = data.customAccent ?? '#f1c40f';
-        set({ themeId: id, customPrimary: cp, customAccent: ca, colors: resolveColors(id, cp, ca) });
-      } else {
-        // Nessun tema salvato per questo utente → reset al default
-        set({ themeId: 'green', customPrimary: '#e63946', customAccent: '#f1c40f', colors: PRESET_GREEN });
+        if (data.themeId) {
+          const id: ThemeId = data.themeId;
+          const cp = data.customPrimary ?? '#e63946';
+          const ca = data.customAccent ?? '#f1c40f';
+          set({ themeId: id, customPrimary: cp, customAccent: ca, colors: resolveColors(id, cp, ca) });
+          serverPersistTheme(id, cp, ca);
+          return;
+        }
       }
+      // 3) Mai scelto → default Chiaro
+      set({ themeId: DEFAULT_THEME_ID, customPrimary: '#e63946', customAccent: '#f1c40f', colors: PRESET_LIGHT });
     } catch (_) {}
   },
 
@@ -239,6 +275,7 @@ export const useTheme = create<ThemeStore>((set, get) => ({
       const key = themeStorageKey();
       const { themeId, customPrimary, customAccent } = get();
       await AsyncStorage.setItem(key, JSON.stringify({ themeId, customPrimary, customAccent }));
+      serverPersistTheme(themeId, customPrimary, customAccent);
     } catch (_) {}
   },
 }));
