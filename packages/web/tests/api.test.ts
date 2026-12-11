@@ -1086,3 +1086,110 @@ describe("onboarding persistito lato server", () => {
     expect(other.data.completedAt === null || other.data.allDone).toBe(true);
   });
 });
+
+// ─── TUTORIAL DI PRIMO ACCESSO ───────────────────────────────────────────────
+describe("tutorial di primo accesso", () => {
+  let tutToken = "";
+
+  test("nuovo coach: tutorial mai visto (tutorialSeenAt null)", async () => {
+    const codes = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const reg = await req("POST", "/auth/register", { email: "tutorial@test.it", password: "tutorial-1", inviteCode: codes.data.codes[0] });
+    expect(reg.status).toBe(201);
+    tutToken = reg.data.token;
+    const st = await req("GET", "/onboarding", undefined, tutToken);
+    expect(st.status).toBe(200);
+    expect(st.data.tutorialSeenAt).toBeNull();
+    const me = await req("GET", "/auth/me", undefined, tutToken);
+    expect(me.data.tutorialSeenAt).toBeNull();
+  });
+
+  test("tutorial-seen: si segna una volta e persiste", async () => {
+    const seen = await req("PATCH", "/onboarding", { action: "tutorial-seen" }, tutToken);
+    expect(seen.status).toBe(200);
+    expect(seen.data.tutorialSeenAt).not.toBeNull();
+    const again = await req("GET", "/onboarding", undefined, tutToken);
+    expect(again.data.tutorialSeenAt).toBe(seen.data.tutorialSeenAt);
+  });
+
+  test("revisione manuale: tutorial-seen ripetuto non sposta la data", async () => {
+    const first = await req("GET", "/onboarding", undefined, tutToken);
+    const replay = await req("PATCH", "/onboarding", { action: "tutorial-seen" }, tutToken);
+    expect(replay.status).toBe(200);
+    expect(replay.data.tutorialSeenAt).toBe(first.data.tutorialSeenAt);
+    const me = await req("GET", "/auth/me", undefined, tutToken);
+    expect(me.data.tutorialSeenAt).toBe(first.data.tutorialSeenAt);
+  });
+
+  test("il tutorial non interferisce con la checklist onboarding", async () => {
+    const st = await req("GET", "/onboarding", undefined, tutToken);
+    expect(st.data.hidden).toBe(false);
+    expect(st.data.allDone).toBe(false);
+    // Isolamento: il coach onboarding ha il suo flag indipendente
+    const other = await req("GET", "/onboarding", undefined, coachToken);
+    expect(other.data.tutorialSeenAt === null || typeof other.data.tutorialSeenAt === "number").toBe(true);
+  });
+});
+
+// ─── TEMA E PERSONALIZZAZIONE SQUADRA ────────────────────────────────────────
+describe("tema e personalizzazione squadra", () => {
+  let temaToken = "";
+
+  test("nuovo coach: nessun tema scelto (themeId null → default Chiaro lato client), hint mai visto", async () => {
+    const codes = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const reg = await req("POST", "/auth/register", { email: "tema@test.it", password: "tema-password-1", inviteCode: codes.data.codes[0] });
+    expect(reg.status).toBe(201);
+    temaToken = reg.data.token;
+    const p = await req("GET", "/profile", undefined, temaToken);
+    expect(p.status).toBe(200);
+    expect(p.data.themeId).toBeNull();
+    expect(p.data.teamColor).toBeNull();
+    expect(p.data.personalizeHintSeenAt).toBeNull();
+  });
+
+  test("scelta tema persiste sul server (Verde, Scuro, Personalizzato)", async () => {
+    const put = await req("PUT", "/profile", { themeId: "green" }, temaToken);
+    expect(put.status).toBe(200);
+    let p = await req("GET", "/profile", undefined, temaToken);
+    expect(p.data.themeId).toBe("green");
+    const put2 = await req("PUT", "/profile", { themeId: "custom", themeCustomPrimary: "#e63946", themeCustomAccent: "#ffd700" }, temaToken);
+    expect(put2.status).toBe(200);
+    p = await req("GET", "/profile", undefined, temaToken);
+    expect(p.data.themeId).toBe("custom");
+    expect(p.data.themeCustomPrimary).toBe("#e63946");
+    expect(p.data.themeCustomAccent).toBe("#ffd700");
+  });
+
+  test("tema e colori non validi → 400", async () => {
+    expect((await req("PUT", "/profile", { themeId: "arcobaleno" }, temaToken)).status).toBe(400);
+    expect((await req("PUT", "/profile", { themeCustomPrimary: "rosso" }, temaToken)).status).toBe(400);
+    expect((await req("PUT", "/profile", { teamColor: "#12345" }, temaToken)).status).toBe(400);
+    expect((await req("PUT", "/profile", { teamColor: "blu" }, temaToken)).status).toBe(400);
+  });
+
+  test("colore squadra persiste e si può azzerare", async () => {
+    const put = await req("PUT", "/profile", { teamColor: "#1d4ed8" }, temaToken);
+    expect(put.status).toBe(200);
+    let p = await req("GET", "/profile", undefined, temaToken);
+    expect(p.data.teamColor).toBe("#1d4ed8");
+    const clear = await req("PUT", "/profile", { teamColor: null }, temaToken);
+    expect(clear.status).toBe(200);
+    p = await req("GET", "/profile", undefined, temaToken);
+    expect(p.data.teamColor).toBeNull();
+  });
+
+  test("card personalizzazione: si segna vista una sola volta", async () => {
+    const put = await req("PUT", "/profile", { personalizeHintSeen: true }, temaToken);
+    expect(put.status).toBe(200);
+    const p1 = await req("GET", "/profile", undefined, temaToken);
+    expect(p1.data.personalizeHintSeenAt).not.toBeNull();
+    await req("PUT", "/profile", { personalizeHintSeen: true }, temaToken);
+    const p2 = await req("GET", "/profile", undefined, temaToken);
+    expect(p2.data.personalizeHintSeenAt).toBe(p1.data.personalizeHintSeenAt);
+  });
+
+  test("isolamento: le preferenze di un utente non toccano gli altri", async () => {
+    const p = await req("GET", "/profile", undefined, coachToken);
+    expect(p.data.themeId).toBeNull();
+    expect(p.data.teamColor).toBeNull();
+  });
+});
