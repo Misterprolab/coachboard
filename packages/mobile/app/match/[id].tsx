@@ -1858,6 +1858,26 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       }));
     const specName = (pl: typeof match.lineup) =>
       pl.map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?").join(", ");
+    // Eventi registrati per la sezione "Note partita / eventi" del PDF
+    const surnameOf = (pid?: string | null) => allPlayers.find(p => p.id === pid)?.name?.split(" ").pop() ?? "?";
+    const eventItems: Array<{ minute: number | null; text: string }> = [];
+    if (match.goalsFor != null && match.goalsAgainst != null) {
+      eventItems.push({ minute: -1, text: `Risultato: ${match.goalsFor} – ${match.goalsAgainst}` });
+    }
+    for (const g of match.goals ?? []) {
+      const label = g.type === "autogoal" ? "Autogol" : g.type === "rigore" ? "Gol su rigore" : "Gol";
+      const assist = g.assistPlayerId ? ` (assist ${surnameOf(g.assistPlayerId)})` : "";
+      eventItems.push({ minute: g.minute ?? null, text: `${label} ${surnameOf(g.playerId)}${assist}` });
+    }
+    for (const s of match.substitutions ?? []) {
+      eventItems.push({ minute: s.minute ?? null, text: `Cambio: entra ${surnameOf(s.playerInId)}, esce ${surnameOf(s.playerOutId)}` });
+    }
+    for (const cd of match.cards ?? []) {
+      const label = cd.type === "red" ? "Espulsione" : cd.type === "injury" ? "Infortunio" : "Ammonizione";
+      eventItems.push({ minute: cd.minute ?? null, text: `${label} ${surnameOf(cd.playerId)}` });
+    }
+    eventItems.sort((a, b) => (a.minute ?? 999) - (b.minute ?? 999));
+    const eventLines = eventItems.map(e => (e.minute != null && e.minute >= 0 ? `${e.minute}' ${e.text}` : e.text));
     exportMatchPdf(
       { teamName, logoUrl, title: "Foglio Partita", subtitle: `vs ${match.opponent}` },
       {
@@ -1877,6 +1897,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
         penaltyTakers: [...match.lineup].filter(l => l.isPenaltyTaker).sort((a, b) => (a.penaltyOrder ?? 0) - (b.penaltyOrder ?? 0)).map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?"),
         wallPlayers: [...match.lineup].filter(l => l.isWallPlayer).sort((a, b) => (a.wallOrder ?? 0) - (b.wallOrder ?? 0)).map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?"),
         notes: match.notes,
+        events: eventLines,
       }
     );
   };
