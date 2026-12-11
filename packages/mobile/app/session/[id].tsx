@@ -124,7 +124,7 @@ export default function SessionDetailScreen() {
     setTimeout(() => setPdfBusy(false), 2500);
     const team = profile.activeTeam?.();
     exportSessionPdf(
-      { teamName: team?.name || "MisterProLab", logoUrl: team?.logoUri, title: "Seduta di Allenamento", subtitle: data.title },
+      { teamName: team?.name || "MisterProLab", logoUrl: team?.logoUri, accentColor: team?.color ?? null, title: "Seduta di Allenamento", subtitle: data.title },
       {
         title: data.title, date: formatDateIt(data.date), duration: computedDuration, notes: data.notes,
         exercises: exercises.map((e: any) => ({
