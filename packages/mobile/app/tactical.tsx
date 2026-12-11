@@ -17,6 +17,7 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { createExercise as dbCreateExercise } from "../lib/db/queries";
 import { useDiagramStore } from "../lib/diagramStore";
 import Svg, { Circle, Line, Rect, Path, G } from "react-native-svg";
+import { showToast } from "../lib/toastStore";
 
 // ─── Storage helpers ──────────────────────────────────────────────────────────
 function getTacticalStorageKey(): string {
@@ -812,7 +813,7 @@ export default function TacticalScreen() {
     setCurrentBoardId(board.id);
     setCurrentBoardName(board.name);
     setSaveModalVisible(false);
-    Alert.alert(t("Salvato!", "Saved!"), `"${board.name}"`);
+    showToast(t(`Salvato ✓ "${board.name}"`, `Saved ✓ "${board.name}"`));
   };
 
   return (
