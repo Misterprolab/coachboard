@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from "hono/cors";
 import { db } from './database';
-import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi } from './database/schema';
+import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates } from './database/schema';
 import { eq, inArray, and, isNull, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
@@ -362,7 +362,64 @@ const COMANDI_STRUCTURE: { key: string; title: string; rows: { key: string; labe
 const COMANDI_ROW_KEYS = new Set<string>();
 for (const sec of COMANDI_STRUCTURE) for (const r of sec.rows) COMANDI_ROW_KEYS.add(`${sec.key}.${r.key}`);
 
-function validateComandiPayload(body: any, convoked: Set<string>): { assignments: Record<string, string[]>; rowNotes: Record<string, string>; matchNotes: string | null } | string {
+// ─── Struttura comandi personalizzata per allenatore ────────────────────────
+// Ogni coach può personalizzare sezioni e compiti (tabella comandi_templates).
+// Chiavi stabili: rinominare un'etichetta NON cambia la chiave, quindi le
+// assegnazioni già salvate sopravvivono; eliminare un compito fa cadere le
+// sue assegnazioni al prossimo salvataggio (validazione sulle chiavi attuali).
+type ComandiStructure = { key: string; title: string; rows: { key: string; label: string }[] }[];
+function defaultComandiStructure(): ComandiStructure {
+  return JSON.parse(JSON.stringify(COMANDI_STRUCTURE));
+}
+function structureRowKeys(structure: ComandiStructure): Set<string> {
+  const keys = new Set<string>();
+  for (const sec of structure) for (const r of sec.rows) keys.add(`${sec.key}.${r.key}`);
+  return keys;
+}
+async function getUserComandiStructure(userId: string): Promise<{ structure: ComandiStructure; customized: boolean }> {
+  const [row] = await db.select().from(comandiTemplates).where(eq(comandiTemplates.userId, userId));
+  if (!row) return { structure: defaultComandiStructure(), customized: false };
+  const parsed = safeParseJSON(row.structure, null);
+  if (!Array.isArray(parsed)) return { structure: defaultComandiStructure(), customized: false };
+  return { structure: parsed as ComandiStructure, customized: true };
+}
+const COMANDI_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+function validateComandiStructure(input: any): ComandiStructure | string {
+  if (!Array.isArray(input)) return 'Struttura comandi non valida: serve un elenco di sezioni';
+  if (input.length < 1) return 'La struttura deve avere almeno una sezione';
+  if (input.length > 12) return 'Troppe sezioni: massimo 12';
+  const sectionKeys = new Set<string>();
+  const structure: ComandiStructure = [];
+  let totalRows = 0;
+  for (const sec of input) {
+    if (!sec || typeof sec !== 'object' || Array.isArray(sec)) return 'Sezione non valida';
+    if (typeof sec.key !== 'string' || !COMANDI_KEY_RE.test(sec.key)) return 'Chiave sezione non valida';
+    if (sectionKeys.has(sec.key)) return `Sezione duplicata: ${sec.key}`;
+    sectionKeys.add(sec.key);
+    if (typeof sec.title !== 'string' || !sec.title.trim()) return 'Ogni sezione deve avere un titolo';
+    if (sec.title.trim().length > 80) return 'Titolo sezione troppo lungo (massimo 80 caratteri)';
+    if (!Array.isArray(sec.rows)) return `Compiti non validi nella sezione "${sec.title.trim()}"`;
+    if (sec.rows.length > 30) return `Troppi compiti nella sezione "${sec.title.trim()}": massimo 30`;
+    const rowKeys = new Set<string>();
+    const rows: { key: string; label: string }[] = [];
+    for (const r of sec.rows) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return 'Compito non valido';
+      if (typeof r.key !== 'string' || !COMANDI_KEY_RE.test(r.key)) return 'Chiave compito non valida';
+      if (rowKeys.has(r.key)) return `Compito duplicato nella sezione "${sec.title.trim()}": ${r.key}`;
+      rowKeys.add(r.key);
+      if (typeof r.label !== 'string' || !r.label.trim()) return 'Ogni compito deve avere un nome';
+      if (r.label.trim().length > 80) return 'Nome compito troppo lungo (massimo 80 caratteri)';
+      rows.push({ key: r.key, label: r.label.trim() });
+    }
+    totalRows += rows.length;
+    structure.push({ key: sec.key, title: sec.title.trim(), rows });
+  }
+  if (totalRows < 1) return 'La struttura deve avere almeno un compito';
+  if (totalRows > 120) return 'Troppi compiti in totale: massimo 120';
+  return structure;
+}
+
+function validateComandiPayload(body: any, convoked: Set<string>, rowKeys: Set<string> = COMANDI_ROW_KEYS): { assignments: Record<string, string[]>; rowNotes: Record<string, string>; matchNotes: string | null } | string {
   if (!body || typeof body !== 'object') return 'Comandi partita non validi';
   const rawA = body.assignments ?? {};
   const rawN = body.rowNotes ?? {};
@@ -370,7 +427,7 @@ function validateComandiPayload(body: any, convoked: Set<string>): { assignments
   if (typeof rawN !== 'object' || Array.isArray(rawN)) return 'Note non valide';
   const assignments: Record<string, string[]> = {};
   for (const [key, val] of Object.entries(rawA)) {
-    if (!COMANDI_ROW_KEYS.has(key)) return `Riga comandi sconosciuta: ${key}`;
+    if (!rowKeys.has(key)) return `Riga comandi sconosciuta: ${key}`;
     if (!Array.isArray(val)) return 'Assegnazione non valida: serve un elenco di giocatori';
     if (val.length > 25) return 'Troppi giocatori in una sola riga';
     const ids: string[] = [];
@@ -382,7 +439,7 @@ function validateComandiPayload(body: any, convoked: Set<string>): { assignments
   }
   const rowNotes: Record<string, string> = {};
   for (const [key, val] of Object.entries(rawN)) {
-    if (!COMANDI_ROW_KEYS.has(key)) return `Riga comandi sconosciuta: ${key}`;
+    if (!rowKeys.has(key)) return `Riga comandi sconosciuta: ${key}`;
     const v = optStr(val, MAX_MEDIUM);
     if (v === undefined) return 'Nota troppo lunga';
     if (v) rowNotes[key] = v;
@@ -447,16 +504,25 @@ async function buildCopyOps(sourceMatchId: string, targetMatchId: string, userId
   if (lineupRows.length > 0) ops.push(db.insert(matchLineup).values(lineupRows));
   let comandiCopied = 0;
   if (srcComandi) {
+    // Copia solo i compiti presenti nella struttura ATTUALE del coach:
+    // i compiti nuovi restano vuoti, quelli eliminati non vengono copiati.
+    const { structure } = await getUserComandiStructure(userId);
+    const rowKeys = structureRowKeys(structure);
     const a = safeParseJSON(srcComandi.assignments, {});
     const filtered: Record<string, string[]> = {};
     for (const [k, v] of Object.entries(a)) {
-      if (!COMANDI_ROW_KEYS.has(k) || !Array.isArray(v)) continue;
+      if (!rowKeys.has(k) || !Array.isArray(v)) continue;
       const ids = (v as any[]).filter((pid: any) => typeof pid === 'string' && convokedIds.has(pid));
       if (ids.length > 0) { filtered[k] = ids; comandiCopied += ids.length; }
     }
+    const n = safeParseJSON(srcComandi.rowNotes, {});
+    const filteredNotes: Record<string, string> = {};
+    for (const [k, v] of Object.entries(n)) {
+      if (rowKeys.has(k) && typeof v === 'string' && v) filteredNotes[k] = v;
+    }
     ops.push(db.insert(matchComandi).values({
       id: randomUUID(), matchId: targetMatchId,
-      assignments: JSON.stringify(filtered), rowNotes: srcComandi.rowNotes ?? '{}',
+      assignments: JSON.stringify(filtered), rowNotes: JSON.stringify(filteredNotes),
       matchNotes: srcComandi.matchNotes ?? null, updatedAt: Date.now(),
     }));
   }
@@ -580,6 +646,7 @@ async function runMigrations() {
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_session_player ON session_attendance(session_id, player_id)`); } catch (_) {}
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS match_comandi (id TEXT PRIMARY KEY, match_id TEXT NOT NULL, assignments TEXT NOT NULL DEFAULT '{}', row_notes TEXT NOT NULL DEFAULT '{}', match_notes TEXT, updated_at INTEGER NOT NULL)`); } catch (_) {}
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_comandi_match ON match_comandi(match_id)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS comandi_templates (id TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE, structure TEXT NOT NULL, updated_at INTEGER NOT NULL)`); } catch (_) {}
   try {
     const sa = getAdminEmails()[0];
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
@@ -3701,7 +3768,25 @@ const app = new Hono()
   })
 
   // ─── FASE 3: COMANDI PARTITA ────────────────────────────────────────────────
-  .get('/comandi-structure', authMiddleware, async (c) => c.json({ structure: COMANDI_STRUCTURE }, 200))
+  .get('/comandi-structure', authMiddleware, async (c) => {
+    const { structure, customized } = await getUserComandiStructure((c as any).get('userId') as string);
+    return c.json({ structure, customized }, 200);
+  })
+  .put('/comandi-structure', authMiddleware, async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const validated = validateComandiStructure(body?.structure);
+    if (typeof validated === 'string') return c.json({ error: validated }, 400);
+    const userId = (c as any).get('userId') as string;
+    const [existing] = await db.select().from(comandiTemplates).where(eq(comandiTemplates.userId, userId));
+    const row = { id: existing?.id ?? randomUUID(), userId, structure: JSON.stringify(validated), updatedAt: Date.now() };
+    if (existing) await db.update(comandiTemplates).set(row).where(eq(comandiTemplates.id, existing.id));
+    else await db.insert(comandiTemplates).values(row);
+    return c.json({ success: true, structure: validated, customized: true }, 200);
+  })
+  .post('/comandi-structure/reset', authMiddleware, async (c) => {
+    await db.delete(comandiTemplates).where(eq(comandiTemplates.userId, (c as any).get('userId') as string));
+    return c.json({ success: true, structure: defaultComandiStructure(), customized: false }, 200);
+  })
   .get('/matches/:id/comandi', authMiddleware, async (c) => {
     const id = c.req.param('id');
     const match = await getOwnedMatch(id, c.get('userId'));
@@ -3714,7 +3799,8 @@ const app = new Hono()
     if (!match) return c.json({ error: 'Partita non trovata' }, 404);
     const body = await c.req.json().catch(() => null);
     const convoked = await getConvokedIds(id);
-    const validated = validateComandiPayload(body, convoked);
+    const { structure } = await getUserComandiStructure((c as any).get('userId') as string);
+    const validated = validateComandiPayload(body, convoked, structureRowKeys(structure));
     if (typeof validated === 'string') return c.json({ error: validated }, 400);
     const existing = await getComandiRow(id);
     const row = {
