@@ -23,6 +23,18 @@ export const users = sqliteTable("users", {
   onboardingCompletedAt: integer("onboarding_completed_at"),
   onboardingDismissedAt: integer("onboarding_dismissed_at"),
   onboardingLibrarySeenAt: integer("onboarding_library_seen_at"),
+  // Tutorial di primo accesso (tour delle funzionalità): valorizzato alla
+  // prima chiusura (completato o saltato) → non ricompare mai in automatico.
+  // La revisione manuale ("Rivedi il tutorial") non lo azzera.
+  tutorialSeenAt: integer("tutorial_seen_at"),
+  // Tema e personalizzazione: tema app scelto dall'utente (null = mai scelto
+  // → default "light" lato client), colori custom e colore squadra (accenti
+  // app + PDF). personalizeHintSeenAt: card "Rendi CoachBoard tuo" vista/chiusa.
+  themeId: text("theme_id"),
+  themeCustomPrimary: text("theme_custom_primary"),
+  themeCustomAccent: text("theme_custom_accent"),
+  teamColor: text("team_color"),
+  personalizeHintSeenAt: integer("personalize_hint_seen_at"),
 });
 
 // ─── INVITE CODES ─────────────────────────────────────────────────────────────
