@@ -18,6 +18,8 @@ export type OnboardingState = {
   dismissedAt: number | null;
   librarySeenAt: number | null;
   hidden: boolean;
+  /** Tutorial di primo accesso: null = mai visto → il tour si mostra una volta. */
+  tutorialSeenAt: number | null;
 };
 
 const CACHE_KEY = "cb_onboarding_state_v2";
@@ -74,7 +76,7 @@ export async function fetchOnboardingState(): Promise<OnboardingState | null> {
   }
 }
 
-export async function patchOnboarding(action: "dismiss" | "undismiss" | "library-seen" | "complete"): Promise<OnboardingState | null> {
+export async function patchOnboarding(action: "dismiss" | "undismiss" | "library-seen" | "complete" | "tutorial-seen"): Promise<OnboardingState | null> {
   if (Platform.OS !== "web") {
     // Nativo: nessuno server, persistiamo in AsyncStorage con la stessa semantica
     const cached = await readCachedState();
@@ -82,11 +84,13 @@ export async function patchOnboarding(action: "dismiss" | "undismiss" | "library
     const base: OnboardingState = cached ?? {
       steps: { roster: false, session: false, match: false, library: false },
       allDone: false, completedAt: null, dismissedAt: null, librarySeenAt: null, hidden: false,
+      tutorialSeenAt: null,
     };
     if (action === "dismiss" && !base.completedAt) base.dismissedAt = now;
     if (action === "undismiss" && !base.completedAt) base.dismissedAt = null;
     if (action === "library-seen") { base.librarySeenAt = base.librarySeenAt ?? now; base.steps.library = true; }
     if (action === "complete") base.completedAt = base.completedAt ?? now;
+    if (action === "tutorial-seen") base.tutorialSeenAt = base.tutorialSeenAt ?? now;
     base.hidden = !!base.completedAt || !!base.dismissedAt;
     await writeCachedState(base);
     return base;
