@@ -34,13 +34,13 @@ type LineupPlayer = {
   wallOrder?: number | null; cornerOrder?: number | null; freekickOrder?: number | null; penaltyOrder?: number | null;
   posX?: number | null; posY?: number | null; player?: Player;
 };
-type Goal = { id?: string; playerId: string | null; minute: number | null; type: "goal" | "autogoal" | "rigore"; notes: string; player?: Player };
+type Goal = { id?: string; playerId: string | null; assistPlayerId?: string | null; minute: number | null; type: "goal" | "autogoal" | "rigore"; notes: string; player?: Player; assistPlayer?: Player | null };
 type Substitution = { playerOutId: string; playerInId: string; minute?: number | null };
 type Match = {
   id: string; opponent: string; date: string; time?: string; venue?: string;
   homeAway: string; competition?: string; formation?: string; notes?: string;
   meetingTime?: string; meetingPlace?: string;
-  goalsFor?: number; goalsAgainst?: number;
+  goalsFor?: number; goalsAgainst?: number; matchDuration?: number | null;
   substitutions?: Substitution[];
   convocations: { playerId: string; jerseyNumber?: number | null; rating?: number | null; player?: Player }[];
   lineup: LineupPlayer[]; goals: Goal[];
@@ -136,7 +136,7 @@ const SECTIONS: { key: Section; it: string; en: string }[] = [
   { key: "convocati", it: "Convocati", en: "Squad" },
   { key: "formazione", it: "Formazione", en: "Lineup" },
   { key: "specialisti", it: "Specialisti", en: "Roles" },
-  { key: "riepilogo", it: "📋", en: "📋" },
+  { key: "riepilogo", it: "Riepilogo", en: "Summary" },
   { key: "risultato", it: "Risultato", en: "Result" },
 ];
 
@@ -241,12 +241,16 @@ export default function MatchDetailScreen() {
         </View>
       )}
 
-      <View style={s.tabs}>
-        {SECTIONS.map(sec => (
-          <TouchableOpacity key={sec.key} style={[s.tab, section === sec.key && s.tabActive]} onPress={() => setSection(sec.key)}>
-            <Text style={[s.tabTxt, section === sec.key && s.tabTxtActive]}>{t(sec.it, sec.en)}</Text>
-          </TouchableOpacity>
-        ))}
+      <View style={s.tabsWrap}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.tabs}>
+          {SECTIONS.map(sec => (
+            <TouchableOpacity key={sec.key} style={[s.tab, section === sec.key && s.tabActive]} onPress={() => setSection(sec.key)} accessibilityLabel={t(sec.it, sec.en)}>
+              <Text style={[s.tabTxt, section === sec.key && s.tabTxtActive]} numberOfLines={1}>{t(sec.it, sec.en)}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        <View pointerEvents="none" style={[s.tabsFade, s.tabsFadeLeft]} />
+        <View pointerEvents="none" style={[s.tabsFade, s.tabsFadeRight]} />
       </View>
 
       <ScrollView ref={mainScrollRef} contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
@@ -270,6 +274,7 @@ function InfoSection({ match, id, qc, c }: { match: Match; id: string; qc: any; 
     opponent: match.opponent, date: match.date, time: match.time ?? "",
     venue: match.venue ?? "", competition: match.competition ?? "",
     homeAway: match.homeAway, formation: match.formation ?? "", notes: match.notes ?? "",
+    matchDuration: match.matchDuration != null ? String(match.matchDuration) : "",
   });
   const updateMatch = useMutation({
     mutationFn: (data: typeof form) => dbUpdateMatch(id, {
@@ -277,6 +282,7 @@ function InfoSection({ match, id, qc, c }: { match: Match; id: string; qc: any; 
       time: data.time || null, venue: data.venue || null,
       competition: data.competition || null, homeAway: data.homeAway,
       formation: data.formation || null, notes: data.notes || null,
+      matchDuration: data.matchDuration ? parseInt(data.matchDuration) : null,
     }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["match", id] }); setEditing(false); showToast(t("Salvato ✓", "Saved ✓")); },
   });
@@ -293,6 +299,7 @@ function InfoSection({ match, id, qc, c }: { match: Match; id: string; qc: any; 
           match.venue ? { label: t("Campo","Venue"), val: match.venue } : null,
           match.competition ? { label: t("Competizione","Competition"), val: match.competition } : null,
           { label: t("Tipo","Type"), val: t(HA_LABELS[match.homeAway]?.it ?? match.homeAway, HA_LABELS[match.homeAway]?.en ?? match.homeAway) },
+          { label: t("Durata partita","Match duration"), val: `${match.matchDuration ?? 90} min` },
           match.formation ? { label: t("Modulo","Formation"), val: match.formation, primary: true } : null,
         ].filter(Boolean).map((row: any) => (
           <View key={row.label} style={s2.infoRow}>
@@ -335,6 +342,23 @@ function InfoSection({ match, id, qc, c }: { match: Match; id: string; qc: any; 
           </TouchableOpacity>
         ))}
       </View>
+      <Text style={s2.label}>{t("Durata partita (minuti)","Match duration (minutes)")}</Text>
+      <View style={s2.segRow}>
+        {(["80","90"] as const).map(d => (
+          <TouchableOpacity key={d} style={[s2.seg, form.matchDuration === d && s2.segActive]} onPress={() => setForm(f => ({ ...f, matchDuration: d }))}>
+            <Text style={[s2.segTxt, form.matchDuration === d && s2.segTxtActive]}>{d}'</Text>
+          </TouchableOpacity>
+        ))}
+        <TextInput
+          style={[s2.input, { flex: 1, marginBottom: 0 }]}
+          value={form.matchDuration}
+          onChangeText={v => setForm(f => ({ ...f, matchDuration: v.replace(/[^0-9]/g, "") }))}
+          keyboardType="number-pad"
+          placeholder={t("Altra (es. 70)","Other (e.g. 70)")}
+          placeholderTextColor={c.textDim}
+        />
+      </View>
+      <Text style={{ fontSize: 11, color: c.textDim, marginBottom: 8, fontStyle: "italic" }}>{t("Usata per calcolare i minuti giocati nelle statistiche (U19 spesso 80').","Used to compute minutes played in stats (U19 often 80').")}</Text>
       <Text style={s2.label}>{t("Casa / Trasferta","Home / Away")}</Text>
       <View style={s2.segRow}>
         {(["home","away","neutral"] as const).map(opt => (
@@ -856,8 +880,8 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
         })}
       </ScrollView>
       {/* Pitch edit mode modal */}
-      <Modal visible={pitchEditMode} transparent animationType="fade" onRequestClose={() => setPitchEditMode(false)}>
-        <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.88)", alignItems: "center", justifyContent: "center" }}>
+      <Modal visible={pitchEditMode} transparent={false} animationType="fade" onRequestClose={() => setPitchEditMode(false)}>
+        <View style={{ flex: 1, backgroundColor: "#0b1f14", alignItems: "center", justifyContent: "center" }}>
           {/* Header bar */}
           <View style={{ width: PW + 32, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12, paddingHorizontal: 4 }}>
             <Text style={{ color: "#fff", fontSize: 13, fontWeight: "700", opacity: 0.7 }}>{t("Trascina i giocatori · Tieni premuto per modificare","Drag players · Long-press to edit")}</Text>
@@ -922,8 +946,8 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
           )}
         </View>
       )}
-      {/* Static pitch preview (not draggable) */}
-      {lineup.length > 0 && match.formation ? (
+      {/* Static pitch preview (not draggable) — nascosta mentre il modale di modifica è aperto: niente doppio campo fantasma */}
+      {!pitchEditMode && lineup.length > 0 && match.formation ? (
         <>
         <TouchableOpacity
           activeOpacity={0.9}
@@ -1273,8 +1297,8 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   const [cards, setCards] = useState<CardForm[]>((match.cards ?? []).map(toCF));
   const [showAddCard, setShowAddCard] = useState(false);
   const [newCard, setNewCard] = useState<CardForm>({ playerId: "", type: "yellow", minute: "", notes: "" });
-  type GoalForm = { playerId: string; minute: string; type: "goal" | "autogoal" | "rigore"; notes: string };
-  const toGF = (g: Goal): GoalForm => ({ playerId: g.playerId || "", minute: g.minute != null ? String(g.minute) : "", type: g.type as any, notes: g.notes || "" });
+  type GoalForm = { playerId: string; assistPlayerId: string; minute: string; type: "goal" | "autogoal" | "rigore"; notes: string };
+  const toGF = (g: Goal): GoalForm => ({ playerId: g.playerId || "", assistPlayerId: g.assistPlayerId || "", minute: g.minute != null ? String(g.minute) : "", type: g.type as any, notes: g.notes || "" });
   const [goalsFor, setGoalsFor] = useState<string>(match.goalsFor != null ? String(match.goalsFor) : "");
   const [goalsAgainst, setGoalsAgainst] = useState<string>(match.goalsAgainst != null ? String(match.goalsAgainst) : "");
   const [goals, setGoals] = useState<GoalForm[]>(match.goals.map(toGF));
@@ -1296,7 +1320,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     }
   }, [match.goalsFor, match.goalsAgainst, match.goals.length, match.substitutions?.length, match.cards?.length]);
   const [showAddGoal, setShowAddGoal] = useState(false);
-  const [newGoal, setNewGoal] = useState<GoalForm>({ playerId: "", minute: "", type: "goal", notes: "" });
+  const [newGoal, setNewGoal] = useState<GoalForm>({ playerId: "", assistPlayerId: "", minute: "", type: "goal", notes: "" });
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -1309,6 +1333,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
         id,
         goals.map(g => ({
           playerId: g.playerId || null,
+          assistPlayerId: g.assistPlayerId || null,
           minute: g.minute ? parseInt(g.minute) : null,
           type: g.type,
           notes: g.notes || null,
@@ -1328,6 +1353,52 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       qc.invalidateQueries({ queryKey: ["matches"] });
     },
   });
+
+  // ── Salvataggio automatico (come le altre sezioni): debounce + flush allo smontaggio ──
+  const [resultDirty, setResultDirty] = useState(false);
+  const [resultSaving, setResultSaving] = useState(false);
+  const resultStateRef = useRef({ goalsFor, goalsAgainst, goals, subs, cards, ratings });
+  resultStateRef.current = { goalsFor, goalsAgainst, goals, subs, cards, ratings };
+  const resultTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistResult = async () => {
+    const st = resultStateRef.current;
+    setResultSaving(true);
+    try {
+      const gf = st.goalsFor !== "" ? parseInt(st.goalsFor) : null;
+      const ga = st.goalsAgainst !== "" ? parseInt(st.goalsAgainst) : null;
+      await dbReplaceGoals(id, st.goals.map(g => ({
+        playerId: g.playerId || null,
+        assistPlayerId: g.assistPlayerId || null,
+        minute: g.minute ? parseInt(g.minute) : null,
+        type: g.type,
+        notes: g.notes || null,
+      })), gf, ga);
+      await dbUpdateMatchSubstitutions(id, st.subs.map(x => ({ playerOutId: x.playerOutId, playerInId: x.playerInId, minute: x.minute ? parseInt(x.minute) : null })));
+      await dbUpdateMatchCards(id, st.cards.map(cd => ({ playerId: cd.playerId, type: cd.type, minute: cd.minute ? parseInt(cd.minute) : null, notes: cd.notes || null })));
+      const ratingsPayload = Object.entries(st.ratings).map(([playerId, v]) => ({ playerId, rating: v !== "" ? Math.min(10, Math.max(1, parseFloat(v))) : null }));
+      if (ratingsPayload.length > 0) await dbUpdateMatchRatings(id, ratingsPayload);
+      setResultDirty(false);
+      setSaveError(null);
+      qc.invalidateQueries({ queryKey: ["match", id] });
+      qc.invalidateQueries({ queryKey: ["matches"] });
+      qc.invalidateQueries({ queryKey: ["playerStats"] });
+      qc.invalidateQueries({ queryKey: ["player-stats"] });
+      qc.invalidateQueries({ queryKey: ["top-scorers"] });
+    } catch {
+      setSaveError(t("Salvataggio automatico non riuscito: le modifiche restano qui, riprova con Salva.","Autosave failed: your changes are still here, retry with Save."));
+    } finally { setResultSaving(false); }
+  };
+  const scheduleResultAutoSave = () => {
+    setResultDirty(true);
+    if (resultTimer.current) clearTimeout(resultTimer.current);
+    resultTimer.current = setTimeout(() => { persistResult(); }, 900);
+  };
+  // Cambiando tab (smontaggio) salva subito: niente gol/cambi/voti persi.
+  useEffect(() => () => {
+    if (resultTimer.current) clearTimeout(resultTimer.current);
+    persistResult();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const lineupPlayerIds = new Set(match.lineup.map(l => l.playerId));
   const convPlayerIds = new Set(match.convocations.map(cv => cv.playerId));
@@ -1358,13 +1429,14 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   const { onField, onBench } = computeFieldState();
   const playersOnField = allConvocated.filter(p => onField.has(p.id));
   const playersOnBench = allConvocated.filter(p => onBench.has(p.id));
-  const addCard = () => { if (!newCard.playerId) return; setCards(prev => [...prev, { ...newCard }]); setNewCard({ playerId: "", type: "yellow", minute: "", notes: "" }); setShowAddCard(false); };
-  const addGoal = () => { setGoals(prev => [...prev, { ...newGoal }]); setNewGoal({ playerId: "", minute: "", type: "goal", notes: "" }); setShowAddGoal(false); };
+  const addCard = () => { if (!newCard.playerId) return; setCards(prev => [...prev, { ...newCard }]); setNewCard({ playerId: "", type: "yellow", minute: "", notes: "" }); setShowAddCard(false); scheduleResultAutoSave(); };
+  const addGoal = () => { setGoals(prev => [...prev, { ...newGoal }]); setNewGoal({ playerId: "", assistPlayerId: "", minute: "", type: "goal", notes: "" }); setShowAddGoal(false); scheduleResultAutoSave(); };
   const addSub = () => {
     if (!newSub.playerOutId || !newSub.playerInId) return;
     setSubs(prev => [...prev, { ...newSub }]);
     setNewSub({ playerOutId: "", playerInId: "", minute: "" });
     setShowAddSub(false);
+    scheduleResultAutoSave();
   };
   const GOAL_TYPE_LABELS: Record<string,{it:string;en:string}> = { goal:{it:"Gol",en:"Goal"}, autogoal:{it:"Autogol",en:"Own goal"}, rigore:{it:"Rigore",en:"Penalty"} };
   const GOAL_TYPE_COLORS: Record<string,string> = { goal: c.primary, autogoal: c.danger, rigore: c.accent };
@@ -1372,10 +1444,31 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   return (
     <View>
       <View style={s2.scoreRow}>
-        <View style={s2.scoreBox}><Text style={s2.scoreLabel}>{t("Gol fatti","Goals for")}</Text><TextInput style={s2.scoreInput} value={goalsFor} onChangeText={setGoalsFor} keyboardType="number-pad" placeholder="0" placeholderTextColor={c.textDim} /></View>
+        <View style={s2.scoreBox}><Text style={s2.scoreLabel}>{t("Gol fatti","Goals for")}</Text><TextInput style={s2.scoreInput} value={goalsFor} onChangeText={v => { setGoalsFor(v); scheduleResultAutoSave(); }} keyboardType="number-pad" placeholder="0" placeholderTextColor={c.textDim} /></View>
         <Text style={s2.scoreDash}>–</Text>
-        <View style={s2.scoreBox}><Text style={s2.scoreLabel}>{t("Gol subiti","Goals against")}</Text><TextInput style={s2.scoreInput} value={goalsAgainst} onChangeText={setGoalsAgainst} keyboardType="number-pad" placeholder="0" placeholderTextColor={c.textDim} /></View>
+        <View style={s2.scoreBox}><Text style={s2.scoreLabel}>{t("Gol subiti","Goals against")}</Text><TextInput style={s2.scoreInput} value={goalsAgainst} onChangeText={v => { setGoalsAgainst(v); scheduleResultAutoSave(); }} keyboardType="number-pad" placeholder="0" placeholderTextColor={c.textDim} /></View>
       </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
+        {resultSaving
+          ? <><ActivityIndicator size={12} color={c.primary} /><Text style={{ fontSize: 11, color: c.textMuted }}>{t("Salvataggio…","Saving…")}</Text></>
+          : resultDirty
+            ? <Text style={{ fontSize: 11, color: c.accent, fontWeight: "700" }}>● {t("Modifiche non salvate","Unsaved changes")}</Text>
+            : <Text style={{ fontSize: 11, color: c.primary, fontWeight: "700" }}>{t("Salvato ✓ (automatico)","Saved ✓ (automatic)")}</Text>}
+      </View>
+      {(() => {
+        const gfNum = goalsFor !== "" ? parseInt(goalsFor) : null;
+        const scorersCount = goals.filter(g => g.type !== "autogoal").length;
+        if (gfNum != null && scorersCount !== gfNum) {
+          return (
+            <View style={{ backgroundColor: "#f1c40f22", borderColor: "#f1c40f", borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 12 }}>
+              <Text style={{ color: "#f1c40f", fontWeight: "600", fontSize: 12 }}>
+                {t(`Attenzione: punteggio ${gfNum} gol fatti, ma ${scorersCount} marcatori registrati. Controlla se manca qualcuno (puoi comunque salvare).`, `Heads up: score says ${gfNum} goals for, but ${scorersCount} scorers recorded. Check if someone is missing (you can still save).`)}
+              </Text>
+            </View>
+          );
+        }
+        return null;
+      })()}
       {/* Marcatori */}
       <View style={s2.sectionHeader}>
         <Text style={s2.sectionTitle}>{t("Marcatori","Scorers")}</Text>
@@ -1391,10 +1484,10 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
             <View style={[s2.goalDot, { backgroundColor: GOAL_TYPE_COLORS[g.type] }]} />
             <View style={s2.goalInfo}>
               <Text style={s2.goalPlayer}>{scorer ? scorer.name : t("Autore sconosciuto","Unknown scorer")}{g.minute ? <Text style={s2.goalMin}> {g.minute}'</Text> : null}</Text>
-              <Text style={[s2.goalType, { color: GOAL_TYPE_COLORS[g.type] }]}>{t(GOAL_TYPE_LABELS[g.type].it, GOAL_TYPE_LABELS[g.type].en)}</Text>
+              <Text style={[s2.goalType, { color: GOAL_TYPE_COLORS[g.type] }]}>{t(GOAL_TYPE_LABELS[g.type].it, GOAL_TYPE_LABELS[g.type].en)}{g.assistPlayerId ? ` · ${t("assist","assist")} ${allPlayers.find(p => p.id === g.assistPlayerId)?.name?.split(" ").pop() ?? ""}` : ""}</Text>
               {g.notes ? <Text style={s2.goalNotes}>{g.notes}</Text> : null}
             </View>
-            <TouchableOpacity onPress={() => setGoals(prev => prev.filter((_, i) => i !== idx))} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
+            <TouchableOpacity onPress={() => { setGoals(prev => prev.filter((_, i) => i !== idx)); scheduleResultAutoSave(); }} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
           </View>
         );
       })}
@@ -1421,7 +1514,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
                 {s.minute ? <Text style={s2.goalMin}>  {s.minute}'</Text> : null}
               </Text>
             </View>
-            <TouchableOpacity onPress={() => setSubs(prev => prev.filter((_, i) => i !== idx))} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
+            <TouchableOpacity onPress={() => { setSubs(prev => prev.filter((_, i) => i !== idx)); scheduleResultAutoSave(); }} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
           </View>
         );
       })}
@@ -1450,7 +1543,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
               <Text style={[s2.goalType, { color: CARD_COLORS[cd.type] }]}>{t(CARD_LABELS[cd.type].it, CARD_LABELS[cd.type].en)}</Text>
               {cd.notes ? <Text style={s2.goalNotes}>{cd.notes}</Text> : null}
             </View>
-            <TouchableOpacity onPress={() => setCards(prev => prev.filter((_, i) => i !== idx))} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
+            <TouchableOpacity onPress={() => { setCards(prev => prev.filter((_, i) => i !== idx)); scheduleResultAutoSave(); }} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
           </View>
         );
       })}
@@ -1497,8 +1590,9 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
                 <TouchableOpacity
                   onPress={() => {
                     const cur = ratings[cv.playerId] !== "" ? parseFloat(ratings[cv.playerId]) : 5;
-                    const next = Math.max(1, Math.round(cur) - 1);
+                    const next = Math.max(1, Math.round((cur - 0.5) * 2) / 2);
                     setRatings(r => ({ ...r, [cv.playerId]: String(next) }));
+                    scheduleResultAutoSave();
                   }}
                   style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center", marginRight: 4 }}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
@@ -1507,14 +1601,15 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
                 </TouchableOpacity>
                 {/* value */}
                 <View style={{ width: 36, alignItems: "center" }}>
-                  <Text style={{ color: ratingColor, fontWeight: "700", fontSize: 16 }}>{val !== "" ? val : "—"}</Text>
+                  <Text style={{ color: ratingColor, fontWeight: "700", fontSize: 16 }}>{val !== "" ? val.replace(".", ",") : "—"}</Text>
                 </View>
                 {/* + button */}
                 <TouchableOpacity
                   onPress={() => {
-                    const cur = ratings[cv.playerId] !== "" ? parseFloat(ratings[cv.playerId]) : 4;
-                    const next = Math.min(10, Math.round(cur) + 1);
+                    const cur = ratings[cv.playerId] !== "" ? parseFloat(ratings[cv.playerId]) : 4.5;
+                    const next = Math.min(10, Math.round((cur + 0.5) * 2) / 2);
                     setRatings(r => ({ ...r, [cv.playerId]: String(next) }));
+                    scheduleResultAutoSave();
                   }}
                   style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center", marginLeft: 4 }}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
@@ -1553,6 +1648,18 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
                     <Text style={s2.playerName}>{p.name}</Text>
                     {p.number != null && <Text style={s2.playerNum}>#{p.number}</Text>}
                     {newGoal.playerId === p.id && <Check color={c.primary} size={16} weight="bold" />}
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              <Text style={s2.label}>{t("Assist (opzionale)","Assist (optional)")}</Text>
+              <ScrollView style={{ maxHeight: 140 }} nestedScrollEnabled>
+                <TouchableOpacity style={[s2.playerRow, !newGoal.assistPlayerId && s2.playerRowActive]} onPress={() => setNewGoal(g => ({ ...g, assistPlayerId: "" }))}><Text style={s2.playerName}>{t("— Nessun assist —","— No assist —")}</Text></TouchableOpacity>
+                {scorerOptions.filter(p => p.id !== newGoal.playerId).map(p => (
+                  <TouchableOpacity key={p.id} style={[s2.playerRow, newGoal.assistPlayerId === p.id && s2.playerRowActive]} onPress={() => setNewGoal(g => ({ ...g, assistPlayerId: p.id }))}>
+                    <View style={[s2.playerDot, { backgroundColor: ROLE_COLORS[p.role] || c.primary }]} />
+                    <Text style={s2.playerName}>{p.name}</Text>
+                    {p.number != null && <Text style={s2.playerNum}>#{p.number}</Text>}
+                    {newGoal.assistPlayerId === p.id && <Check color={c.primary} size={16} weight="bold" />}
                   </TouchableOpacity>
                 ))}
               </ScrollView>
@@ -1767,9 +1874,10 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
     ? (lang === "it" ? "CASA" : "HOME")
     : (lang === "it" ? "TRASFERTA" : "AWAY");
 
-  // Pitch: leggermente più stretto per lasciare spazio agli altri elementi
+  // Pitch con le stesse proporzioni del campo Formazione (verticale 1.42):
+  // niente campo schiacciato, etichette leggibili.
   const PITCH_W2 = Math.floor(W * 0.88);
-  const PITCH_H2 = Math.floor(PITCH_W2 * 0.72);
+  const PITCH_H2 = Math.floor(PITCH_W2 * 1.42);
 
   return (
     <View style={s2.sheet}>
@@ -1808,11 +1916,15 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
           const finalPos = (posX != null && posY != null) ? { x: posX, y: posY } : (defaultPos ?? { x: 50, y: 50 });
           const px = (finalPos.x / 100) * PITCH_W2;
           const py = (finalPos.y / 100) * PITCH_H2;
+          // Clamp: il token (con nome e ruolo) resta sempre dentro il campo,
+          // così l'etichetta del portiere non viene tagliata in basso.
+          const tokenTop = Math.min(Math.max(py - 16, 2), PITCH_H2 - 46);
+          const tokenLeft = Math.min(Math.max(px - 24, 2), PITCH_W2 - 50);
           const color = player ? (ROLE_COLORS[player.role] ?? "#888") : "#888";
           const num = convJerseyMap[player?.id ?? ""] != null ? String(convJerseyMap[player?.id ?? ""]) : jerseyNumber != null ? String(jerseyNumber) : (player?.number?.toString() ?? "?");
           const surname = player?.name?.split(" ").pop() ?? "?";
           return (
-            <View key={slotIdx} style={{ position: "absolute", left: px - 24, top: py - 16, width: 48, alignItems: "center" }}>
+            <View key={slotIdx} style={{ position: "absolute", left: tokenLeft, top: tokenTop, width: 48, alignItems: "center" }}>
               <View style={{ width: 27, height: 27, borderRadius: 13.5, backgroundColor: color, borderWidth: 1.5, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 3 }}>
                 <Text style={{ fontSize: 9.5, fontWeight: "900", color: "#000" }}>{num}</Text>
               </View>
@@ -1924,8 +2036,12 @@ function mkStyles(c: ThemeColors) {
     scoreNum: { fontSize: 26, fontWeight: "900" },
     resultBadge: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
     resultTxt: { fontSize: 14, fontWeight: "800" },
-    tabs: { flexDirection: "row", marginHorizontal: 16, marginBottom: 8, gap: 6 },
-    tab: { flex: 1, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: c.border, alignItems: "center" },
+    tabsWrap: { position: "relative", marginBottom: 8 },
+    tabs: { flexDirection: "row", paddingHorizontal: 16, gap: 6 },
+    tabsFade: { position: "absolute", top: 0, bottom: 0, width: 22 },
+    tabsFadeLeft: { left: 0, backgroundColor: c.bg, opacity: 0.55 },
+    tabsFadeRight: { right: 0, backgroundColor: c.bg, opacity: 0.55 },
+    tab: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: c.border, alignItems: "center", minHeight: 38, justifyContent: "center" },
     tabActive: { borderColor: c.primary, backgroundColor: c.primary + "18" },
     tabTxt: { fontSize: 12, fontWeight: "700", color: c.textDim },
     tabTxtActive: { color: c.primary },
