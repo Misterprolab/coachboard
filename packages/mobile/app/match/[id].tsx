@@ -17,6 +17,7 @@ import { exportMatchPdf, exportConvocationPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
 import { compareBySurname } from "../../lib/playerSort";
 
+import { showToast } from "../../lib/toastStore";
 import {
   getMatch, getPlayers, updateMatch as dbUpdateMatch, deleteMatch as dbDeleteMatch,
   updateMatchSubstitutions as dbUpdateMatchSubstitutions, updateMatchCards as dbUpdateMatchCards,
@@ -252,7 +253,7 @@ function InfoSection({ match, id, qc, c }: { match: Match; id: string; qc: any; 
       competition: data.competition || null, homeAway: data.homeAway,
       formation: data.formation || null, notes: data.notes || null,
     }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["match", id] }); setEditing(false); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["match", id] }); setEditing(false); showToast(t("Salvato ✓", "Saved ✓")); },
   });
   const HA_LABELS: Record<string,{it:string;en:string}> = {
     home:{it:"Casa",en:"Home"}, away:{it:"Trasferta",en:"Away"}, neutral:{it:"Neutro",en:"Neutral"},
@@ -1207,6 +1208,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     onError: () => setSaveError(t("Salvataggio valutazioni non riuscito. Controlla la connessione e riprova.","Ratings save failed. Check your connection and retry.")),
     onSuccess: () => {
       setSaveError(null);
+      showToast(t("Valutazioni salvate ✓", "Ratings saved ✓"));
       setRatingsSaved(true);
       setTimeout(() => setRatingsSaved(false), 2000);
       qc.invalidateQueries({ queryKey: ["match", id] });
