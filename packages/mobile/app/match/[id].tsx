@@ -451,7 +451,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
         number: match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? null,
       }));
     exportConvocationPdf(
-      { teamName, logoUrl, title: "Convocazione", subtitle: `vs ${match.opponent}` },
+      { teamName, logoUrl, accentColor: profile.activeTeam()?.color ?? null, title: "Convocazione", subtitle: `vs ${match.opponent}` },
       { opponent: match.opponent, date: match.date, time: match.time, venue: match.venue, homeAway: (match.homeAway === "away" ? "away" : "home") as "home" | "away", competition: match.competition, players, notes: match.notes, meetingTime: meetingTimeRef.current || undefined, meetingPlace: meetingPlaceRef.current || undefined }
     );
   };
@@ -1879,7 +1879,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
     eventItems.sort((a, b) => (a.minute ?? 999) - (b.minute ?? 999));
     const eventLines = eventItems.map(e => (e.minute != null && e.minute >= 0 ? `${e.minute}' ${e.text}` : e.text));
     exportMatchPdf(
-      { teamName, logoUrl, title: "Foglio Partita", subtitle: `vs ${match.opponent}` },
+      { teamName, logoUrl, accentColor: profile.activeTeam()?.color ?? null, title: "Foglio Partita", subtitle: `vs ${match.opponent}` },
       {
         opponent: match.opponent,
         date: match.date,
