@@ -103,7 +103,7 @@ const authMiddleware = async (c: any, next: any) => {
   c.set('subscriptionExpired', subscriptionExpired);
   const method = c.req.method;
   const isWrite = method !== 'GET' && method !== 'HEAD';
-  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password')) {
+  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding')) {
     return c.json({
       error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
       subscriptionExpired: true,
@@ -647,12 +647,50 @@ async function runMigrations() {
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS match_comandi (id TEXT PRIMARY KEY, match_id TEXT NOT NULL, assignments TEXT NOT NULL DEFAULT '{}', row_notes TEXT NOT NULL DEFAULT '{}', match_notes TEXT, updated_at INTEGER NOT NULL)`); } catch (_) {}
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_comandi_match ON match_comandi(match_id)`); } catch (_) {}
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS comandi_templates (id TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE, structure TEXT NOT NULL, updated_at INTEGER NOT NULL)`); } catch (_) {}
+  // ─── Onboarding persistito lato server ───
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_completed_at INTEGER`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_dismissed_at INTEGER`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_library_seen_at INTEGER`); } catch (_) {}
   try {
     const sa = getAdminEmails()[0];
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
   } catch (_) { /* ignore */ }
 }
 runMigrations();
+
+// ─── Onboarding: passi ricavati dai dati reali + completamento persistito ────
+async function onboardingSteps(userId: string, librarySeenAt: number | null) {
+  const [p] = await db.select({ id: players.id }).from(players).where(eq(players.userId, userId)).limit(1);
+  const [s] = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, userId)).limit(1);
+  const [m] = await db.select({ id: matches.id }).from(matches).where(eq(matches.userId, userId)).limit(1);
+  return { roster: !!p, session: !!s, match: !!m, library: !!librarySeenAt };
+}
+
+async function getOnboardingState(userId: string) {
+  const [user] = await db.select({
+    onboardingCompletedAt: users.onboardingCompletedAt,
+    onboardingDismissedAt: users.onboardingDismissedAt,
+    onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
+  }).from(users).where(eq(users.id, userId));
+  if (!user) return null;
+  const steps = await onboardingSteps(userId, user.onboardingLibrarySeenAt);
+  const allDone = steps.roster && steps.session && steps.match && steps.library;
+  let completedAt = user.onboardingCompletedAt ?? null;
+  // Utenti esistenti che hanno già fatto tutti i passi: il completamento viene
+  // riconosciuto dai dati reali e persistito, così la guida non ricompare.
+  if (allDone && !completedAt) {
+    completedAt = Date.now();
+    await db.update(users).set({ onboardingCompletedAt: completedAt }).where(eq(users.id, userId));
+  }
+  return {
+    steps,
+    allDone,
+    completedAt,
+    dismissedAt: user.onboardingDismissedAt ?? null,
+    librarySeenAt: user.onboardingLibrarySeenAt ?? null,
+    hidden: !!completedAt || !!user.onboardingDismissedAt,
+  };
+}
 
 const app = new Hono()
   .basePath('api')
@@ -759,6 +797,9 @@ const app = new Hono()
       subscriptionExpiry: users.subscriptionExpiry,
       blocked: users.blocked,
       mustChangePassword: users.mustChangePassword,
+      onboardingCompletedAt: users.onboardingCompletedAt,
+      onboardingDismissedAt: users.onboardingDismissedAt,
+      onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
@@ -768,6 +809,58 @@ const app = new Hono()
       mustChangePassword: !!user.mustChangePassword,
       subscriptionExpired,
     }, 200);
+  })
+  // ─── ONBOARDING "Inizia da qui, Mister" ────────────────────────────────────
+  // Stato persistito sul record utente: una volta completata (o nascosta
+  // manualmente) la guida non ricompare mai più, su nessun dispositivo.
+  // I passi rosa/seduta/partita si ricavano dai dati reali dell'utente;
+  // il passo libreria si segna quando il coach la apre dalla guida.
+  .get('/onboarding', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const state = await getOnboardingState(userId);
+    if (!state) return c.json({ error: 'Utente non trovato' }, 404);
+    return c.json(state, 200);
+  })
+  .patch('/onboarding', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => ({} as any));
+    const action = String(body?.action ?? '');
+    const now = Date.now();
+    const [user] = await db.select({
+      onboardingCompletedAt: users.onboardingCompletedAt,
+      onboardingDismissedAt: users.onboardingDismissedAt,
+      onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
+    }).from(users).where(eq(users.id, userId));
+    if (!user) return c.json({ error: 'Utente non trovato' }, 404);
+
+    if (action === 'dismiss') {
+      // Nascondi per sempre (se non è già completata: il completamento vince)
+      if (!user.onboardingCompletedAt && !user.onboardingDismissedAt) {
+        await db.update(users).set({ onboardingDismissedAt: now }).where(eq(users.id, userId));
+      }
+    } else if (action === 'undismiss') {
+      // Annulla il "Nascondi" (dal toast): possibile solo se non completata
+      if (!user.onboardingCompletedAt && user.onboardingDismissedAt) {
+        await db.update(users).set({ onboardingDismissedAt: null }).where(eq(users.id, userId));
+      }
+    } else if (action === 'library-seen') {
+      if (!user.onboardingLibrarySeenAt) {
+        await db.update(users).set({ onboardingLibrarySeenAt: now }).where(eq(users.id, userId));
+      }
+    } else if (action === 'complete') {
+      // Il server verifica i passi reali: non ci si fida solo del client
+      const steps = await onboardingSteps(userId, user.onboardingLibrarySeenAt);
+      if (!steps.roster || !steps.session || !steps.match || !steps.library) {
+        return c.json({ error: 'Guida non ancora completata: mancano dei passi' }, 400);
+      }
+      if (!user.onboardingCompletedAt) {
+        await db.update(users).set({ onboardingCompletedAt: now }).where(eq(users.id, userId));
+      }
+    } else {
+      return c.json({ error: 'Azione non valida' }, 400);
+    }
+    const state = await getOnboardingState(userId);
+    return c.json(state, 200);
   })
   .post('/auth/change-password', authMiddleware, async (c) => {
     const userId = c.get('userId');
