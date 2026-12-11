@@ -96,6 +96,7 @@ export const matchLineup = sqliteTable("match_lineup", {
   matchId: text("match_id").notNull(),
   playerId: text("player_id").notNull(),
   positionRole: text("position_role"),
+  roleManual: integer("role_manual", { mode: "boolean" }).default(false),
   jerseyNumber: integer("jersey_number"),
   isCaptain: integer("is_captain", { mode: "boolean" }).default(false),
   isViceCaptain: integer("is_vice_captain", { mode: "boolean" }).default(false),
