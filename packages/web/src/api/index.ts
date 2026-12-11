@@ -56,7 +56,7 @@ function extractToken(authHeader: string | undefined): string | null {
 }
 
 // ─── Middleware types ─────────────────────────────────────────────────────────
-type AuthEnv = { Variables: { userId: string; userRole: string } };
+type AuthEnv = { Variables: { userId: string; userRole: string; subscriptionExpired: boolean } };
 
 // ─── Ruoli ────────────────────────────────────────────────────────────────────
 // coach      → utente normale
@@ -85,11 +85,30 @@ const authMiddleware = async (c: any, next: any) => {
   const payload = await verifyToken(token);
   if (!payload) return c.json({ error: 'Token non valido' }, 401);
   // Ruolo e blocco sempre dal DB: promozioni/declassamenti/blocchi hanno effetto immediato
-  const [dbUser] = await db.select({ role: users.role, blocked: users.blocked }).from(users).where(eq(users.id, payload.userId));
+  const [dbUser] = await db.select({
+    role: users.role, blocked: users.blocked,
+    subscriptionStatus: users.subscriptionStatus, subscriptionExpiry: users.subscriptionExpiry,
+  }).from(users).where(eq(users.id, payload.userId));
   if (!dbUser) return c.json({ error: 'Utente non trovato' }, 401);
   if (dbUser.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.' }, 403);
   c.set('userId', payload.userId);
   c.set('userRole', dbUser.role);
+  // Abbonamento scaduto (solo coach): lettura e login restano possibili,
+  // le scritture sono bloccate lato server. Admin/superadmin esenti.
+  // Unica eccezione: il cambio password, per non intrappolare chi ha la provvisoria.
+  const subscriptionExpired = !isStaffRole(dbUser.role) && (
+    dbUser.subscriptionStatus === 'expired' ||
+    (!!dbUser.subscriptionExpiry && Date.now() > dbUser.subscriptionExpiry)
+  );
+  c.set('subscriptionExpired', subscriptionExpired);
+  const method = c.req.method;
+  const isWrite = method !== 'GET' && method !== 'HEAD';
+  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password')) {
+    return c.json({
+      error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
+      subscriptionExpired: true,
+    }, 403);
+  }
   await next();
 };
 
@@ -117,6 +136,129 @@ function canManageTarget(requesterRole: string, targetRole: string): boolean {
 async function loadTargetUser(id: string) {
   const [target] = await db.select().from(users).where(eq(users.id, id));
   return target ?? null;
+}
+
+// ─── Validazione input ────────────────────────────────────────────────────────
+// Ogni scrittura valida PRIMA di toccare il database: un payload invalido
+// riceve 400 con messaggio in italiano e i dati esistenti restano intatti.
+// optStr/optInt restituiscono undefined quando il valore è presente ma invalido.
+const MAX_SHORT = 100;
+const MAX_MEDIUM = 500;
+const MAX_LONG = 5000;
+const MAX_IMAGE = 3_000_000; // foto/logo/diagrammi in data-URL
+
+function reqStr(v: any, max: number): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t.length >= 1 && t.length <= max ? t : null;
+}
+function optStr(v: any, max: number): string | null | undefined {
+  if (v == null || v === '') return null;
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  if (t.length > max) return undefined;
+  return t === '' ? null : t;
+}
+function optInt(v: any, min: number, max: number): number | null | undefined {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'string' ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < min || n > max) return undefined;
+  return n;
+}
+function isValidDateStr(v: any): boolean {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const [y, m, d] = v.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+function isValidTimeStr(v: any): boolean {
+  return typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+}
+function optTime(v: any): string | null | undefined {
+  if (v == null || v === '') return null;
+  return isValidTimeStr(v) ? v : undefined;
+}
+function isValidRating(v: any): boolean {
+  return typeof v === 'number' && v >= 1 && v <= 10 && Number.isInteger(v * 2);
+}
+function isValidMinute(v: any): boolean {
+  return Number.isInteger(v) && v >= 1 && v <= 130;
+}
+function isValidCoord(v: any): boolean {
+  return v == null || (typeof v === 'number' && v >= 0 && v <= 1);
+}
+
+// Esercitazioni condivise della libreria MisterProLab: non custom oppure
+// appartenenti all'account di sistema. Solo admin/superadmin le gestiscono.
+function isSharedExercise(ex: any): boolean {
+  return !ex.isCustom || ex.userId === 'system-admin';
+}
+function canManageExercise(ex: any, userId: string, role: string): boolean {
+  if (isStaffRole(role)) return true;
+  return !isSharedExercise(ex) && ex.userId === userId;
+}
+
+// ─── Proprietà delle risorse ──────────────────────────────────────────────────
+// Una risorsa di un altro utente risulta "non trovata" (404): non si rivela
+// nemmeno che esista. Vale per coach e staff: i dati di lavoro sono del proprietario.
+async function getOwnedPlayer(playerId: string, userId: string) {
+  const [p] = await db.select().from(players).where(eq(players.id, playerId));
+  return p && p.userId === userId ? p : null;
+}
+async function getOwnedSession(sessionId: string, userId: string) {
+  const [s] = await db.select().from(sessions).where(eq(sessions.id, sessionId));
+  return s && s.userId === userId ? s : null;
+}
+async function getOwnedMatch(matchId: string, userId: string) {
+  const [m] = await db.select().from(matches).where(eq(matches.id, matchId));
+  return m && m.userId === userId ? m : null;
+}
+async function getConvokedIds(matchId: string): Promise<Set<string>> {
+  const rows = await db.select({ playerId: matchConvocations.playerId })
+    .from(matchConvocations).where(eq(matchConvocations.matchId, matchId));
+  return new Set(rows.map(r => r.playerId));
+}
+// Restituisce un messaggio d'errore se un esercizio non esiste o non è visibile all'utente.
+async function validateExerciseIdsVisible(ids: string[], userId: string, role: string): Promise<string | null> {
+  if (ids.length === 0) return null;
+  const rows = await db.select().from(exercises).where(inArray(exercises.id, ids));
+  const byId = new Map(rows.map(r => [r.id, r]));
+  for (const id of ids) {
+    const ex = byId.get(id);
+    if (!ex) return 'Una delle esercitazioni selezionate non esiste più. Aggiorna la libreria e riprova.';
+    if (!isSharedExercise(ex) && ex.userId !== userId && !isStaffRole(role)) {
+      return 'Una delle esercitazioni selezionate non è disponibile.';
+    }
+  }
+  return null;
+}
+function validateSubstitutions(subs: any, convoked: Set<string>): string | null {
+  if (!Array.isArray(subs)) return 'Formato sostituzioni non valido';
+  if (subs.length > 30) return 'Troppe sostituzioni in una sola partita';
+  for (const s of subs) {
+    if (!s || typeof s.playerOutId !== 'string' || typeof s.playerInId !== 'string') {
+      return 'Sostituzione non valida: servono il giocatore in uscita e quello in entrata';
+    }
+    if (!convoked.has(s.playerOutId) || !convoked.has(s.playerInId)) {
+      return 'Le sostituzioni possono riguardare solo giocatori convocati';
+    }
+    if (s.minute != null && !isValidMinute(s.minute)) {
+      return 'Il minuto della sostituzione deve essere tra 1 e 130';
+    }
+  }
+  return null;
+}
+function validateCards(cards: any, convoked: Set<string>): string | null {
+  if (!Array.isArray(cards)) return 'Formato cartellini non valido';
+  if (cards.length > 60) return 'Troppi cartellini in una sola partita';
+  for (const card of cards) {
+    if (!card || typeof card.playerId !== 'string') return 'Cartellino non valido: manca il giocatore';
+    if (!convoked.has(card.playerId)) return 'Cartellini e infortuni possono riguardare solo giocatori convocati';
+    if (!['yellow', 'red', 'injury'].includes(card.type)) return 'Tipo di cartellino non valido';
+    if (card.minute != null && !isValidMinute(card.minute)) return 'Il minuto del cartellino deve essere tra 1 e 130';
+    if (optStr(card.notes, MAX_MEDIUM) === undefined) return 'Nota del cartellino troppo lunga';
+  }
+  return null;
 }
 
 // ─── MIGRATIONS ───────────────────────────────────────────────────────────────
@@ -185,7 +327,7 @@ const app = new Hono()
   // ─── AUTH ──────────────────────────────────────────────────────────────────
   .post('/auth/login', async (c) => {
     const { email, password } = await c.req.json();
-    if (!email || !password) return c.json({ error: 'Email e password richiesti' }, 400);
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return c.json({ error: 'Email e password richiesti' }, 400);
     const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
     if (!user) return c.json({ error: 'Credenziali non valide' }, 401);
     const valid = await Bun.password.verify(password, user.passwordHash);
@@ -223,7 +365,8 @@ const app = new Hono()
   })
   .post('/auth/register', async (c) => {
     const { email, password, inviteCode } = await c.req.json();
-    if (!email || !password || !inviteCode) return c.json({ error: 'Tutti i campi sono obbligatori' }, 400);
+    if (typeof email !== 'string' || typeof password !== 'string' || typeof inviteCode !== 'string' || !email || !password || !inviteCode) return c.json({ error: 'Tutti i campi sono obbligatori' }, 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return c.json({ error: 'Email non valida' }, 400);
     if (password.length < 8) return c.json({ error: 'Password minimo 8 caratteri' }, 400);
     // Check invite code
     const [invite] = await db.select().from(inviteCodes).where(eq(inviteCodes.code, inviteCode.trim()));
@@ -325,36 +468,40 @@ const app = new Hono()
   })
   .put('/profile', authMiddleware, async (c) => {
     const userId = c.get('userId');
-    const body = await c.req.json();
-    await db.update(users).set({
-      name: body.name ?? null,
-      teamName: body.teamName ?? null,
-      logoUrl: body.logoUrl ?? null,
-    }).where(eq(users.id, userId));
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    const patch: Record<string, any> = {};
+    if ('name' in body) { const v = optStr(body.name, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome troppo lungo' }, 400); patch.name = v; }
+    if ('teamName' in body) { const v = optStr(body.teamName, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome squadra troppo lungo' }, 400); patch.teamName = v; }
+    if ('logoUrl' in body) { const v = optStr(body.logoUrl, MAX_IMAGE); if (v === undefined) return c.json({ error: 'Logo troppo grande' }, 400); patch.logoUrl = v; }
+    if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    await db.update(users).set(patch).where(eq(users.id, userId));
     return c.json({ success: true }, 200);
   })
 
   // ─── SEASON RESET ─────────────────────────────────────────────────────────
   .delete('/season', authMiddleware, async (c) => {
     const userId = c.get('userId');
-    // Delete all matches (cascades: convocations, lineup, goals)
+    // Reset completo dei soli dati dell'utente, in un'unica transazione:
+    // o va tutto a buon fine, o non si tocca niente.
     const userMatches = await db.select({ id: matches.id }).from(matches).where(eq(matches.userId, userId));
-    for (const m of userMatches) {
-      await db.delete(matchGoals).where(eq(matchGoals.matchId, m.id));
-      await db.delete(matchLineup).where(eq(matchLineup.matchId, m.id));
-      await db.delete(matchConvocations).where(eq(matchConvocations.matchId, m.id));
-    }
-    await db.delete(matches).where(eq(matches.userId, userId));
-    // Delete all players
-    await db.delete(players).where(eq(players.userId, userId));
-    // Delete all sessions (cascades: sessionExercises)
     const userSessions = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, userId));
-    for (const s of userSessions) {
-      await db.delete(sessionExercises).where(eq(sessionExercises.sessionId, s.id));
+    const ops: any[] = [];
+    if (userMatches.length > 0) {
+      const matchIds = userMatches.map(m => m.id);
+      ops.push(db.delete(matchGoals).where(inArray(matchGoals.matchId, matchIds)));
+      ops.push(db.delete(matchLineup).where(inArray(matchLineup.matchId, matchIds)));
+      ops.push(db.delete(matchConvocations).where(inArray(matchConvocations.matchId, matchIds)));
     }
-    await db.delete(sessions).where(eq(sessions.userId, userId));
-    // Delete custom exercises
-    await db.delete(exercises).where(and(eq(exercises.userId, userId), eq(exercises.isCustom, true)));
+    ops.push(db.delete(matches).where(eq(matches.userId, userId)));
+    ops.push(db.delete(players).where(eq(players.userId, userId)));
+    if (userSessions.length > 0) {
+      ops.push(db.delete(sessionExercises).where(inArray(sessionExercises.sessionId, userSessions.map(s => s.id))));
+    }
+    ops.push(db.delete(sessions).where(eq(sessions.userId, userId)));
+    // Solo le esercitazioni personalizzate dell'utente: la libreria condivisa resta intatta
+    ops.push(db.delete(exercises).where(and(eq(exercises.userId, userId), eq(exercises.isCustom, true))));
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
 
@@ -434,9 +581,18 @@ const app = new Hono()
       patch.subscriptionExpiry = d.getTime();
       patch.subscriptionStatus = 'active';
     }
-    if ('status' in body) patch.subscriptionStatus = body.status;
+    if ('status' in body) {
+      if (!['trial', 'active', 'expired'].includes(body.status)) return c.json({ error: 'Stato abbonamento non valido (trial|active|expired)' }, 400);
+      patch.subscriptionStatus = body.status;
+    }
     if ('expiry' in body) {
-      patch.subscriptionExpiry = body.expiry ? new Date(body.expiry).getTime() : null;
+      if (body.expiry) {
+        const t = new Date(body.expiry).getTime();
+        if (Number.isNaN(t)) return c.json({ error: 'Data di scadenza non valida' }, 400);
+        patch.subscriptionExpiry = t;
+      } else {
+        patch.subscriptionExpiry = null;
+      }
     }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessun dato' }, 400);
     await db.update(users).set(patch).where(eq(users.id, id));
@@ -550,7 +706,7 @@ const app = new Hono()
   })
 
   // ─── SEED default exercises ───────────────────────────────────────────────
-  .post('/seed', authMiddleware, async (c) => {
+  .post('/seed', authMiddleware, staffMiddleware, async (c) => {
     // Find all non-custom exercise IDs, remove any sessionExercises references, then delete
     const nonCustom = await db.select({ id: exercises.id }).from(exercises).where(eq(exercises.isCustom, false));
     if (nonCustom.length > 0) {
@@ -1817,7 +1973,7 @@ const app = new Hono()
     return c.json({ message: 'seeded', count: defaultExercises.length + extraExercises.length }, 200);
   })
 
-  .get('/seed-v2', async (c) => {
+  .get('/seed-v2', authMiddleware, staffMiddleware, async (c) => {
     const now = Date.now();
     const v2Exercises = [
       {
@@ -1971,42 +2127,118 @@ const app = new Hono()
     } else {
       all = await db.select().from(exercises).where(ownershipFilter);
     }
-    return c.json(all, 200);
+    return c.json(all.map((e: any) => ({ ...e, isShared: isSharedExercise(e) })), 200);
   })
   .post('/exercises', authMiddleware, async (c) => {
-    const body = await c.req.json();
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const userId = c.get('userId');
+    const role = c.get('userRole');
+    const name = reqStr(body.name, 200);
+    if (!name) return c.json({ error: 'Il nome dell\'esercitazione è obbligatorio (massimo 200 caratteri)' }, 400);
+    const category = reqStr(body.category, 50);
+    if (!category) return c.json({ error: 'La categoria è obbligatoria' }, 400);
+    const description = reqStr(body.description, MAX_LONG);
+    if (!description) return c.json({ error: 'La descrizione è obbligatoria (massimo 5000 caratteri)' }, 400);
+    const duration = optInt(body.duration, 1, 600);
+    if (duration == null) return c.json({ error: 'La durata deve essere un numero di minuti tra 1 e 600' }, 400);
+    const playersCount = optInt(body.players, 1, 100);
+    if (playersCount === undefined) return c.json({ error: 'Il numero di giocatori deve essere tra 1 e 100' }, 400);
+    const intensity = reqStr(body.intensity, 20);
+    if (!intensity) return c.json({ error: 'L\'intensità è obbligatoria' }, 400);
+    const nameEn = optStr(body.nameEn, 200);
+    const descriptionEn = optStr(body.descriptionEn, MAX_LONG);
+    const materials = optStr(body.materials, MAX_MEDIUM);
+    const primaryObjective = optStr(body.primaryObjective, 1000);
+    const diagramImage = optStr(body.diagramImage, MAX_IMAGE);
+    let secondaryObjectives: string | null | undefined;
+    if (Array.isArray(body.secondaryObjectives)) {
+      secondaryObjectives = body.secondaryObjectives.every((x: any) => typeof x === 'string')
+        ? JSON.stringify(body.secondaryObjectives) : undefined;
+      if (secondaryObjectives && secondaryObjectives.length > 2000) secondaryObjectives = undefined;
+    } else {
+      secondaryObjectives = optStr(body.secondaryObjectives, 2000);
+    }
+    if (nameEn === undefined || descriptionEn === undefined || materials === undefined ||
+        primaryObjective === undefined || diagramImage === undefined || secondaryObjectives === undefined) {
+      return c.json({ error: 'Controlla i campi dell\'esercitazione: alcuni valori non sono validi' }, 400);
+    }
+    // Solo lo staff può creare esercitazioni della libreria condivisa (isCustom: false)
+    const makeShared = isStaffRole(role) && body.isCustom === false;
     const ex = {
       id: randomUUID(),
-      userId,
-      name: body.name,
-      nameEn: body.nameEn ?? null,
-      category: body.category,
-      description: body.description,
-      descriptionEn: body.descriptionEn ?? null,
-      duration: body.duration,
-      players: body.players ?? null,
-      intensity: body.intensity,
-      materials: body.materials ?? null,
-      primaryObjective: body.primaryObjective ?? null,
-      secondaryObjectives: body.secondaryObjectives ?? null,
-      isCustom: true,
-      diagramImage: body.diagramImage ?? null,
+      userId: makeShared ? 'system-admin' : userId,
+      name, nameEn, category, description, descriptionEn,
+      duration, players: playersCount, intensity, materials,
+      primaryObjective, secondaryObjectives,
+      isCustom: !makeShared,
+      diagramImage,
       createdAt: Date.now(),
     };
     await db.insert(exercises).values(ex);
-    return c.json(ex, 201);
+    return c.json({ ...ex, isShared: makeShared }, 201);
+  })
+  .put('/exercises/:id', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const userId = c.get('userId');
+    const role = c.get('userRole');
+    const [ex] = await db.select().from(exercises).where(eq(exercises.id, id));
+    if (!ex) return c.json({ error: 'Esercitazione non trovata' }, 404);
+    if (!canManageExercise(ex, userId, role)) {
+      return c.json({
+        error: isSharedExercise(ex)
+          ? 'Le esercitazioni della libreria MisterProLab possono essere modificate solo da un amministratore.'
+          : 'Puoi modificare solo le tue esercitazioni personalizzate.',
+      }, 403);
+    }
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    const patch: Record<string, any> = {};
+    if ('name' in body) { const v = reqStr(body.name, 200); if (!v) return c.json({ error: 'Il nome dell\'esercitazione è obbligatorio (massimo 200 caratteri)' }, 400); patch.name = v; }
+    if ('category' in body) { const v = reqStr(body.category, 50); if (!v) return c.json({ error: 'La categoria è obbligatoria' }, 400); patch.category = v; }
+    if ('description' in body) { const v = reqStr(body.description, MAX_LONG); if (!v) return c.json({ error: 'La descrizione è obbligatoria (massimo 5000 caratteri)' }, 400); patch.description = v; }
+    if ('duration' in body) { const v = optInt(body.duration, 1, 600); if (v == null) return c.json({ error: 'La durata deve essere un numero di minuti tra 1 e 600' }, 400); patch.duration = v; }
+    if ('players' in body) { const v = optInt(body.players, 1, 100); if (v === undefined) return c.json({ error: 'Il numero di giocatori deve essere tra 1 e 100' }, 400); patch.players = v; }
+    if ('intensity' in body) { const v = reqStr(body.intensity, 20); if (!v) return c.json({ error: 'L\'intensità è obbligatoria' }, 400); patch.intensity = v; }
+    if ('nameEn' in body) { const v = optStr(body.nameEn, 200); if (v === undefined) return c.json({ error: 'Nome inglese troppo lungo' }, 400); patch.nameEn = v; }
+    if ('descriptionEn' in body) { const v = optStr(body.descriptionEn, MAX_LONG); if (v === undefined) return c.json({ error: 'Descrizione inglese troppo lunga' }, 400); patch.descriptionEn = v; }
+    if ('materials' in body) { const v = optStr(body.materials, MAX_MEDIUM); if (v === undefined) return c.json({ error: 'Materiali: testo troppo lungo' }, 400); patch.materials = v; }
+    if ('primaryObjective' in body) { const v = optStr(body.primaryObjective, 1000); if (v === undefined) return c.json({ error: 'Obiettivo primario troppo lungo' }, 400); patch.primaryObjective = v; }
+    if ('diagramImage' in body) { const v = optStr(body.diagramImage, MAX_IMAGE); if (v === undefined) return c.json({ error: 'Diagramma troppo grande' }, 400); patch.diagramImage = v; }
+    if ('secondaryObjectives' in body) {
+      let v: string | null | undefined;
+      if (Array.isArray(body.secondaryObjectives)) {
+        v = body.secondaryObjectives.every((x: any) => typeof x === 'string') ? JSON.stringify(body.secondaryObjectives) : undefined;
+        if (v && v.length > 2000) v = undefined;
+      } else v = optStr(body.secondaryObjectives, 2000);
+      if (v === undefined) return c.json({ error: 'Obiettivi secondari non validi' }, 400);
+      patch.secondaryObjectives = v;
+    }
+    if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    await db.update(exercises).set(patch).where(eq(exercises.id, id));
+    const [updated] = await db.select().from(exercises).where(eq(exercises.id, id));
+    return c.json({ ...updated, isShared: isSharedExercise(updated) }, 200);
   })
   .delete('/exercises/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
     const userId = c.get('userId');
-    // Only allow deleting own custom exercises (or admin can delete any)
+    const role = c.get('userRole');
     const [ex] = await db.select().from(exercises).where(eq(exercises.id, id));
-    if (!ex) return c.json({ error: 'not found' }, 404);
-    if (ex.isCustom && ex.userId !== userId && !isStaffRole(c.get('userRole'))) {
-      return c.json({ error: 'Non autorizzato' }, 403);
+    if (!ex) return c.json({ error: 'Esercitazione non trovata' }, 404);
+    // La libreria condivisa è protetta: solo admin/superadmin possono eliminarla.
+    // I coach eliminano solo le proprie esercitazioni personalizzate.
+    if (!canManageExercise(ex, userId, role)) {
+      return c.json({
+        error: isSharedExercise(ex)
+          ? 'Le esercitazioni della libreria MisterProLab possono essere eliminate solo da un amministratore.'
+          : 'Puoi eliminare solo le tue esercitazioni personalizzate.',
+      }, 403);
     }
-    await db.delete(exercises).where(eq(exercises.id, id));
+    // Rimuove anche i riferimenti nelle sedute, in un'unica transazione
+    await db.batch([
+      db.delete(sessionExercises).where(eq(sessionExercises.exerciseId, id)),
+      db.delete(exercises).where(eq(exercises.id, id)),
+    ] as any);
     return c.json({ success: true }, 200);
   })
 
@@ -2017,54 +2249,79 @@ const app = new Hono()
     return c.json(all, 200);
   })
   .post('/players', authMiddleware, async (c) => {
-    const body = await c.req.json();
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const userId = c.get('userId');
+    const name = reqStr(body.name, MAX_SHORT);
+    if (!name) return c.json({ error: 'Il nome del giocatore è obbligatorio (massimo 100 caratteri)' }, 400);
+    const role = reqStr(body.role, 50);
+    if (!role) return c.json({ error: 'Il ruolo del giocatore è obbligatorio' }, 400);
+    const number = optInt(body.number, 1, 99);
+    if (number === undefined) return c.json({ error: 'Il numero di maglia deve essere tra 1 e 99' }, 400);
+    const subRole = optStr(body.subRole, 30);
+    const secondaryRole = optStr(body.secondaryRole, 50);
+    const secondarySubRole = optStr(body.secondarySubRole, 30);
+    const foot = optStr(body.foot, 20);
+    const photoUrl = optStr(body.photoUrl, MAX_IMAGE);
+    const notes = optStr(body.notes, 1000);
+    if (subRole === undefined || secondaryRole === undefined || secondarySubRole === undefined ||
+        foot === undefined || photoUrl === undefined || notes === undefined) {
+      return c.json({ error: 'Controlla i campi del giocatore: alcuni valori non sono validi' }, 400);
+    }
+    let dateOfBirth: string | null = null;
+    if (body.dateOfBirth != null && body.dateOfBirth !== '') {
+      if (!isValidDateStr(body.dateOfBirth)) return c.json({ error: 'Data di nascita non valida (formato AAAA-MM-GG)' }, 400);
+      dateOfBirth = body.dateOfBirth;
+    }
     const player = {
-      id: randomUUID(),
-      userId,
-      name: body.name,
-      number: body.number ?? null,
-      role: body.role,
-      subRole: body.subRole ?? null,
-      secondaryRole: body.secondaryRole ?? null,
-      secondarySubRole: body.secondarySubRole ?? null,
-      dateOfBirth: body.dateOfBirth ?? null,
-      foot: body.foot ?? null,
-      photoUrl: body.photoUrl ?? null,
-      notes: body.notes ?? null,
-      createdAt: Date.now(),
+      id: randomUUID(), userId, name, number, role, subRole, secondaryRole, secondarySubRole,
+      dateOfBirth, foot, photoUrl, notes, createdAt: Date.now(),
     };
     await db.insert(players).values(player);
     return c.json(player, 201);
   })
   .put('/players/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    const body = await c.req.json();
-    await db.update(players).set({
-      name: body.name,
-      number: body.number,
-      role: body.role,
-      subRole: body.subRole ?? null,
-      secondaryRole: body.secondaryRole ?? null,
-      secondarySubRole: body.secondarySubRole ?? null,
-      dateOfBirth: body.dateOfBirth ?? null,
-      foot: body.foot ?? null,
-      photoUrl: body.photoUrl ?? null,
-      notes: body.notes,
-    }).where(eq(players.id, id));
+    const userId = c.get('userId');
+    const existing = await getOwnedPlayer(id, userId);
+    if (!existing) return c.json({ error: 'Giocatore non trovato' }, 404);
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    const patch: Record<string, any> = {};
+    if ('name' in body) { const v = reqStr(body.name, MAX_SHORT); if (!v) return c.json({ error: 'Il nome del giocatore è obbligatorio (massimo 100 caratteri)' }, 400); patch.name = v; }
+    if ('role' in body) { const v = reqStr(body.role, 50); if (!v) return c.json({ error: 'Il ruolo del giocatore è obbligatorio' }, 400); patch.role = v; }
+    if ('number' in body) { const v = optInt(body.number, 1, 99); if (v === undefined) return c.json({ error: 'Il numero di maglia deve essere tra 1 e 99' }, 400); patch.number = v; }
+    if ('subRole' in body) { const v = optStr(body.subRole, 30); if (v === undefined) return c.json({ error: 'Sottoruolo non valido' }, 400); patch.subRole = v; }
+    if ('secondaryRole' in body) { const v = optStr(body.secondaryRole, 50); if (v === undefined) return c.json({ error: 'Ruolo secondario non valido' }, 400); patch.secondaryRole = v; }
+    if ('secondarySubRole' in body) { const v = optStr(body.secondarySubRole, 30); if (v === undefined) return c.json({ error: 'Sottoruolo secondario non valido' }, 400); patch.secondarySubRole = v; }
+    if ('foot' in body) { const v = optStr(body.foot, 20); if (v === undefined) return c.json({ error: 'Piede non valido' }, 400); patch.foot = v; }
+    if ('photoUrl' in body) { const v = optStr(body.photoUrl, MAX_IMAGE); if (v === undefined) return c.json({ error: 'Foto troppo grande' }, 400); patch.photoUrl = v; }
+    if ('notes' in body) { const v = optStr(body.notes, 1000); if (v === undefined) return c.json({ error: 'Note troppo lunghe' }, 400); patch.notes = v; }
+    if ('dateOfBirth' in body) {
+      if (body.dateOfBirth == null || body.dateOfBirth === '') patch.dateOfBirth = null;
+      else if (isValidDateStr(body.dateOfBirth)) patch.dateOfBirth = body.dateOfBirth;
+      else return c.json({ error: 'Data di nascita non valida (formato AAAA-MM-GG)' }, 400);
+    }
+    if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    await db.update(players).set(patch).where(eq(players.id, id));
     return c.json({ success: true }, 200);
   })
   .get('/players/:id/stats', authMiddleware, async (c) => {
     const playerId = c.req.param('id');
     const userId = c.get('userId');
+    // Le statistiche esistono solo per i propri giocatori
+    const player = await getOwnedPlayer(playerId, userId);
+    if (!player) return c.json({ error: 'Giocatore non trovato' }, 404);
     // Fetch all matches for this user
     const allMatches = await db.select().from(matches).where(eq(matches.userId, userId));
-    // Fetch convocations for this player
-    const convocationEntries = await db.select().from(matchConvocations).where(eq(matchConvocations.playerId, playerId));
-    // Fetch lineup entries for this player
-    const lineupEntries = await db.select().from(matchLineup).where(eq(matchLineup.playerId, playerId));
-    // Fetch goals for this player
-    const goalEntries = await db.select().from(matchGoals).where(eq(matchGoals.playerId, playerId));
+    const userMatchIds = new Set(allMatches.map(m => m.id));
+    // Eventi limitati alle partite dell'utente: nessun dato altrui nelle statistiche
+    const convocationEntries = (await db.select().from(matchConvocations).where(eq(matchConvocations.playerId, playerId)))
+      .filter(cv => userMatchIds.has(cv.matchId));
+    const lineupEntries = (await db.select().from(matchLineup).where(eq(matchLineup.playerId, playerId)))
+      .filter(l => userMatchIds.has(l.matchId));
+    const goalEntries = (await db.select().from(matchGoals).where(eq(matchGoals.playerId, playerId)))
+      .filter(g => userMatchIds.has(g.matchId));
 
     const convocatedMatchIds = new Set(convocationEntries.map(c => c.matchId));
     const lineupByMatch = new Map(lineupEntries.map(l => [l.matchId, l]));
@@ -2184,7 +2441,17 @@ const app = new Hono()
   })
   .delete('/players/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    await db.delete(players).where(eq(players.id, id));
+    const userId = c.get('userId');
+    const existing = await getOwnedPlayer(id, userId);
+    if (!existing) return c.json({ error: 'Giocatore non trovato' }, 404);
+    // Convocazioni e formazione del giocatore spariscono con lui; i gol restano
+    // come eventi storici della partita (marcatore azzerato). Tutto in transazione.
+    await db.batch([
+      db.delete(matchConvocations).where(eq(matchConvocations.playerId, id)),
+      db.delete(matchLineup).where(eq(matchLineup.playerId, id)),
+      db.update(matchGoals).set({ playerId: null }).where(eq(matchGoals.playerId, id)),
+      db.delete(players).where(eq(players.id, id)),
+    ] as any);
     return c.json({ success: true }, 200);
   })
 
@@ -2196,8 +2463,8 @@ const app = new Hono()
   })
   .get('/sessions/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    const [session] = await db.select().from(sessions).where(eq(sessions.id, id));
-    if (!session) return c.json({ error: 'not found' }, 404);
+    const session = await getOwnedSession(id, c.get('userId'));
+    if (!session) return c.json({ error: 'Seduta non trovata' }, 404);
     const exs = await db
       .select()
       .from(sessionExercises)
@@ -2214,48 +2481,131 @@ const app = new Hono()
     return c.json({ ...session, exercises: items }, 200);
   })
   .post('/sessions', authMiddleware, async (c) => {
-    const body = await c.req.json();
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const userId = c.get('userId');
-    const session = {
-      id: randomUUID(),
-      userId,
-      title: body.title,
-      date: body.date,
-      duration: body.duration ?? null,
-      notes: body.notes ?? null,
-      createdAt: Date.now(),
-    };
-    await db.insert(sessions).values(session);
-    if (body.exercises && Array.isArray(body.exercises)) {
-      const items = body.exercises.map((e: any, i: number) => ({
-        id: randomUUID(),
-        sessionId: session.id,
-        exerciseId: e.exerciseId,
-        order: i,
-        customDuration: e.customDuration ?? null,
-        notes: e.notes ?? null,
-      }));
-      if (items.length > 0) await db.insert(sessionExercises).values(items);
+    const role = c.get('userRole');
+    const title = reqStr(body.title, 200);
+    if (!title) return c.json({ error: 'Il titolo della seduta è obbligatorio (massimo 200 caratteri)' }, 400);
+    if (!isValidDateStr(body.date)) return c.json({ error: 'Data della seduta non valida (formato AAAA-MM-GG)' }, 400);
+    const duration = optInt(body.duration, 1, 600);
+    if (duration === undefined) return c.json({ error: 'La durata deve essere tra 1 e 600 minuti' }, 400);
+    const notes = optStr(body.notes, 2000);
+    if (notes === undefined) return c.json({ error: 'Note troppo lunghe' }, 400);
+    // Validazione completa PRIMA di scrivere: un esercizio inesistente non
+    // deve lasciare una seduta "fantasma" nel database.
+    const rawItems = body.exercises ?? [];
+    if (!Array.isArray(rawItems) || rawItems.length > 100) return c.json({ error: 'Elenco esercitazioni non valido' }, 400);
+    const items: any[] = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const e = rawItems[i];
+      if (!e || typeof e.exerciseId !== 'string' || !e.exerciseId) return c.json({ error: 'Esercitazione non valida nella seduta' }, 400);
+      const customDuration = optInt(e.customDuration, 1, 600);
+      if (customDuration === undefined) return c.json({ error: 'Durata personalizzata non valida (1-600 minuti)' }, 400);
+      const itemNotes = optStr(e.notes, MAX_MEDIUM);
+      if (itemNotes === undefined) return c.json({ error: 'Nota esercitazione troppo lunga' }, 400);
+      items.push({ exerciseId: e.exerciseId, order: i, customDuration, notes: itemNotes });
     }
+    const exerciseError = await validateExerciseIdsVisible(items.map(i => i.exerciseId), userId, role);
+    if (exerciseError) return c.json({ error: exerciseError }, 400);
+    const session = {
+      id: randomUUID(), userId, title, date: body.date, duration, notes, createdAt: Date.now(),
+    };
+    // Seduta + esercitazioni in un'unica transazione
+    const ops: any[] = [db.insert(sessions).values(session)];
+    if (items.length > 0) {
+      ops.push(db.insert(sessionExercises).values(items.map(i => ({ id: randomUUID(), sessionId: session.id, ...i }))));
+    }
+    await db.batch(ops as any);
     return c.json(session, 201);
+  })
+  .put('/sessions/:id', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const existing = await getOwnedSession(id, c.get('userId'));
+    if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    const patch: Record<string, any> = {};
+    if ('title' in body) { const v = reqStr(body.title, 200); if (!v) return c.json({ error: 'Il titolo della seduta è obbligatorio (massimo 200 caratteri)' }, 400); patch.title = v; }
+    if ('date' in body) { if (!isValidDateStr(body.date)) return c.json({ error: 'Data della seduta non valida (formato AAAA-MM-GG)' }, 400); patch.date = body.date; }
+    if ('duration' in body) { const v = optInt(body.duration, 1, 600); if (v === undefined) return c.json({ error: 'La durata deve essere tra 1 e 600 minuti' }, 400); patch.duration = v; }
+    if ('notes' in body) { const v = optStr(body.notes, 2000); if (v === undefined) return c.json({ error: 'Note troppo lunghe' }, 400); patch.notes = v; }
+    if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    await db.update(sessions).set(patch).where(eq(sessions.id, id));
+    const [updated] = await db.select().from(sessions).where(eq(sessions.id, id));
+    return c.json(updated, 200);
+  })
+  .put('/sessions/:id/exercises', authMiddleware, async (c) => {
+    const sessionId = c.req.param('id');
+    const userId = c.get('userId');
+    const existing = await getOwnedSession(sessionId, userId);
+    if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
+    const body = await c.req.json().catch(() => null);
+    if (!body || !Array.isArray(body.exercises) || body.exercises.length > 100) {
+      return c.json({ error: 'Elenco esercitazioni non valido' }, 400);
+    }
+    const items: any[] = [];
+    for (let i = 0; i < body.exercises.length; i++) {
+      const e = body.exercises[i];
+      if (!e || typeof e.exerciseId !== 'string' || !e.exerciseId) return c.json({ error: 'Esercitazione non valida nella seduta' }, 400);
+      const customDuration = optInt(e.customDuration, 1, 600);
+      if (customDuration === undefined) return c.json({ error: 'Durata personalizzata non valida (1-600 minuti)' }, 400);
+      const itemNotes = optStr(e.notes, MAX_MEDIUM);
+      if (itemNotes === undefined) return c.json({ error: 'Nota esercitazione troppo lunga' }, 400);
+      items.push({ id: randomUUID(), sessionId, exerciseId: e.exerciseId, order: i, customDuration, notes: itemNotes });
+    }
+    const exerciseError = await validateExerciseIdsVisible(items.map(i => i.exerciseId), userId, c.get('userRole'));
+    if (exerciseError) return c.json({ error: exerciseError }, 400);
+    // Sostituzione atomica: se qualcosa va storto, la vecchia lista resta
+    const ops: any[] = [db.delete(sessionExercises).where(eq(sessionExercises.sessionId, sessionId))];
+    if (items.length > 0) ops.push(db.insert(sessionExercises).values(items));
+    await db.batch(ops as any);
+    return c.json({ success: true }, 200);
   })
   .post('/sessions/:id/exercises', authMiddleware, async (c) => {
     const sessionId = c.req.param('id');
-    const body = await c.req.json(); // { exerciseId, order, customDuration?, notes? }
-    const item = {
-      id: randomUUID(),
-      sessionId,
-      exerciseId: body.exerciseId,
-      order: body.order ?? 0,
-      customDuration: body.customDuration ?? null,
-      notes: body.notes ?? null,
-    };
+    const userId = c.get('userId');
+    const existing = await getOwnedSession(sessionId, userId);
+    if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { exerciseId, order, customDuration?, notes? }
+    if (!body || typeof body.exerciseId !== 'string' || !body.exerciseId) {
+      return c.json({ error: 'Esercitazione non valida' }, 400);
+    }
+    const exerciseError = await validateExerciseIdsVisible([body.exerciseId], userId, c.get('userRole'));
+    if (exerciseError) return c.json({ error: exerciseError }, 400);
+    const customDuration = optInt(body.customDuration, 1, 600);
+    if (customDuration === undefined) return c.json({ error: 'Durata personalizzata non valida (1-600 minuti)' }, 400);
+    const notes = optStr(body.notes, MAX_MEDIUM);
+    if (notes === undefined) return c.json({ error: 'Nota esercitazione troppo lunga' }, 400);
+    let order = optInt(body.order, 0, 1000);
+    if (order === undefined) return c.json({ error: 'Posizione non valida' }, 400);
+    if (order == null) {
+      const current = await db.select({ id: sessionExercises.id }).from(sessionExercises).where(eq(sessionExercises.sessionId, sessionId));
+      order = current.length;
+    }
+    const item = { id: randomUUID(), sessionId, exerciseId: body.exerciseId, order, customDuration, notes };
     await db.insert(sessionExercises).values(item);
     return c.json(item, 201);
   })
+  .delete('/sessions/:id/exercises/:exerciseId', authMiddleware, async (c) => {
+    const sessionId = c.req.param('id');
+    const exerciseId = c.req.param('exerciseId');
+    const existing = await getOwnedSession(sessionId, c.get('userId'));
+    if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
+    const [row] = await db.select().from(sessionExercises)
+      .where(and(eq(sessionExercises.sessionId, sessionId), eq(sessionExercises.exerciseId, exerciseId)));
+    if (!row) return c.json({ error: 'Esercitazione non presente in questa seduta' }, 404);
+    await db.delete(sessionExercises).where(eq(sessionExercises.id, row.id));
+    return c.json({ success: true }, 200);
+  })
   .delete('/sessions/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    await db.delete(sessions).where(eq(sessions.id, id));
+    const existing = await getOwnedSession(id, c.get('userId'));
+    if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
+    await db.batch([
+      db.delete(sessionExercises).where(eq(sessionExercises.sessionId, id)),
+      db.delete(sessions).where(eq(sessions.id, id)),
+    ] as any);
     return c.json({ success: true }, 200);
   })
 
@@ -2272,8 +2622,8 @@ const app = new Hono()
   })
   .get('/matches/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    const [match] = await db.select().from(matches).where(eq(matches.id, id));
-    if (!match) return c.json({ error: 'not found' }, 404);
+    const match = await getOwnedMatch(id, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
 
     const convocations = await db.select().from(matchConvocations).where(eq(matchConvocations.matchId, id));
     const lineup = (await db.select().from(matchLineup).where(eq(matchLineup.matchId, id))).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -2309,23 +2659,32 @@ const app = new Hono()
     }, 200);
   })
   .post('/matches', authMiddleware, async (c) => {
-    const body = await c.req.json();
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const userId = c.get('userId');
+    const opponent = reqStr(body.opponent, MAX_SHORT);
+    if (!opponent) return c.json({ error: 'Il nome dell\'avversario è obbligatorio (massimo 100 caratteri)' }, 400);
+    if (!isValidDateStr(body.date)) return c.json({ error: 'Data della partita non valida (formato AAAA-MM-GG)' }, 400);
+    const time = optTime(body.time);
+    if (time === undefined) return c.json({ error: 'Orario non valido (formato HH:MM)' }, 400);
+    const meetingTime = optTime(body.meetingTime);
+    if (meetingTime === undefined) return c.json({ error: 'Orario di ritrovo non valido (formato HH:MM)' }, 400);
+    const homeAway = body.homeAway ?? 'home';
+    if (!['home', 'away', 'neutral'].includes(homeAway)) return c.json({ error: 'Tipo partita non valido (casa/trasferta/neutro)' }, 400);
+    const venue = optStr(body.venue, 200);
+    const competition = optStr(body.competition, MAX_SHORT);
+    const formation = optStr(body.formation, 20);
+    const notes = optStr(body.notes, 2000);
+    const meetingPlace = optStr(body.meetingPlace, 200);
+    if (venue === undefined || competition === undefined || formation === undefined || notes === undefined || meetingPlace === undefined) {
+      return c.json({ error: 'Controlla i campi della partita: alcuni valori non sono validi' }, 400);
+    }
+    const goalsFor = optInt(body.goalsFor, 0, 50);
+    const goalsAgainst = optInt(body.goalsAgainst, 0, 50);
+    if (goalsFor === undefined || goalsAgainst === undefined) return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400);
     const match = {
-      id: randomUUID(),
-      userId,
-      opponent: body.opponent,
-      date: body.date,
-      time: body.time ?? null,
-      venue: body.venue ?? null,
-      homeAway: body.homeAway ?? 'home',
-      competition: body.competition ?? null,
-      formation: body.formation ?? null,
-      notes: body.notes ?? null,
-      meetingTime: body.meetingTime ?? null,
-      meetingPlace: body.meetingPlace ?? null,
-      goalsFor: body.goalsFor ?? null,
-      goalsAgainst: body.goalsAgainst ?? null,
+      id: randomUUID(), userId, opponent, date: body.date, time, venue, homeAway,
+      competition, formation, notes, meetingTime, meetingPlace, goalsFor, goalsAgainst,
       createdAt: Date.now(),
     };
     await db.insert(matches).values(match);
@@ -2333,49 +2692,116 @@ const app = new Hono()
   })
   .put('/matches/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    const body = await c.req.json();
-    // Only update fields explicitly provided in body (PATCH semantics)
+    const existing = await getOwnedMatch(id, c.get('userId'));
+    if (!existing) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    // Solo i campi esplicitamente presenti vengono aggiornati (semantica PATCH),
+    // ciascuno validato: un valore invalido blocca tutto senza toccare i dati.
     const patch: Record<string, any> = {};
-    if ('opponent' in body) patch.opponent = body.opponent;
-    if ('date' in body) patch.date = body.date;
-    if ('time' in body) patch.time = body.time ?? null;
-    if ('venue' in body) patch.venue = body.venue ?? null;
-    if ('homeAway' in body) patch.homeAway = body.homeAway ?? 'home';
-    if ('competition' in body) patch.competition = body.competition ?? null;
-    if ('formation' in body) patch.formation = body.formation ?? null;
-    if ('notes' in body) patch.notes = body.notes ?? null;
-    if ('meetingTime' in body) patch.meetingTime = body.meetingTime ?? null;
-    if ('meetingPlace' in body) patch.meetingPlace = body.meetingPlace ?? null;
-    if ('goalsFor' in body) patch.goalsFor = body.goalsFor ?? null;
-    if ('goalsAgainst' in body) patch.goalsAgainst = body.goalsAgainst ?? null;
-    if ('substitutions' in body) patch.substitutions = body.substitutions != null ? JSON.stringify(body.substitutions) : null;
-    if (Object.keys(patch).length > 0) {
-      await db.update(matches).set(patch).where(eq(matches.id, id));
+    if ('opponent' in body) { const v = reqStr(body.opponent, MAX_SHORT); if (!v) return c.json({ error: 'Il nome dell\'avversario è obbligatorio (massimo 100 caratteri)' }, 400); patch.opponent = v; }
+    if ('date' in body) { if (!isValidDateStr(body.date)) return c.json({ error: 'Data della partita non valida (formato AAAA-MM-GG)' }, 400); patch.date = body.date; }
+    if ('time' in body) { const v = optTime(body.time); if (v === undefined) return c.json({ error: 'Orario non valido (formato HH:MM)' }, 400); patch.time = v; }
+    if ('venue' in body) { const v = optStr(body.venue, 200); if (v === undefined) return c.json({ error: 'Campo: testo troppo lungo' }, 400); patch.venue = v; }
+    if ('homeAway' in body) { if (!['home', 'away', 'neutral'].includes(body.homeAway)) return c.json({ error: 'Tipo partita non valido (casa/trasferta/neutro)' }, 400); patch.homeAway = body.homeAway; }
+    if ('competition' in body) { const v = optStr(body.competition, MAX_SHORT); if (v === undefined) return c.json({ error: 'Competizione: testo troppo lungo' }, 400); patch.competition = v; }
+    if ('formation' in body) { const v = optStr(body.formation, 20); if (v === undefined) return c.json({ error: 'Modulo non valido' }, 400); patch.formation = v; }
+    if ('notes' in body) { const v = optStr(body.notes, 2000); if (v === undefined) return c.json({ error: 'Note troppo lunghe' }, 400); patch.notes = v; }
+    if ('meetingTime' in body) { const v = optTime(body.meetingTime); if (v === undefined) return c.json({ error: 'Orario di ritrovo non valido (formato HH:MM)' }, 400); patch.meetingTime = v; }
+    if ('meetingPlace' in body) { const v = optStr(body.meetingPlace, 200); if (v === undefined) return c.json({ error: 'Luogo di ritrovo: testo troppo lungo' }, 400); patch.meetingPlace = v; }
+    if ('goalsFor' in body) { const v = optInt(body.goalsFor, 0, 50); if (v === undefined) return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400); patch.goalsFor = v; }
+    if ('goalsAgainst' in body) { const v = optInt(body.goalsAgainst, 0, 50); if (v === undefined) return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400); patch.goalsAgainst = v; }
+    if ('substitutions' in body) {
+      if (body.substitutions == null) patch.substitutions = null;
+      else {
+        const convoked = await getConvokedIds(id);
+        const err = validateSubstitutions(body.substitutions, convoked);
+        if (err) return c.json({ error: err }, 400);
+        patch.substitutions = JSON.stringify(body.substitutions);
+      }
     }
+    if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    await db.update(matches).set(patch).where(eq(matches.id, id));
     return c.json({ success: true }, 200);
   })
   .delete('/matches/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
-    await db.delete(matches).where(eq(matches.id, id));
+    const existing = await getOwnedMatch(id, c.get('userId'));
+    if (!existing) return c.json({ error: 'Partita non trovata' }, 404);
+    await db.batch([
+      db.delete(matchGoals).where(eq(matchGoals.matchId, id)),
+      db.delete(matchLineup).where(eq(matchLineup.matchId, id)),
+      db.delete(matchConvocations).where(eq(matchConvocations.matchId, id)),
+      db.delete(matches).where(eq(matches.id, id)),
+    ] as any);
     return c.json({ success: true }, 200);
   })
 
-  // Convocations
+  // Convocations — salvataggio in MERGE: chi resta convocato conserva la sua
+  // riga (e quindi il voto già inserito); si aggiorna solo il numero di maglia.
+  // Chi viene de-convocato perde convocazione e posto in formazione, ma gli
+  // eventi storici (gol, cartellini, cambi) restano registrati sulla partita.
   .put('/matches/:id/convocations', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { playerIds: string[], jerseyNumbers?: Record<string,string> }
-    const jerseyNumbers: Record<string, string> = body.jerseyNumbers ?? {};
-    await db.delete(matchConvocations).where(eq(matchConvocations.matchId, matchId));
-    if (body.playerIds && body.playerIds.length > 0) {
-      await db.insert(matchConvocations).values(
-        body.playerIds.map((pid: string) => ({
-          id: randomUUID(),
-          matchId,
-          playerId: pid,
-          jerseyNumber: jerseyNumbers[pid] ? parseInt(jerseyNumbers[pid]) : null,
-        }))
-      );
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { playerIds: string[], jerseyNumbers?: Record<string,string|number|null> }
+    if (!body || !Array.isArray(body.playerIds)) return c.json({ error: 'Elenco convocati non valido' }, 400);
+    const playerIds: string[] = body.playerIds;
+    if (playerIds.length > 50) return c.json({ error: 'Troppi convocati per una sola partita' }, 400);
+    if (playerIds.some((pid: any) => typeof pid !== 'string' || !pid)) return c.json({ error: 'Elenco convocati non valido' }, 400);
+    if (new Set(playerIds).size !== playerIds.length) return c.json({ error: 'Un giocatore compare due volte tra i convocati' }, 400);
+    // Numeri di maglia: 1-99 oppure vuoti, mai duplicati nella stessa partita
+    const jerseyNumbers: Record<string, any> = (body.jerseyNumbers && typeof body.jerseyNumbers === 'object') ? body.jerseyNumbers : {};
+    const jerseyByPlayer = new Map<string, number | null>();
+    const usedJerseys = new Map<number, string>();
+    for (const pid of playerIds) {
+      const v = optInt(jerseyNumbers[pid], 1, 99);
+      if (v === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400);
+      if (v != null) {
+        if (usedJerseys.has(v)) return c.json({ error: `Numero di maglia duplicato: ${v}. Ogni convocato deve avere un numero diverso.` }, 400);
+        usedJerseys.set(v, pid);
+      }
+      jerseyByPlayer.set(pid, v);
     }
+    // Tutti i convocati devono esistere ed essere della rosa del proprietario
+    if (playerIds.length > 0) {
+      const owned = await db.select({ id: players.id }).from(players)
+        .where(and(eq(players.userId, match.userId), inArray(players.id, playerIds)));
+      if (owned.length !== playerIds.length) {
+        return c.json({ error: 'Un giocatore indicato non fa parte della tua rosa' }, 400);
+      }
+    }
+    // Merge transazionale: valida tutto prima, poi applica in un'unica transazione
+    const existing = await db.select().from(matchConvocations).where(eq(matchConvocations.matchId, matchId));
+    const existingByPlayer = new Map(existing.map(cv => [cv.playerId, cv]));
+    const wanted = new Set(playerIds);
+    const ops: any[] = [];
+    for (const cv of existing) {
+      if (!wanted.has(cv.playerId)) {
+        ops.push(db.delete(matchConvocations).where(eq(matchConvocations.id, cv.id)));
+        // Il de-convocato esce anche dalla formazione: niente titolari non convocati
+        ops.push(db.delete(matchLineup).where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, cv.playerId))));
+      }
+    }
+    for (const pid of playerIds) {
+      const jersey = jerseyByPlayer.get(pid) ?? null;
+      const current = existingByPlayer.get(pid);
+      if (current) {
+        // Resta convocato: aggiorna solo il numero, il voto NON si tocca
+        if (current.jerseyNumber !== jersey) {
+          ops.push(db.update(matchConvocations).set({ jerseyNumber: jersey }).where(eq(matchConvocations.id, current.id)));
+          // Il numero si allinea anche in formazione, se il giocatore è titolare
+          ops.push(db.update(matchLineup).set({ jerseyNumber: jersey })
+            .where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, pid))));
+        }
+      } else {
+        ops.push(db.insert(matchConvocations).values({
+          id: randomUUID(), matchId, playerId: pid, jerseyNumber: jersey, rating: null,
+        }));
+      }
+    }
+    if (ops.length > 0) await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
 
@@ -2384,66 +2810,156 @@ const app = new Hono()
   // (used for specialist toggles and position/number edits so they don't overwrite each other)
   .patch('/matches/:id/lineup', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { players: [{ playerId, ...partialFields }] }
-    const ALLOWED = new Set([
-      'positionRole', 'jerseyNumber', 'isCaptain', 'isViceCaptain',
-      'isFreekickTaker', 'isCornerTaker', 'isPenaltyTaker', 'isWallPlayer',
-      'wallOrder', 'cornerOrder', 'freekickOrder', 'penaltyOrder', 'posX', 'posY',
-    ]);
-    for (const p of (body.players || [])) {
-      if (!p.playerId) continue;
-      const fields: Record<string, any> = {};
-      for (const k of Object.keys(p)) {
-        if (ALLOWED.has(k)) fields[k] = p[k];
-      }
-      if (Object.keys(fields).length === 0) continue;
-      await db.update(matchLineup).set(fields).where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, p.playerId)));
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { players: [{ playerId, ...partialFields }] }
+    if (!body || !Array.isArray(body.players) || body.players.length === 0) {
+      return c.json({ error: 'Nessuna modifica da salvare' }, 400);
     }
+    const current = await db.select().from(matchLineup).where(eq(matchLineup.matchId, matchId));
+    const byPlayer = new Map(current.map(l => [l.playerId, l]));
+    const BOOL_FIELDS = ['isCaptain', 'isViceCaptain', 'isFreekickTaker', 'isCornerTaker', 'isPenaltyTaker', 'isWallPlayer'];
+    const ORDER_FIELDS = ['wallOrder', 'cornerOrder', 'freekickOrder', 'penaltyOrder'];
+    // Validazione completa prima di scrivere qualsiasi cosa
+    const patches = new Map<string, Record<string, any>>();
+    for (const p of body.players) {
+      if (!p || typeof p.playerId !== 'string' || !byPlayer.has(p.playerId)) {
+        return c.json({ error: 'Un giocatore indicato non è in formazione: aggiorna la pagina e riprova' }, 400);
+      }
+      const fields: Record<string, any> = {};
+      if ('positionRole' in p) { const v = optStr(p.positionRole, 20); if (v === undefined) return c.json({ error: 'Ruolo in campo non valido' }, 400); fields.positionRole = v; }
+      if ('jerseyNumber' in p) { const v = optInt(p.jerseyNumber, 1, 99); if (v === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400); fields.jerseyNumber = v; }
+      for (const k of BOOL_FIELDS) {
+        if (k in p) { if (typeof p[k] !== 'boolean') return c.json({ error: 'Valore non valido per uno specialista' }, 400); fields[k] = p[k]; }
+      }
+      for (const k of ORDER_FIELDS) {
+        if (k in p) { const v = optInt(p[k], 1, 30); if (v === undefined) return c.json({ error: 'Ordine specialista non valido' }, 400); fields[k] = v; }
+      }
+      if ('posX' in p) { if (!isValidCoord(p.posX)) return c.json({ error: 'Posizione sul campo non valida' }, 400); fields.posX = p.posX ?? null; }
+      if ('posY' in p) { if (!isValidCoord(p.posY)) return c.json({ error: 'Posizione sul campo non valida' }, 400); fields.posY = p.posY ?? null; }
+      if (Object.keys(fields).length > 0) patches.set(p.playerId, fields);
+    }
+    if (patches.size === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    // Numeri di maglia unici in formazione dopo le modifiche
+    const finalJerseys = new Map<number, string>();
+    for (const row of current) {
+      const j = patches.get(row.playerId)?.jerseyNumber !== undefined ? patches.get(row.playerId)!.jerseyNumber : row.jerseyNumber;
+      if (j != null) {
+        if (finalJerseys.has(j)) return c.json({ error: `Numero di maglia duplicato in formazione: ${j}` }, 400);
+        finalJerseys.set(j, row.playerId);
+      }
+    }
+    // Un solo capitano e un solo vice: l'ultimo impostato vince, gli altri si azzerano
+    const ensureSingle = (field: 'isCaptain' | 'isViceCaptain') => {
+      let winner: string | null = null;
+      for (const [pid, f] of patches) if (f[field] === true) winner = pid;
+      if (!winner) return;
+      for (const row of current) {
+        if (row.playerId !== winner && (row as any)[field]) {
+          const f = patches.get(row.playerId) ?? {};
+          f[field] = false;
+          patches.set(row.playerId, f);
+        }
+      }
+      for (const [pid, f] of patches) if (pid !== winner && f[field] === true) f[field] = false;
+    };
+    ensureSingle('isCaptain');
+    ensureSingle('isViceCaptain');
+    const ops: any[] = [];
+    for (const [pid, fields] of patches) {
+      ops.push(db.update(matchLineup).set(fields)
+        .where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, pid))));
+    }
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
   .put('/matches/:id/lineup', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { players: LineupPlayer[] }
-    await db.delete(matchLineup).where(eq(matchLineup.matchId, matchId));
-    if (body.players && body.players.length > 0) {
-      await db.insert(matchLineup).values(
-        body.players.map((p: any, i: number) => ({
-          id: randomUUID(),
-          matchId,
-          playerId: p.playerId,
-          positionRole: p.positionRole ?? null,
-          jerseyNumber: p.jerseyNumber ?? null,
-          isCaptain: p.isCaptain ?? false,
-          isViceCaptain: p.isViceCaptain ?? false,
-          isFreekickTaker: p.isFreekickTaker ?? false,
-          isCornerTaker: p.isCornerTaker ?? false,
-          isPenaltyTaker: p.isPenaltyTaker ?? false,
-          isWallPlayer: p.isWallPlayer ?? false,
-          wallOrder: p.wallOrder ?? null,
-          cornerOrder: p.cornerOrder ?? null,
-          freekickOrder: p.freekickOrder ?? null,
-          penaltyOrder: p.penaltyOrder ?? null,
-          posX: p.posX ?? null,
-          posY: p.posY ?? null,
-          order: i,
-        }))
-      );
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { players: LineupPlayer[] }
+    if (!body || !Array.isArray(body.players)) return c.json({ error: 'Formazione non valida' }, 400);
+    if (body.players.length > 11) return c.json({ error: 'La formazione può avere al massimo 11 titolari' }, 400);
+    const convoked = await getConvokedIds(matchId);
+    const seen = new Set<string>();
+    const usedJerseys = new Set<number>();
+    const rows: any[] = [];
+    let captainTaken = false;
+    let viceTaken = false;
+    for (let i = 0; i < body.players.length; i++) {
+      const p = body.players[i];
+      if (!p || typeof p.playerId !== 'string' || !p.playerId) return c.json({ error: 'Formazione non valida: manca un giocatore' }, 400);
+      if (seen.has(p.playerId)) return c.json({ error: 'Un giocatore compare due volte in formazione' }, 400);
+      seen.add(p.playerId);
+      if (!convoked.has(p.playerId)) return c.json({ error: 'Solo i giocatori convocati possono essere titolari' }, 400);
+      const jersey = optInt(p.jerseyNumber, 1, 99);
+      if (jersey === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400);
+      if (jersey != null) {
+        if (usedJerseys.has(jersey)) return c.json({ error: `Numero di maglia duplicato in formazione: ${jersey}` }, 400);
+        usedJerseys.add(jersey);
+      }
+      const positionRole = optStr(p.positionRole, 20);
+      if (positionRole === undefined) return c.json({ error: 'Ruolo in campo non valido' }, 400);
+      const wallOrder = optInt(p.wallOrder, 1, 30);
+      const cornerOrder = optInt(p.cornerOrder, 1, 30);
+      const freekickOrder = optInt(p.freekickOrder, 1, 30);
+      const penaltyOrder = optInt(p.penaltyOrder, 1, 30);
+      if (wallOrder === undefined || cornerOrder === undefined || freekickOrder === undefined || penaltyOrder === undefined) {
+        return c.json({ error: 'Ordine specialista non valido' }, 400);
+      }
+      if (!isValidCoord(p.posX) || !isValidCoord(p.posY)) return c.json({ error: 'Posizione sul campo non valida' }, 400);
+      // Un solo capitano e un solo vice: il primo indicato resta, gli altri si azzerano
+      const isCaptain = p.isCaptain === true && !captainTaken;
+      if (isCaptain) captainTaken = true;
+      const isViceCaptain = p.isViceCaptain === true && !viceTaken && !isCaptain;
+      if (isViceCaptain) viceTaken = true;
+      rows.push({
+        id: randomUUID(), matchId, playerId: p.playerId, positionRole, jerseyNumber: jersey,
+        isCaptain, isViceCaptain,
+        isFreekickTaker: p.isFreekickTaker === true,
+        isCornerTaker: p.isCornerTaker === true,
+        isPenaltyTaker: p.isPenaltyTaker === true,
+        isWallPlayer: p.isWallPlayer === true,
+        wallOrder, cornerOrder, freekickOrder, penaltyOrder,
+        posX: p.posX ?? null, posY: p.posY ?? null, order: i,
+      });
     }
+    // Sostituzione atomica: validazione già superata, la vecchia formazione
+    // viene rimpiazzata in un'unica transazione
+    const ops: any[] = [db.delete(matchLineup).where(eq(matchLineup.matchId, matchId))];
+    if (rows.length > 0) ops.push(db.insert(matchLineup).values(rows));
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
   // Add a single player to the starting lineup without touching the other rows
   .post('/matches/:id/lineup/:playerId', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
     const playerId = c.req.param('playerId');
-    const body = await c.req.json().catch(() => ({}));
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const player = await getOwnedPlayer(playerId, match.userId);
+    if (!player) return c.json({ error: 'Giocatore non trovato' }, 404);
+    const body = await c.req.json().catch(() => ({} as any));
     const existing = await db.select().from(matchLineup).where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, playerId)));
     if (existing.length > 0) return c.json(existing[0], 200);
+    const convoked = await getConvokedIds(matchId);
+    if (!convoked.has(playerId)) return c.json({ error: 'Solo i giocatori convocati possono essere titolari' }, 400);
     const current = await db.select().from(matchLineup).where(eq(matchLineup.matchId, matchId));
+    if (current.length >= 11) return c.json({ error: 'La formazione ha già 11 titolari' }, 400);
+    const positionRole = optStr(body?.positionRole, 20);
+    if (positionRole === undefined) return c.json({ error: 'Ruolo in campo non valido' }, 400);
+    let jersey = optInt(body?.jerseyNumber, 1, 99);
+    if (jersey === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400);
+    if (jersey == null) {
+      const [cv] = await db.select().from(matchConvocations)
+        .where(and(eq(matchConvocations.matchId, matchId), eq(matchConvocations.playerId, playerId)));
+      jersey = cv?.jerseyNumber ?? null;
+    }
+    if (jersey != null && current.some(l => l.jerseyNumber === jersey)) {
+      return c.json({ error: `Numero di maglia duplicato in formazione: ${jersey}` }, 400);
+    }
     const row = {
-      id: randomUUID(), matchId, playerId,
-      positionRole: body.positionRole ?? null,
-      jerseyNumber: body.jerseyNumber ?? null,
-      order: current.length,
+      id: randomUUID(), matchId, playerId, positionRole, jerseyNumber: jersey, order: current.length,
     };
     await db.insert(matchLineup).values(row);
     return c.json(row, 201);
@@ -2452,49 +2968,77 @@ const app = new Hono()
   .delete('/matches/:id/lineup/:playerId', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
     const playerId = c.req.param('playerId');
-    await db.delete(matchLineup).where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, playerId)));
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const [row] = await db.select().from(matchLineup)
+      .where(and(eq(matchLineup.matchId, matchId), eq(matchLineup.playerId, playerId)));
+    if (!row) return c.json({ error: 'Giocatore non presente in formazione' }, 404);
+    await db.delete(matchLineup).where(eq(matchLineup.id, row.id));
     return c.json({ success: true }, 200);
   })
 
   // Goals
   .put('/matches/:id/goals', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { goals: Goal[] }
-    await db.delete(matchGoals).where(eq(matchGoals.matchId, matchId));
-    if (body.goals && body.goals.length > 0) {
-      await db.insert(matchGoals).values(
-        body.goals.map((g: any) => ({
-          id: randomUUID(),
-          matchId,
-          playerId: g.playerId ?? null,
-          minute: g.minute ?? null,
-          type: g.type ?? 'goal',
-          notes: g.notes ?? null,
-        }))
-      );
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { goals: Goal[] }
+    if (!body || !Array.isArray(body.goals)) return c.json({ error: 'Elenco gol non valido' }, 400);
+    if (body.goals.length > 60) return c.json({ error: 'Troppi gol in una sola partita' }, 400);
+    const convoked = await getConvokedIds(matchId);
+    const rows: any[] = [];
+    for (const g of body.goals) {
+      if (!g || typeof g !== 'object') return c.json({ error: 'Gol non valido' }, 400);
+      const type = g.type ?? 'goal';
+      if (!['goal', 'autogoal', 'rigore'].includes(type)) return c.json({ error: 'Tipo di gol non valido' }, 400);
+      let minute: number | null = null;
+      if (g.minute != null) {
+        if (!isValidMinute(g.minute)) return c.json({ error: 'Il minuto del gol deve essere tra 1 e 130' }, 400);
+        minute = g.minute;
+      }
+      let playerId: string | null = null;
+      if (g.playerId != null) {
+        if (typeof g.playerId !== 'string' || !convoked.has(g.playerId)) {
+          return c.json({ error: 'Il marcatore deve essere tra i giocatori convocati' }, 400);
+        }
+        playerId = g.playerId;
+      }
+      const notes = optStr(g.notes, MAX_MEDIUM);
+      if (notes === undefined) return c.json({ error: 'Nota del gol troppo lunga' }, 400);
+      rows.push({ id: randomUUID(), matchId, playerId, minute, type, notes });
     }
-    // Update score on match
-    const autoGoalCount = body.goals.filter((g: any) => g.type === 'autogoal').length;
-    const ownGoalCount = body.goals.filter((g: any) => g.type !== 'autogoal').length;
-    const computedFor = ownGoalCount;
-    const finalGoalsFor = body.goalsFor != null ? Number(body.goalsFor) : computedFor;
-    const finalGoalsAgainst = body.goalsAgainst != null ? Number(body.goalsAgainst) : null;
-    await db.update(matches).set({
-      goalsFor: finalGoalsFor,
-      goalsAgainst: finalGoalsAgainst,
-    }).where(eq(matches.id, matchId));
+    const providedFor = optInt(body.goalsFor, 0, 50);
+    const providedAgainst = optInt(body.goalsAgainst, 0, 50);
+    if (providedFor === undefined || providedAgainst === undefined) {
+      return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400);
+    }
+    const computedFor = rows.filter(g => g.type !== 'autogoal').length;
+    const finalGoalsFor = providedFor ?? computedFor;
+    const finalGoalsAgainst = providedAgainst ?? match.goalsAgainst;
+    // Gol + punteggio in un'unica transazione
+    const ops: any[] = [db.delete(matchGoals).where(eq(matchGoals.matchId, matchId))];
+    if (rows.length > 0) ops.push(db.insert(matchGoals).values(rows));
+    ops.push(db.update(matches).set({ goalsFor: finalGoalsFor, goalsAgainst: finalGoalsAgainst }).where(eq(matches.id, matchId)));
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
 
   .delete('/matches/:matchId/goals/:goalId', authMiddleware, async (c) => {
     const { matchId, goalId } = c.req.param();
-    await db.delete(matchGoals).where(
-      and(eq(matchGoals.id, goalId), eq(matchGoals.matchId, matchId))
-    );
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const [goal] = await db.select().from(matchGoals)
+      .where(and(eq(matchGoals.id, goalId), eq(matchGoals.matchId, matchId)));
+    if (!goal) return c.json({ error: 'Gol non trovato' }, 404);
+    await db.delete(matchGoals).where(eq(matchGoals.id, goalId));
     return c.json({ success: true }, 200);
   })
   .delete('/goals/:goalId', authMiddleware, async (c) => {
     const goalId = c.req.param('goalId');
+    const [goal] = await db.select().from(matchGoals).where(eq(matchGoals.id, goalId));
+    if (!goal) return c.json({ error: 'Gol non trovato' }, 404);
+    const match = await getOwnedMatch(goal.matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Gol non trovato' }, 404);
     await db.delete(matchGoals).where(eq(matchGoals.id, goalId));
     return c.json({ success: true }, 200);
   })
@@ -2502,35 +3046,60 @@ const app = new Hono()
   // Substitutions
   .put('/matches/:id/substitutions', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { substitutions: [{playerOutId,playerInId,minute}] }
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { substitutions: [{playerOutId,playerInId,minute}] }
+    if (!body || !('substitutions' in body)) return c.json({ error: 'Sostituzioni non valide' }, 400);
+    const convoked = await getConvokedIds(matchId);
+    const err = validateSubstitutions(body.substitutions, convoked);
+    if (err) return c.json({ error: err }, 400);
     await db.update(matches).set({
-      substitutions: JSON.stringify(body.substitutions ?? []),
+      substitutions: JSON.stringify(body.substitutions),
     }).where(eq(matches.id, matchId));
     return c.json({ success: true }, 200);
   })
   // Cards / Injuries
   .put('/matches/:id/cards', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { cards: [{playerId,type,minute,notes}] }
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { cards: [{playerId,type,minute,notes}] }
+    if (!body || !('cards' in body)) return c.json({ error: 'Cartellini non validi' }, 400);
+    const convoked = await getConvokedIds(matchId);
+    const err = validateCards(body.cards, convoked);
+    if (err) return c.json({ error: err }, 400);
     await db.update(matches).set({
-      cards: JSON.stringify(body.cards ?? []),
+      cards: JSON.stringify(body.cards),
     }).where(eq(matches.id, matchId));
     return c.json({ success: true }, 200);
   })
 
-  // Ratings
+  // Ratings — solo convocati, voti da 1 a 10 con mezzi punti
   .put('/matches/:id/ratings', authMiddleware, async (c) => {
     const matchId = c.req.param('id');
-    const body = await c.req.json(); // { ratings: [{playerId, rating}] }
-    const ratings: { playerId: string; rating: number | null }[] = body.ratings ?? [];
-    for (const r of ratings) {
-      await db.update(matchConvocations)
-        .set({ rating: r.rating })
+    const match = await getOwnedMatch(matchId, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { ratings: [{playerId, rating}] }
+    if (!body || !Array.isArray(body.ratings) || body.ratings.length === 0) {
+      return c.json({ error: 'Nessun voto da salvare' }, 400);
+    }
+    const convoked = await getConvokedIds(matchId);
+    const ops: any[] = [];
+    for (const r of body.ratings) {
+      if (!r || typeof r.playerId !== 'string' || !convoked.has(r.playerId)) {
+        return c.json({ error: 'Un voto è assegnato a un giocatore non convocato' }, 400);
+      }
+      if (r.rating != null && !isValidRating(r.rating)) {
+        return c.json({ error: 'Il voto deve essere tra 1 e 10, con mezzi punti (es. 6,5)' }, 400);
+      }
+      ops.push(db.update(matchConvocations)
+        .set({ rating: r.rating ?? null })
         .where(and(
           eq(matchConvocations.matchId, matchId),
           eq(matchConvocations.playerId, r.playerId),
-        ));
+        )));
     }
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   });
 
