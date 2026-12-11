@@ -353,3 +353,188 @@ describe("partite ed eventi", () => {
     expect((await req("GET", "/matches")).status).toBe(401);
   });
 });
+
+// ─── Fase 1: sicurezza dati ───────────────────────────────────────────────────
+let dsPlayerA = "", dsMatchId = "";
+
+describe("sicurezza dati: libreria esercitazioni condivisa", () => {
+  let sharedId = "", sharedId2 = "";
+
+  test("setup: il seed è riservato allo staff e crea la libreria condivisa", async () => {
+    expect((await req("POST", "/seed", {}, coachToken)).status).toBe(403);
+    expect((await req("GET", "/seed-v2", undefined, coachToken)).status).toBe(403);
+    const seed = await req("POST", "/seed", {}, superToken);
+    expect(seed.status).toBe(200);
+    const list = await req("GET", "/exercises", undefined, coachToken);
+    const shared = list.data.filter((e: any) => e.isShared);
+    expect(shared.length).toBeGreaterThan(10);
+    sharedId = shared[0].id;
+    sharedId2 = shared[1].id;
+  });
+
+  test("il coach non può eliminare né modificare un'esercitazione condivisa → 403", async () => {
+    const del = await req("DELETE", `/exercises/${sharedId}`, undefined, coachToken);
+    expect(del.status).toBe(403);
+    expect(String(del.data.error)).toContain("libreria MisterProLab");
+    expect((await req("PUT", `/exercises/${sharedId}`, { name: "Manomessa" }, coachToken)).status).toBe(403);
+    const list = await req("GET", "/exercises", undefined, coachToken);
+    expect(list.data.some((e: any) => e.id === sharedId)).toBe(true);
+  });
+
+  test("il coach crea, modifica ed elimina la propria esercitazione personalizzata", async () => {
+    const created = await req("POST", "/exercises", {
+      name: "Mio esercizio", category: "tecnica", description: "Descrizione",
+      duration: 15, intensity: "media",
+    }, coachToken);
+    expect(created.status).toBe(201);
+    expect(created.data.isShared).toBe(false);
+    const upd = await req("PUT", `/exercises/${created.data.id}`, { duration: 20 }, coachToken);
+    expect(upd.status).toBe(200);
+    expect(upd.data.duration).toBe(20);
+    expect((await req("DELETE", `/exercises/${created.data.id}`, undefined, coachToken)).status).toBe(200);
+  });
+
+  test("l'admin può modificare ed eliminare esercitazioni condivise", async () => {
+    const upd = await req("PUT", `/exercises/${sharedId}`, { duration: 33 }, adminToken);
+    expect(upd.status).toBe(200);
+    expect(upd.data.duration).toBe(33);
+    expect((await req("DELETE", `/exercises/${sharedId2}`, undefined, adminToken)).status).toBe(200);
+  });
+
+  test("modificare risorse inesistenti → 404, nessun falso successo", async () => {
+    expect((await req("PUT", "/exercises/non-esiste", { name: "x" }, coachToken)).status).toBe(404);
+    expect((await req("PUT", "/players/non-esiste", { name: "x" }, coachToken)).status).toBe(404);
+    expect((await req("DELETE", "/sessions/non-esiste", undefined, coachToken)).status).toBe(404);
+  });
+});
+
+describe("sicurezza dati: convocazioni, voti e validazione", () => {
+  let pB = "";
+
+  test("setup: partita con due convocati e un voto inserito", async () => {
+    const a = await req("POST", "/players", { name: "Alfa", role: "difensore" }, coachToken);
+    const b = await req("POST", "/players", { name: "Beta", role: "difensore" }, coachToken);
+    dsPlayerA = a.data.id;
+    pB = b.data.id;
+    const m = await req("POST", "/matches", { opponent: "Test FC", date: "2026-12-20" }, coachToken);
+    dsMatchId = m.data.id;
+    expect((await req("PUT", `/matches/${dsMatchId}/convocations`,
+      { playerIds: [dsPlayerA, pB], jerseyNumbers: { [dsPlayerA]: "4", [pB]: "5" } }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${dsMatchId}/ratings`,
+      { ratings: [{ playerId: dsPlayerA, rating: 7.5 }] }, coachToken)).status).toBe(200);
+  });
+
+  test("risalvare le convocazioni preserva i voti e aggiorna i numeri di maglia", async () => {
+    expect((await req("PUT", `/matches/${dsMatchId}/convocations`,
+      { playerIds: [dsPlayerA], jerseyNumbers: { [dsPlayerA]: "6" } }, coachToken)).status).toBe(200);
+    const d = await req("GET", `/matches/${dsMatchId}`, undefined, coachToken);
+    expect(d.data.convocations.length).toBe(1);
+    expect(d.data.convocations[0].playerId).toBe(dsPlayerA);
+    expect(d.data.convocations[0].rating).toBe(7.5);
+    expect(d.data.convocations[0].jerseyNumber).toBe(6);
+  });
+
+  test("numero di maglia duplicato → 400 e convocazioni precedenti intatte", async () => {
+    const r = await req("PUT", `/matches/${dsMatchId}/convocations`,
+      { playerIds: [dsPlayerA, pB], jerseyNumbers: { [dsPlayerA]: "6", [pB]: "6" } }, coachToken);
+    expect(r.status).toBe(400);
+    const d = await req("GET", `/matches/${dsMatchId}`, undefined, coachToken);
+    expect(d.data.convocations.length).toBe(1);
+    expect(d.data.convocations[0].rating).toBe(7.5);
+  });
+
+  test("validazione voti: 11 → 400, 7,3 → 400, non convocato → 400", async () => {
+    expect((await req("PUT", `/matches/${dsMatchId}/ratings`,
+      { ratings: [{ playerId: dsPlayerA, rating: 11 }] }, coachToken)).status).toBe(400);
+    expect((await req("PUT", `/matches/${dsMatchId}/ratings`,
+      { ratings: [{ playerId: dsPlayerA, rating: 7.3 }] }, coachToken)).status).toBe(400);
+    expect((await req("PUT", `/matches/${dsMatchId}/ratings`,
+      { ratings: [{ playerId: pB, rating: 7 }] }, coachToken)).status).toBe(400);
+  });
+
+  test("validazione gol: minuto 999 → 400, marcatore non convocato → 400, nessun gol salvato", async () => {
+    expect((await req("PUT", `/matches/${dsMatchId}/goals`,
+      { goals: [{ playerId: dsPlayerA, minute: 999, type: "goal" }] }, coachToken)).status).toBe(400);
+    expect((await req("PUT", `/matches/${dsMatchId}/goals`,
+      { goals: [{ playerId: pB, minute: 10, type: "goal" }] }, coachToken)).status).toBe(400);
+    const d = await req("GET", `/matches/${dsMatchId}`, undefined, coachToken);
+    expect(d.data.goals.length).toBe(0);
+  });
+
+  test("validazione formazione: 12 titolari → 400, titolare non convocato → 400", async () => {
+    const ids = [dsPlayerA, pB];
+    for (let i = 0; i < 10; i++) {
+      const p = await req("POST", "/players", { name: `Extra ${i}`, role: "centrocampista" }, coachToken);
+      ids.push(p.data.id);
+    }
+    expect((await req("PUT", `/matches/${dsMatchId}/convocations`, { playerIds: ids }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${dsMatchId}/lineup`,
+      { players: ids.map((id) => ({ playerId: id })) }, coachToken)).status).toBe(400);
+    expect((await req("PUT", `/matches/${dsMatchId}/lineup`,
+      { players: ids.slice(0, 11).map((id) => ({ playerId: id })) }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${dsMatchId}/convocations`,
+      { playerIds: ids.slice(0, 11) }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${dsMatchId}/lineup`,
+      { players: [{ playerId: ids[11] }] }, coachToken)).status).toBe(400);
+    // Il voto di Alfa è sopravvissuto a tutti i risalvataggi delle convocazioni
+    const d = await req("GET", `/matches/${dsMatchId}`, undefined, coachToken);
+    expect(d.data.convocations.find((cv: any) => cv.playerId === dsPlayerA).rating).toBe(7.5);
+  });
+
+  test("seduta con esercizio inesistente → 400 e nessuna seduta fantasma", async () => {
+    const before = await req("GET", "/sessions", undefined, coachToken);
+    const r = await req("POST", "/sessions",
+      { title: "Fantasma", date: "2026-12-21", exercises: [{ exerciseId: "non-esiste" }] }, coachToken);
+    expect(r.status).toBe(400);
+    const after = await req("GET", "/sessions", undefined, coachToken);
+    expect(after.data.length).toBe(before.data.length);
+  });
+
+  test("date invalide → 400", async () => {
+    expect((await req("POST", "/matches", { opponent: "X", date: "2026-13-40" }, coachToken)).status).toBe(400);
+    expect((await req("POST", "/sessions", { title: "X", date: "ieri" }, coachToken)).status).toBe(400);
+  });
+});
+
+describe("sicurezza dati: proprietà e abbonamento lato server", () => {
+  let coach2Token = "", coach2Id = "";
+
+  test("setup: secondo coach registrato", async () => {
+    const inv = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const r = await req("POST", "/auth/register",
+      { email: "coach2@test.it", password: "coach2-password-1", inviteCode: inv.data.codes[0] });
+    expect(r.status).toBe(201);
+    coach2Token = r.data.token;
+    const me = await req("GET", "/auth/me", undefined, coach2Token);
+    coach2Id = me.data.id;
+  });
+
+  test("accesso incrociato ai dati altrui → 404 e dati del proprietario intatti", async () => {
+    expect((await req("GET", `/matches/${dsMatchId}`, undefined, coach2Token)).status).toBe(404);
+    expect((await req("PUT", `/players/${dsPlayerA}`, { name: "Rubato" }, coach2Token)).status).toBe(404);
+    expect((await req("GET", `/players/${dsPlayerA}/stats`, undefined, coach2Token)).status).toBe(404);
+    expect((await req("PUT", `/matches/${dsMatchId}/convocations`, { playerIds: [] }, coach2Token)).status).toBe(404);
+    expect((await req("DELETE", `/matches/${dsMatchId}`, undefined, coach2Token)).status).toBe(404);
+    const d = await req("GET", `/matches/${dsMatchId}`, undefined, coachToken);
+    expect(d.status).toBe(200);
+    expect(d.data.convocations.length).toBe(11);
+  });
+
+  test("abbonamento scaduto: scritture → 403, letture e /auth/me → 200", async () => {
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    expect((await req("PUT", `/admin/users/${coach2Id}/subscription`,
+      { status: "expired", expiry: past }, adminToken)).status).toBe(200);
+    const write = await req("POST", "/players", { name: "Bloccato", role: "attaccante" }, coach2Token);
+    expect(write.status).toBe(403);
+    expect(String(write.data.error)).toContain("Abbonamento scaduto");
+    expect((await req("GET", "/players", undefined, coach2Token)).status).toBe(200);
+    const me = await req("GET", "/auth/me", undefined, coach2Token);
+    expect(me.status).toBe(200);
+    expect(me.data.subscriptionExpired).toBe(true);
+    const login = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
+    expect(login.status).toBe(200);
+    // Riattivazione: le scritture tornano a funzionare
+    expect((await req("PUT", `/admin/users/${coach2Id}/subscription`, { extendMonths: 12 }, adminToken)).status).toBe(200);
+    expect((await req("POST", "/players", { name: "Sbloccato", role: "attaccante" }, coach2Token)).status).toBe(201);
+  });
+});
