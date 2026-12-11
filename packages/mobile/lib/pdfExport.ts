@@ -4,6 +4,7 @@
  * is kept only as a last-resort fallback if PDF generation fails.
  */
 import { Platform } from "react-native";
+import { sortByJerseyNumber } from "./playerSort";
 
 export interface PdfHeader {
   teamName: string;
@@ -232,7 +233,13 @@ export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
   const homeAwayLabel = match.homeAway === "home" ? "CASA" : "TRASFERTA";
   const homeAwayClass = match.homeAway === "home" ? "badge-home" : "badge-away";
 
-  const startersHtml = match.starters.map(p => `
+  // Foglio partita: titolari e panchina in ordine di numero maglia crescente
+  // (senza numero in fondo, pari numero → cognome). Il campo usa le coordinate
+  // di ciascun giocatore, quindi l'ordinamento non sposta nessuno sul pitch.
+  const sortedStarters = sortByJerseyNumber(match.starters, (p) => p.number, (p) => p.name);
+  const sortedBench = sortByJerseyNumber(match.bench, (p) => p.number, (p) => p.name);
+
+  const startersHtml = sortedStarters.map(p => `
     <div class="player-row">
       <div class="player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${p.number}</div>
       <div>
@@ -243,7 +250,7 @@ export function exportMatchPdf(header: PdfHeader, match: MatchPdfData) {
       </div>
     </div>`).join("");
 
-  const benchHtml = match.bench.map(p => `
+  const benchHtml = sortedBench.map(p => `
     <div class="bench-chip">
       <span class="bench-num">${p.number}</span>
       <span>${p.name?.split(" ").pop()}</span>
@@ -346,7 +353,7 @@ export interface ConvocationPdfData {
   venue?: string;
   homeAway: "home" | "away";
   competition?: string;
-  players: Array<{ name: string; role: string }>;
+  players: Array<{ name: string; role: string; number?: number | string | null }>;
   notes?: string;
   meetingTime?: string;
   meetingPlace?: string;
@@ -355,9 +362,13 @@ export interface ConvocationPdfData {
 export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData) {
   const fmtDate = (d: string) => { const [y, m, day] = d.split("-"); return `${day}/${m}/${y}`; };
 
-  const playersHtml = data.players.map(p => `
+  // Convocati in ordine di numero maglia (senza numero in fondo → cognome)
+  const sortedPlayers = sortByJerseyNumber(data.players, (p) => p.number, (p) => p.name);
+  const playersHtml = sortedPlayers.map(p => `
     <div class="player-row">
-      <div class="player-dot" style="background:${ROLE_COLORS[p.role] ?? "#888"}"></div>
+      ${p.number != null && p.number !== "" && p.number !== "?"
+        ? `<div class="player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${p.number}</div>`
+        : `<div class="player-dot" style="background:${ROLE_COLORS[p.role] ?? "#888"}"></div>`}
       <span class="player-name">${p.name}</span>
     </div>`).join("");
 
