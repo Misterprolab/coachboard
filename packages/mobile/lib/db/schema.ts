@@ -76,6 +76,8 @@ export const matches = sqliteTable("matches", {
   notes: text("notes"),
   goalsFor: integer("goals_for"),
   goalsAgainst: integer("goals_against"),
+  meetingTime: text("meeting_time"),
+  meetingPlace: text("meeting_place"),
   substitutions: text("substitutions"), // JSON
   cards: text("cards"),                 // JSON
   createdAt: integer("created_at").notNull(),
@@ -86,6 +88,7 @@ export const matchConvocations = sqliteTable("match_convocations", {
   matchId: text("match_id").notNull(),
   playerId: text("player_id").notNull(),
   jerseyNumber: integer("jersey_number"),
+  rating: real("rating"),
 });
 
 export const matchLineup = sqliteTable("match_lineup", {
