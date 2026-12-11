@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from "hono/cors";
 import { db } from './database';
-import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes } from './database/schema';
+import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites } from './database/schema';
 import { eq, inArray, and, isNull, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
@@ -261,6 +261,67 @@ function validateCards(cards: any, convoked: Set<string>): string | null {
   return null;
 }
 
+// ─── Statistiche: minuti, presenze, assist, clean sheet ──────────────────────
+// Una partita conta nelle statistiche solo se già giocata (data <= oggi).
+// Le partite future restano visibili in calendario ma non gonfiano presenze/minuti.
+function todayStr(): string {
+  // Data "di oggi" in Europe/Rome (fuso dell'utenza): confronto stringa AAAA-MM-GG.
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch { return new Date().toISOString().slice(0, 10); }
+}
+function effectiveMatchDuration(match: any, userDefault: number | null | undefined): number {
+  const d = match?.matchDuration ?? userDefault ?? 90;
+  return Number.isInteger(d) && d >= 30 && d <= 130 ? d : 90;
+}
+// Minuti giocati da un giocatore in una partita, dagli eventi registrati.
+// Titolare: dal 1' fino al cambio in uscita (o fine gara). Subentrato: dal
+// minuto di ingresso fino a un eventuale secondo cambio in uscita o fine gara.
+// Un'espulsione chiude i minuti al minuto del rosso se precedente alla fine.
+function computeMinutesPlayed(match: any, playerId: string, isStarter: boolean, duration: number): number {
+  const subs: any[] = safeParseJSON(match.substitutions);
+  const cards: any[] = safeParseJSON(match.cards);
+  const red = cards.find((cd: any) => cd.playerId === playerId && cd.type === 'red' && cd.minute != null);
+  const endCap = red ? Math.min(duration, Math.max(0, red.minute)) : duration;
+  if (isStarter) {
+    const out = subs.find((x: any) => x.playerOutId === playerId);
+    const end = out?.minute != null ? Math.min(endCap, Math.max(0, out.minute)) : endCap;
+    return Math.max(0, end);
+  }
+  const subIn = subs.find((x: any) => x.playerInId === playerId);
+  if (!subIn) return 0;
+  const start = subIn.minute != null ? Math.min(duration, Math.max(0, subIn.minute)) : 60;
+  const outAfter = subs.find((x: any) => x.playerOutId === playerId && (x.minute == null || x.minute >= start));
+  const end = outAfter?.minute != null ? Math.min(endCap, Math.max(start, outAfter.minute)) : endCap;
+  return Math.max(0, end - start);
+}
+function validateTacticalData(data: any): string | null {
+  if (!data || typeof data !== 'object') return 'Dati dello schema non validi';
+  const json = JSON.stringify(data);
+  if (json.length > 500_000) return 'Schema troppo grande';
+  if (data.players != null && !Array.isArray(data.players)) return 'Pedine dello schema non valide';
+  if (Array.isArray(data.players) && data.players.length > 60) return 'Troppe pedine nello schema';
+  if (data.lines != null && !Array.isArray(data.lines)) return 'Linee dello schema non valide';
+  if (Array.isArray(data.lines) && data.lines.length > 200) return 'Troppe linee nello schema';
+  return null;
+}
+async function getOwnedScheme(schemeId: string, userId: string) {
+  const [sc] = await db.select().from(tacticalSchemes).where(eq(tacticalSchemes.id, schemeId));
+  return sc && sc.userId === userId ? sc : null;
+}
+function schemeToJson(sc: any) {
+  return { ...sc, favorite: !!sc.favorite, data: safeParseJSON(sc.data, {}) };
+}
+// Durata calcolata di una seduta: somma delle durate effettive degli esercizi.
+async function computeSessionDuration(sessionId: string): Promise<number> {
+  const items = await db.select().from(sessionExercises).where(eq(sessionExercises.sessionId, sessionId));
+  if (items.length === 0) return 0;
+  const exs = await db.select({ id: exercises.id, duration: exercises.duration }).from(exercises)
+    .where(inArray(exercises.id, items.map(i => i.exerciseId)));
+  const byId = new Map(exs.map(e => [e.id, e.duration]));
+  return items.reduce((sum, i) => sum + (i.customDuration ?? byId.get(i.exerciseId) ?? 0), 0);
+}
+
 // ─── MIGRATIONS ───────────────────────────────────────────────────────────────
 async function runMigrations() {
   try {
@@ -302,6 +363,13 @@ async function runMigrations() {
   try {
     await db.$client.execute(`UPDATE users SET role='superadmin' WHERE id='system-admin'`);
   } catch (_) { /* ignore */ }
+  // ─── Fase 2: schemi tattici server-side, preferiti, durata gara, assist ───
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN default_match_duration INTEGER`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE matches ADD COLUMN match_duration INTEGER`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE match_goals ADD COLUMN assist_player_id TEXT`); } catch (_) {}
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS tactical_schemes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT, name TEXT NOT NULL, formation TEXT, field_type TEXT NOT NULL DEFAULT 'full', favorite INTEGER DEFAULT 0, category TEXT, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS exercise_favorites (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, exercise_id TEXT NOT NULL, created_at INTEGER NOT NULL)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_favorites_user_ex ON exercise_favorites(user_id, exercise_id)`); } catch (_) {}
   try {
     const sa = getAdminEmails()[0];
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
@@ -462,9 +530,10 @@ const app = new Hono()
     const [user] = await db.select({
       id: users.id, email: users.email, role: users.role,
       name: users.name, teamName: users.teamName, logoUrl: users.logoUrl,
+      defaultMatchDuration: users.defaultMatchDuration,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'not found' }, 404);
-    return c.json({ name: user.name ?? '', teamName: user.teamName ?? '', logoUrl: user.logoUrl ?? null }, 200);
+    return c.json({ name: user.name ?? '', teamName: user.teamName ?? '', logoUrl: user.logoUrl ?? null, defaultMatchDuration: user.defaultMatchDuration ?? null }, 200);
   })
   .put('/profile', authMiddleware, async (c) => {
     const userId = c.get('userId');
@@ -474,6 +543,7 @@ const app = new Hono()
     if ('name' in body) { const v = optStr(body.name, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome troppo lungo' }, 400); patch.name = v; }
     if ('teamName' in body) { const v = optStr(body.teamName, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome squadra troppo lungo' }, 400); patch.teamName = v; }
     if ('logoUrl' in body) { const v = optStr(body.logoUrl, MAX_IMAGE); if (v === undefined) return c.json({ error: 'Logo troppo grande' }, 400); patch.logoUrl = v; }
+    if ('defaultMatchDuration' in body) { const v = optInt(body.defaultMatchDuration, 30, 130); if (v === undefined) return c.json({ error: 'La durata gara predefinita deve essere tra 30 e 130 minuti' }, 400); patch.defaultMatchDuration = v; }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
     await db.update(users).set(patch).where(eq(users.id, userId));
     return c.json({ success: true }, 200);
@@ -499,6 +569,7 @@ const app = new Hono()
       ops.push(db.delete(sessionExercises).where(inArray(sessionExercises.sessionId, userSessions.map(s => s.id))));
     }
     ops.push(db.delete(sessions).where(eq(sessions.userId, userId)));
+    ops.push(db.delete(exerciseFavorites).where(eq(exerciseFavorites.userId, userId)));
     // Solo le esercitazioni personalizzate dell'utente: la libreria condivisa resta intatta
     ops.push(db.delete(exercises).where(and(eq(exercises.userId, userId), eq(exercises.isCustom, true))));
     await db.batch(ops as any);
@@ -2127,7 +2198,9 @@ const app = new Hono()
     } else {
       all = await db.select().from(exercises).where(ownershipFilter);
     }
-    return c.json(all.map((e: any) => ({ ...e, isShared: isSharedExercise(e) })), 200);
+    const favs = await db.select({ exerciseId: exerciseFavorites.exerciseId }).from(exerciseFavorites).where(eq(exerciseFavorites.userId, userId));
+    const favIds = new Set(favs.map(f => f.exerciseId));
+    return c.json(all.map((e: any) => ({ ...e, isShared: isSharedExercise(e), isFavorite: favIds.has(e.id) })), 200);
   })
   .post('/exercises', authMiddleware, async (c) => {
     const body = await c.req.json().catch(() => null);
@@ -2242,6 +2315,46 @@ const app = new Hono()
     return c.json({ success: true }, 200);
   })
 
+  .post('/exercises/:id/favorite', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const userId = c.get('userId');
+    const [ex] = await db.select().from(exercises).where(eq(exercises.id, id));
+    if (!ex) return c.json({ error: 'Esercitazione non trovata' }, 404);
+    if (!isSharedExercise(ex) && ex.userId !== userId && !isStaffRole(c.get('userRole'))) {
+      return c.json({ error: 'Esercitazione non trovata' }, 404);
+    }
+    const body = await c.req.json().catch(() => ({} as any));
+    const [existing] = await db.select().from(exerciseFavorites)
+      .where(and(eq(exerciseFavorites.userId, userId), eq(exerciseFavorites.exerciseId, id)));
+    const wantFav = typeof body?.favorite === 'boolean' ? body.favorite : !existing;
+    if (wantFav && !existing) {
+      await db.insert(exerciseFavorites).values({ id: randomUUID(), userId, exerciseId: id, createdAt: Date.now() });
+    } else if (!wantFav && existing) {
+      await db.delete(exerciseFavorites).where(eq(exerciseFavorites.id, existing.id));
+    }
+    return c.json({ isFavorite: wantFav }, 200);
+  })
+  .post('/exercises/:id/duplicate', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const userId = c.get('userId');
+    const [ex] = await db.select().from(exercises).where(eq(exercises.id, id));
+    if (!ex) return c.json({ error: 'Esercitazione non trovata' }, 404);
+    if (!isSharedExercise(ex) && ex.userId !== userId && !isStaffRole(c.get('userRole'))) {
+      return c.json({ error: 'Esercitazione non trovata' }, 404);
+    }
+    // La copia è sempre personalizzata dell'utente: la libreria condivisa non si tocca.
+    const copy = {
+      id: randomUUID(), userId,
+      name: `${ex.name} (copia)`.slice(0, 200), nameEn: ex.nameEn,
+      category: ex.category, description: ex.description, descriptionEn: ex.descriptionEn,
+      duration: ex.duration, players: ex.players, intensity: ex.intensity, materials: ex.materials,
+      primaryObjective: ex.primaryObjective, secondaryObjectives: ex.secondaryObjectives,
+      isCustom: true, diagramImage: ex.diagramImage, createdAt: Date.now(),
+    };
+    await db.insert(exercises).values(copy);
+    return c.json({ ...copy, isShared: false, isFavorite: false }, 201);
+  })
+
   // ─── PLAYERS ───────────────────────────────────────────────────────────────
   .get('/players', authMiddleware, async (c) => {
     const userId = c.get('userId');
@@ -2309,74 +2422,59 @@ const app = new Hono()
   .get('/players/:id/stats', authMiddleware, async (c) => {
     const playerId = c.req.param('id');
     const userId = c.get('userId');
-    // Le statistiche esistono solo per i propri giocatori
     const player = await getOwnedPlayer(playerId, userId);
     if (!player) return c.json({ error: 'Giocatore non trovato' }, 404);
-    // Fetch all matches for this user
+    const [me] = await db.select({ defaultMatchDuration: users.defaultMatchDuration }).from(users).where(eq(users.id, userId));
+    const today = todayStr();
     const allMatches = await db.select().from(matches).where(eq(matches.userId, userId));
     const userMatchIds = new Set(allMatches.map(m => m.id));
-    // Eventi limitati alle partite dell'utente: nessun dato altrui nelle statistiche
     const convocationEntries = (await db.select().from(matchConvocations).where(eq(matchConvocations.playerId, playerId)))
       .filter(cv => userMatchIds.has(cv.matchId));
     const lineupEntries = (await db.select().from(matchLineup).where(eq(matchLineup.playerId, playerId)))
       .filter(l => userMatchIds.has(l.matchId));
     const goalEntries = (await db.select().from(matchGoals).where(eq(matchGoals.playerId, playerId)))
       .filter(g => userMatchIds.has(g.matchId));
-
-    const convocatedMatchIds = new Set(convocationEntries.map(c => c.matchId));
+    const assistEntries = (await db.select().from(matchGoals).where(eq(matchGoals.assistPlayerId, playerId)))
+      .filter(g => userMatchIds.has(g.matchId) && g.type !== 'autogoal');
+    const convocatedMatchIds = new Set(convocationEntries.map(cv => cv.matchId));
     const lineupByMatch = new Map(lineupEntries.map(l => [l.matchId, l]));
+    const ratingByMatch = new Map(convocationEntries.map(cv => [cv.matchId, cv.rating]));
 
-    let convocazioni = convocatedMatchIds.size;
+    let convocazioni = 0;      // solo partite già giocate
+    let convocazioniFuture = 0;
     let titolare = 0;
-    let presenze = 0; // titolari + subentrati
+    let subentrato = 0;
+    let presenze = 0;
+    let panchina = 0;
     let minutesTotal = 0;
-    let goalsScored = 0;
-    let yellowCards = 0;
-    let redCards = 0;
-    let injuries = 0;
-    let wins = 0;
-    let draws = 0;
-    let losses = 0;
-
-    // Match history entries
-    const matchHistory: { matchId: string; opponent: string; date: string; competition: string | null; role: 'titolare' | 'subentrato' | 'panchina' | null; goalsFor: number | null; goalsAgainst: number | null; yellowCard: boolean; redCard: boolean; goalsScored: number }[] = [];
+    let yellowCards = 0, redCards = 0, injuries = 0;
+    let wins = 0, draws = 0, losses = 0;
+    let cleanSheets = 0; // partite giocate con 0 gol subiti (portiere e difensori in primis, conteggio per chi è sceso in campo)
+    const matchHistory: any[] = [];
+    const playedMatchIds = new Set<string>();
 
     for (const match of allMatches) {
+      const isFuture = match.date > today;
       const inLineup = lineupByMatch.has(match.id);
       const inConvocation = convocatedMatchIds.has(match.id);
-      const substitutions: any[] = safeParseJSON(match.substitutions);
-      const cards: any[] = safeParseJSON(match.cards);
-
-      const subOut = substitutions.find((s: any) => s.playerOutId === playerId);
-      const subIn = substitutions.find((s: any) => s.playerInId === playerId);
-
-      let minutesPlayed = 0;
-      let role: 'titolare' | 'subentrato' | 'panchina' | null = null;
-
-      if (inLineup) {
-        titolare++;
-        presenze++;
-        role = 'titolare';
-        if (subOut) {
-          minutesPlayed = subOut.minute ?? 90;
-        } else {
-          minutesPlayed = 90;
-        }
-      } else if (subIn) {
-        presenze++;
-        role = 'subentrato';
-        const minuteIn = subIn.minute ?? 60;
-        const minuteOut = subOut?.minute ?? 90;
-        minutesPlayed = minuteOut - minuteIn;
-      } else if (inConvocation) {
-        role = 'panchina';
+      if (isFuture) {
+        if (inConvocation) convocazioniFuture++;
+        continue; // le partite future non contano in nessuna statistica
       }
-
-      minutesTotal += minutesPlayed;
-
-      // Cards for this match
-      let matchYellow = false;
-      let matchRed = false;
+      if (!inLineup && !inConvocation) continue;
+      convocazioni++;
+      const duration = effectiveMatchDuration(match, me?.defaultMatchDuration);
+      const subs: any[] = safeParseJSON(match.substitutions);
+      const subIn = subs.find((x: any) => x.playerInId === playerId);
+      const played = inLineup || !!subIn;
+      const minutesPlayed = played ? computeMinutesPlayed(match, playerId, inLineup, duration) : 0;
+      let role: 'titolare' | 'subentrato' | 'panchina' = 'panchina';
+      if (inLineup) { titolare++; role = 'titolare'; }
+      else if (subIn) { subentrato++; role = 'subentrato'; }
+      else panchina++;
+      if (played) { presenze++; playedMatchIds.add(match.id); minutesTotal += minutesPlayed; }
+      const cards: any[] = safeParseJSON(match.cards);
+      let matchYellow = false, matchRed = false;
       for (const card of cards) {
         if (card.playerId === playerId) {
           if (card.type === 'yellow') { yellowCards++; matchYellow = true; }
@@ -2384,60 +2482,80 @@ const app = new Hono()
           else if (card.type === 'injury') injuries++;
         }
       }
-
-      // Goals in this match
       const matchGoalsScored = goalEntries.filter(g => g.matchId === match.id && g.type !== 'autogoal').length;
-
-      // Win/draw/loss (only if player played)
-      if ((inLineup || subIn) && match.goalsFor != null && match.goalsAgainst != null) {
-        if (match.goalsFor > match.goalsAgainst) wins++;
+      const matchAssists = assistEntries.filter(g => g.matchId === match.id).length;
+      const hasScore = match.goalsFor != null && match.goalsAgainst != null;
+      let cleanSheet = false;
+      if (played && hasScore) {
+        if (match.goalsFor! > match.goalsAgainst!) wins++;
         else if (match.goalsFor === match.goalsAgainst) draws++;
         else losses++;
+        if (match.goalsAgainst === 0 && minutesPlayed > 0) { cleanSheets++; cleanSheet = true; }
       }
-
-      if (inLineup || subIn || inConvocation) {
-        matchHistory.push({
-          matchId: match.id,
-          opponent: match.opponent,
-          date: match.date,
-          competition: match.competition ?? null,
-          role,
-          goalsFor: match.goalsFor ?? null,
-          goalsAgainst: match.goalsAgainst ?? null,
-          yellowCard: matchYellow,
-          redCard: matchRed,
-          goalsScored: matchGoalsScored,
-        });
-      }
+      matchHistory.push({
+        matchId: match.id, opponent: match.opponent, date: match.date,
+        competition: match.competition ?? null, role,
+        goalsFor: match.goalsFor ?? null, goalsAgainst: match.goalsAgainst ?? null,
+        yellowCard: matchYellow, redCard: matchRed,
+        goalsScored: matchGoalsScored, assists: matchAssists,
+        minutesPlayed, cleanSheet,
+        rating: ratingByMatch.get(match.id) ?? null,
+        matchDuration: duration,
+      });
     }
-
-    // Goals (only non-autogoal)
-    goalsScored = goalEntries.filter(g => g.type !== 'autogoal').length;
-
-    // Sort history by date desc
+    const goalsScored = goalEntries.filter(g => g.type !== 'autogoal' && playedMatchIds.has(g.matchId)).length;
+    const assists = assistEntries.filter(g => playedMatchIds.has(g.matchId)).length;
     matchHistory.sort((a, b) => b.date.localeCompare(a.date));
-
-    // avgRating: media delle valutazioni non-null per questo giocatore
-    const ratingsWithValue = convocationEntries.filter(cv => cv.rating != null);
+    const ratingsWithValue = convocationEntries.filter(cv => cv.rating != null && playedMatchIds.has(cv.matchId));
     const avgRating = ratingsWithValue.length > 0
-      ? ratingsWithValue.reduce((sum, cv) => sum + (cv.rating as number), 0) / ratingsWithValue.length
+      ? Math.round((ratingsWithValue.reduce((sum, cv) => sum + (cv.rating as number), 0) / ratingsWithValue.length) * 100) / 100
       : null;
-
     return c.json({
-      convocazioni,
-      titolare,
-      presenze,
-      minutesTotal,
-      goalsScored,
-      yellowCards,
-      redCards,
-      injuries,
-      wins,
-      draws,
-      losses,
-      avgRating,
+      convocazioni, convocazioniFuture, titolare, subentrato, presenze, panchina,
+      minutesTotal, goalsScored, assists, cleanSheets,
+      yellowCards, redCards, injuries, wins, draws, losses,
+      avgRating, ratingsCount: ratingsWithValue.length,
+      goalsPer90: minutesTotal > 0 ? Math.round((goalsScored / minutesTotal) * 90 * 100) / 100 : null,
       matchHistory,
     }, 200);
+  })
+  .get('/stats/top-scorers', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const [me] = await db.select({ defaultMatchDuration: users.defaultMatchDuration }).from(users).where(eq(users.id, userId));
+    const today = todayStr();
+    const allPlayers = await db.select().from(players).where(eq(players.userId, userId));
+    const allMatches = (await db.select().from(matches).where(eq(matches.userId, userId))).filter(m => m.date <= today);
+    const matchIds = allMatches.map(m => m.id);
+    const byPlayer = new Map<string, any>();
+    for (const pl of allPlayers) byPlayer.set(pl.id, { playerId: pl.id, name: pl.name, role: pl.role, number: pl.number, goals: 0, assists: 0, presenze: 0, minutes: 0, cleanSheets: 0, ratingsSum: 0, ratingsCount: 0 });
+    if (matchIds.length > 0) {
+      const goals = await db.select().from(matchGoals).where(inArray(matchGoals.matchId, matchIds));
+      for (const g of goals) {
+        if (g.type !== 'autogoal' && g.playerId && byPlayer.has(g.playerId)) byPlayer.get(g.playerId).goals++;
+        if (g.type !== 'autogoal' && g.assistPlayerId && byPlayer.has(g.assistPlayerId)) byPlayer.get(g.assistPlayerId).assists++;
+      }
+      const convs = await db.select().from(matchConvocations).where(inArray(matchConvocations.matchId, matchIds));
+      const lineup = await db.select().from(matchLineup).where(inArray(matchLineup.matchId, matchIds));
+      const lineupSet = new Set(lineup.map(l => `${l.matchId}:${l.playerId}`));
+      const matchById = new Map(allMatches.map(m => [m.id, m]));
+      for (const cv of convs) {
+        const row = byPlayer.get(cv.playerId); if (!row) continue;
+        const match = matchById.get(cv.matchId)!;
+        const isStarter = lineupSet.has(`${cv.matchId}:${cv.playerId}`);
+        const subs: any[] = safeParseJSON(match.substitutions);
+        const played = isStarter || subs.some((x: any) => x.playerInId === cv.playerId);
+        if (!played) continue;
+        const duration = effectiveMatchDuration(match, me?.defaultMatchDuration);
+        const mins = computeMinutesPlayed(match, cv.playerId, isStarter, duration);
+        row.presenze++; row.minutes += mins;
+        if (match.goalsAgainst === 0 && mins > 0) row.cleanSheets++;
+        if (cv.rating != null) { row.ratingsSum += cv.rating; row.ratingsCount++; }
+      }
+    }
+    const list = [...byPlayer.values()].map(r => ({
+      ...r, avgRating: r.ratingsCount > 0 ? Math.round((r.ratingsSum / r.ratingsCount) * 100) / 100 : null,
+    })).sort((a, b) => b.goals - a.goals || b.assists - a.assists || b.minutes - a.minutes);
+    return c.json(list, 200);
   })
   .delete('/players/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -2459,7 +2577,19 @@ const app = new Hono()
   .get('/sessions', authMiddleware, async (c) => {
     const userId = c.get('userId');
     const all = await db.select().from(sessions).where(eq(sessions.userId, userId));
-    return c.json(all, 200);
+    // Durata calcolata dagli esercizi (la somma reale), non il campo manuale.
+    const enriched = await Promise.all(all.map(async (sess: any) => {
+      const items = await db.select().from(sessionExercises).where(eq(sessionExercises.sessionId, sess.id));
+      let computedDuration = 0;
+      if (items.length > 0) {
+        const exs = await db.select({ id: exercises.id, duration: exercises.duration }).from(exercises)
+          .where(inArray(exercises.id, items.map(i => i.exerciseId)));
+        const byId = new Map(exs.map(e => [e.id, e.duration]));
+        computedDuration = items.reduce((sum, i) => sum + (i.customDuration ?? byId.get(i.exerciseId) ?? 0), 0);
+      }
+      return { ...sess, computedDuration, exerciseCount: items.length };
+    }));
+    return c.json(enriched, 200);
   })
   .get('/sessions/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -2474,11 +2604,14 @@ const app = new Hono()
     if (exerciseIds.length > 0) {
       exerciseDetails = await db.select().from(exercises).where(inArray(exercises.id, exerciseIds));
     }
-    const items = exs.map(e => ({
-      ...e,
-      exercise: exerciseDetails.find(ex => ex.id === e.exerciseId),
-    }));
-    return c.json({ ...session, exercises: items }, 200);
+    const items = exs
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+      .map(e => ({
+        ...e,
+        exercise: exerciseDetails.find(ex => ex.id === e.exerciseId),
+      }));
+    const computedDuration = items.reduce((sum, e: any) => sum + (e.customDuration ?? e.exercise?.duration ?? 0), 0);
+    return c.json({ ...session, computedDuration, exercises: items }, 200);
   })
   .post('/sessions', authMiddleware, async (c) => {
     const body = await c.req.json().catch(() => null);
@@ -2508,8 +2641,16 @@ const app = new Hono()
     }
     const exerciseError = await validateExerciseIdsVisible(items.map(i => i.exerciseId), userId, role);
     if (exerciseError) return c.json({ error: exerciseError }, 400);
+    // Durata: se ci sono esercizi, la durata è la loro somma (niente "90 min" fuorviante).
+    let finalDuration = duration;
+    if (items.length > 0) {
+      const exRows = await db.select({ id: exercises.id, duration: exercises.duration }).from(exercises)
+        .where(inArray(exercises.id, items.map(i => i.exerciseId)));
+      const byId = new Map(exRows.map(e => [e.id, e.duration]));
+      finalDuration = items.reduce((sum, i) => sum + (i.customDuration ?? byId.get(i.exerciseId) ?? 0), 0);
+    }
     const session = {
-      id: randomUUID(), userId, title, date: body.date, duration, notes, createdAt: Date.now(),
+      id: randomUUID(), userId, title, date: body.date, duration: finalDuration, notes, createdAt: Date.now(),
     };
     // Seduta + esercitazioni in un'unica transazione
     const ops: any[] = [db.insert(sessions).values(session)];
@@ -2517,7 +2658,31 @@ const app = new Hono()
       ops.push(db.insert(sessionExercises).values(items.map(i => ({ id: randomUUID(), sessionId: session.id, ...i }))));
     }
     await db.batch(ops as any);
-    return c.json(session, 201);
+    return c.json({ ...session, computedDuration: finalDuration, exerciseCount: items.length }, 201);
+  })
+  .post('/sessions/:id/duplicate', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const userId = c.get('userId');
+    const existing = await getOwnedSession(id, userId);
+    if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
+    const body = await c.req.json().catch(() => ({} as any));
+    const date = body?.date ?? existing.date;
+    if (!isValidDateStr(date)) return c.json({ error: 'Data della seduta non valida (formato AAAA-MM-GG)' }, 400);
+    const title = body?.title != null ? reqStr(body.title, 200) : `${existing.title} (copia)`.slice(0, 200);
+    if (!title) return c.json({ error: 'Il titolo della seduta è obbligatorio (massimo 200 caratteri)' }, 400);
+    const items = (await db.select().from(sessionExercises).where(eq(sessionExercises.sessionId, id)))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const copy = { id: randomUUID(), userId, title, date, duration: existing.duration, notes: existing.notes, createdAt: Date.now() };
+    const ops: any[] = [db.insert(sessions).values(copy)];
+    if (items.length > 0) {
+      ops.push(db.insert(sessionExercises).values(items.map((i, idx) => ({
+        id: randomUUID(), sessionId: copy.id, exerciseId: i.exerciseId, order: idx,
+        customDuration: i.customDuration, notes: i.notes,
+      }))));
+    }
+    await db.batch(ops as any);
+    const computedDuration = await computeSessionDuration(copy.id);
+    return c.json({ ...copy, computedDuration, exerciseCount: items.length }, 201);
   })
   .put('/sessions/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -2560,7 +2725,9 @@ const app = new Hono()
     const ops: any[] = [db.delete(sessionExercises).where(eq(sessionExercises.sessionId, sessionId))];
     if (items.length > 0) ops.push(db.insert(sessionExercises).values(items));
     await db.batch(ops as any);
-    return c.json({ success: true }, 200);
+    const computedDuration = await computeSessionDuration(sessionId);
+    await db.update(sessions).set({ duration: computedDuration }).where(eq(sessions.id, sessionId));
+    return c.json({ success: true, computedDuration }, 200);
   })
   .post('/sessions/:id/exercises', authMiddleware, async (c) => {
     const sessionId = c.req.param('id');
@@ -2585,7 +2752,9 @@ const app = new Hono()
     }
     const item = { id: randomUUID(), sessionId, exerciseId: body.exerciseId, order, customDuration, notes };
     await db.insert(sessionExercises).values(item);
-    return c.json(item, 201);
+    const computedDuration = await computeSessionDuration(sessionId);
+    await db.update(sessions).set({ duration: computedDuration }).where(eq(sessions.id, sessionId));
+    return c.json({ ...item, computedDuration }, 201);
   })
   .delete('/sessions/:id/exercises/:exerciseId', authMiddleware, async (c) => {
     const sessionId = c.req.param('id');
@@ -2596,7 +2765,9 @@ const app = new Hono()
       .where(and(eq(sessionExercises.sessionId, sessionId), eq(sessionExercises.exerciseId, exerciseId)));
     if (!row) return c.json({ error: 'Esercitazione non presente in questa seduta' }, 404);
     await db.delete(sessionExercises).where(eq(sessionExercises.id, row.id));
-    return c.json({ success: true }, 200);
+    const computedDuration = await computeSessionDuration(sessionId);
+    await db.update(sessions).set({ duration: computedDuration }).where(eq(sessions.id, sessionId));
+    return c.json({ success: true, computedDuration }, 200);
   })
   .delete('/sessions/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -2606,6 +2777,116 @@ const app = new Hono()
       db.delete(sessionExercises).where(eq(sessionExercises.sessionId, id)),
       db.delete(sessions).where(eq(sessions.id, id)),
     ] as any);
+    return c.json({ success: true }, 200);
+  })
+
+  // ─── SCHEMI TATTICI (server-side) ──────────────────────────────────────────
+  .get('/tactical-schemes', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const all = await db.select().from(tacticalSchemes).where(eq(tacticalSchemes.userId, userId));
+    all.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    return c.json(all.map(schemeToJson), 200);
+  })
+  .post('/tactical-schemes', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    const name = reqStr(body.name, 200);
+    if (!name) return c.json({ error: 'Il nome dello schema è obbligatorio (massimo 200 caratteri)' }, 400);
+    const formation = optStr(body.formation, 20);
+    const category = optStr(body.category, 100);
+    const clientId = optStr(body.clientId, 100);
+    const fieldType = body.fieldType ?? 'full';
+    if (!['full', 'half', 'threequarter'].includes(fieldType)) return c.json({ error: 'Tipo di campo non valido' }, 400);
+    if (formation === undefined || category === undefined || clientId === undefined) return c.json({ error: 'Controlla i campi dello schema' }, 400);
+    const dataErr = validateTacticalData(body.data ?? {});
+    if (dataErr) return c.json({ error: dataErr }, 400);
+    // Import/migrazione: stesso clientId = stesso schema, aggiorna invece di duplicare.
+    if (clientId) {
+      const [existing] = await db.select().from(tacticalSchemes)
+        .where(and(eq(tacticalSchemes.userId, userId), eq(tacticalSchemes.clientId, clientId)));
+      if (existing) {
+        await db.update(tacticalSchemes).set({
+          name, formation, fieldType, category,
+          favorite: body.favorite === true, data: JSON.stringify(body.data ?? {}), updatedAt: Date.now(),
+        }).where(eq(tacticalSchemes.id, existing.id));
+        const [updated] = await db.select().from(tacticalSchemes).where(eq(tacticalSchemes.id, existing.id));
+        return c.json(schemeToJson(updated), 200);
+      }
+    }
+    const now = Date.now();
+    const scheme = {
+      id: randomUUID(), userId, clientId, name, formation, fieldType,
+      favorite: body.favorite === true, category,
+      data: JSON.stringify(body.data ?? {}), createdAt: now, updatedAt: now,
+    };
+    await db.insert(tacticalSchemes).values(scheme);
+    return c.json(schemeToJson(scheme), 201);
+  })
+  .post('/tactical-schemes/import', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => null);
+    if (!body || !Array.isArray(body.schemes) || body.schemes.length > 100) {
+      return c.json({ error: 'Elenco schemi non valido' }, 400);
+    }
+    let imported = 0, updated = 0;
+    for (const item of body.schemes) {
+      const name = reqStr(item?.name, 200);
+      if (!name) continue;
+      const clientId = optStr(item?.clientId ?? item?.id, 100);
+      const fieldType = ['full', 'half', 'threequarter'].includes(item?.fieldType) ? item.fieldType : 'full';
+      const formation = optStr(item?.formation, 20);
+      const category = optStr(item?.category, 100);
+      if (formation === undefined || category === undefined || clientId === undefined) continue;
+      if (validateTacticalData(item?.data ?? {})) continue;
+      const now = Date.now();
+      let existing: any = null;
+      if (clientId) {
+        const [found] = await db.select().from(tacticalSchemes)
+          .where(and(eq(tacticalSchemes.userId, userId), eq(tacticalSchemes.clientId, clientId)));
+        existing = found ?? null;
+      }
+      if (existing) {
+        await db.update(tacticalSchemes).set({
+          name, formation, fieldType, category, favorite: item?.favorite === true,
+          data: JSON.stringify(item?.data ?? {}), updatedAt: now,
+        }).where(eq(tacticalSchemes.id, existing.id));
+        updated++;
+      } else {
+        await db.insert(tacticalSchemes).values({
+          id: randomUUID(), userId, clientId, name, formation, fieldType,
+          favorite: item?.favorite === true, category,
+          data: JSON.stringify(item?.data ?? {}), createdAt: now, updatedAt: now,
+        });
+        imported++;
+      }
+    }
+    return c.json({ imported, updated }, 200);
+  })
+  .put('/tactical-schemes/:id', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const existing = await getOwnedScheme(id, c.get('userId'));
+    if (!existing) return c.json({ error: 'Schema non trovato' }, 404);
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    const patch: Record<string, any> = {};
+    if ('name' in body) { const v = reqStr(body.name, 200); if (!v) return c.json({ error: 'Il nome dello schema è obbligatorio (massimo 200 caratteri)' }, 400); patch.name = v; }
+    if ('formation' in body) { const v = optStr(body.formation, 20); if (v === undefined) return c.json({ error: 'Modulo non valido' }, 400); patch.formation = v; }
+    if ('category' in body) { const v = optStr(body.category, 100); if (v === undefined) return c.json({ error: 'Categoria troppo lunga' }, 400); patch.category = v; }
+    if ('fieldType' in body) { if (!['full', 'half', 'threequarter'].includes(body.fieldType)) return c.json({ error: 'Tipo di campo non valido' }, 400); patch.fieldType = body.fieldType; }
+    if ('favorite' in body) { if (typeof body.favorite !== 'boolean') return c.json({ error: 'Preferito non valido' }, 400); patch.favorite = body.favorite; }
+    if ('data' in body) { const err = validateTacticalData(body.data ?? {}); if (err) return c.json({ error: err }, 400); patch.data = JSON.stringify(body.data ?? {}); }
+    if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
+    patch.updatedAt = Date.now();
+    await db.update(tacticalSchemes).set(patch).where(eq(tacticalSchemes.id, id));
+    const [updated] = await db.select().from(tacticalSchemes).where(eq(tacticalSchemes.id, id));
+    return c.json(schemeToJson(updated), 200);
+  })
+  .delete('/tactical-schemes/:id', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const existing = await getOwnedScheme(id, c.get('userId'));
+    if (!existing) return c.json({ error: 'Schema non trovato' }, 404);
+    await db.delete(tacticalSchemes).where(eq(tacticalSchemes.id, id));
     return c.json({ success: true }, 200);
   })
 
@@ -2633,6 +2914,7 @@ const app = new Hono()
       ...convocations.map(c => c.playerId),
       ...lineup.map(l => l.playerId),
       ...goals.map(g => g.playerId).filter(Boolean),
+      ...goals.map(g => g.assistPlayerId).filter(Boolean),
     ])] as string[];
 
     let playerDetails: any[] = [];
@@ -2655,6 +2937,7 @@ const app = new Hono()
       goals: goals.map(g => ({
         ...g,
         player: g.playerId ? playerDetails.find(p => p.id === g.playerId) : null,
+        assistPlayer: g.assistPlayerId ? playerDetails.find(p => p.id === g.assistPlayerId) : null,
       })),
     }, 200);
   })
@@ -2682,9 +2965,11 @@ const app = new Hono()
     const goalsFor = optInt(body.goalsFor, 0, 50);
     const goalsAgainst = optInt(body.goalsAgainst, 0, 50);
     if (goalsFor === undefined || goalsAgainst === undefined) return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400);
+    const matchDuration = optInt(body.matchDuration, 30, 130);
+    if (matchDuration === undefined) return c.json({ error: 'La durata della partita deve essere tra 30 e 130 minuti' }, 400);
     const match = {
       id: randomUUID(), userId, opponent, date: body.date, time, venue, homeAway,
-      competition, formation, notes, meetingTime, meetingPlace, goalsFor, goalsAgainst,
+      competition, formation, notes, meetingTime, meetingPlace, goalsFor, goalsAgainst, matchDuration,
       createdAt: Date.now(),
     };
     await db.insert(matches).values(match);
@@ -2711,6 +2996,7 @@ const app = new Hono()
     if ('meetingPlace' in body) { const v = optStr(body.meetingPlace, 200); if (v === undefined) return c.json({ error: 'Luogo di ritrovo: testo troppo lungo' }, 400); patch.meetingPlace = v; }
     if ('goalsFor' in body) { const v = optInt(body.goalsFor, 0, 50); if (v === undefined) return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400); patch.goalsFor = v; }
     if ('goalsAgainst' in body) { const v = optInt(body.goalsAgainst, 0, 50); if (v === undefined) return c.json({ error: 'Il punteggio deve essere un numero tra 0 e 50' }, 400); patch.goalsAgainst = v; }
+    if ('matchDuration' in body) { const v = optInt(body.matchDuration, 30, 130); if (v === undefined) return c.json({ error: 'La durata della partita deve essere tra 30 e 130 minuti' }, 400); patch.matchDuration = v; }
     if ('substitutions' in body) {
       if (body.substitutions == null) patch.substitutions = null;
       else {
@@ -3003,9 +3289,19 @@ const app = new Hono()
         }
         playerId = g.playerId;
       }
+      let assistPlayerId: string | null = null;
+      if (g.assistPlayerId != null) {
+        if (typeof g.assistPlayerId !== 'string' || !convoked.has(g.assistPlayerId)) {
+          return c.json({ error: 'Chi fa l\'assist deve essere tra i giocatori convocati' }, 400);
+        }
+        if (g.assistPlayerId === playerId) {
+          return c.json({ error: 'Marcatore e autore dell\'assist non possono essere lo stesso giocatore' }, 400);
+        }
+        assistPlayerId = g.assistPlayerId;
+      }
       const notes = optStr(g.notes, MAX_MEDIUM);
       if (notes === undefined) return c.json({ error: 'Nota del gol troppo lunga' }, 400);
-      rows.push({ id: randomUUID(), matchId, playerId, minute, type, notes });
+      rows.push({ id: randomUUID(), matchId, playerId, assistPlayerId, minute, type, notes });
     }
     const providedFor = optInt(body.goalsFor, 0, 50);
     const providedAgainst = optInt(body.goalsAgainst, 0, 50);
