@@ -1,33 +1,22 @@
 /**
  * Guida di avvio per i nuovi allenatori: 4 passi con avanzamento reale
- * (rosa, prima seduta, prima partita, libreria). Si può chiudere e
- * non ricompare; sparisce da sola quando tutti i passi sono fatti.
+ * (rosa, prima seduta, prima partita, libreria).
+ *
+ * Comportamento "tutorial": appena tutti i passi sono completati la guida
+ * mostra un breve stato di congratulazioni e poi sparisce PER SEMPRE.
+ * Lo stato (completata/nascosta) è persistito sul server per utente:
+ * non ricompare cambiando dispositivo o reinstallando. Il pulsante
+ * "Nascondi" la chiude per sempre in qualsiasi momento, con "Annulla"
+ * nel toast subito dopo.
  */
-import React, { useEffect, useMemo, useState } from "react";
-import { View, Text, TouchableOpacity, StyleSheet, Platform } from "react-native";
-import { CheckCircle, X, Users, ListBullets, CalendarBlank, BookOpen, CaretRight } from "phosphor-react-native";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { CheckCircle, Users, ListBullets, CalendarBlank, BookOpen, CaretRight, Confetti } from "phosphor-react-native";
 import { useTheme } from "../lib/themeStore";
 import type { ThemeColors } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
-import { getEmail } from "../lib/authStore";
-
-const DISMISS_KEY = "cb_onboarding_dismissed";
-const LIBRARY_KEY = "cb_onboarding_library_seen";
-
-function readFlag(key: string): boolean {
-  if (Platform.OS !== "web") return false;
-  try {
-    const email = getEmail() ?? "";
-    return localStorage.getItem(`${key}:${email}`) === "1";
-  } catch { return false; }
-}
-function writeFlag(key: string) {
-  if (Platform.OS !== "web") return;
-  try {
-    const email = getEmail() ?? "";
-    localStorage.setItem(`${key}:${email}`, "1");
-  } catch {}
-}
+import { showToast } from "../lib/toastStore";
+import { fetchOnboardingState, patchOnboarding, readCachedState, type OnboardingState } from "../lib/onboarding";
 
 function mkStyles(c: ThemeColors) {
   return StyleSheet.create({
@@ -43,7 +32,11 @@ function mkStyles(c: ThemeColors) {
     stepTitle: { fontSize: 14, fontWeight: "800", color: c.text },
     stepTitleDone: { color: c.textDim, textDecorationLine: "line-through" },
     stepSub: { fontSize: 12, color: c.textMuted, marginTop: 1 },
-    dismiss: { padding: 6 },
+    hideBtn: { minHeight: 44, justifyContent: "center", paddingHorizontal: 10, borderRadius: 10 },
+    hideTxt: { fontSize: 13, fontWeight: "800", color: c.textMuted },
+    congrats: { alignItems: "center", paddingVertical: 10, gap: 8 },
+    congratsTitle: { fontSize: 17, fontWeight: "900", color: c.text, textAlign: "center" },
+    congratsSub: { fontSize: 13, color: c.textMuted, textAlign: "center", lineHeight: 18 },
   });
 }
 
@@ -59,13 +52,29 @@ export default function OnboardingChecklist({
   const c = useTheme((s) => s.colors);
   const s = useMemo(() => mkStyles(c), [c]);
   const { t } = useI18n();
-  const [dismissed, setDismissed] = useState(true);
-  const [librarySeen, setLibrarySeen] = useState(false);
+  // null = stato non ancora caricato: non mostrare nulla (niente lampeggi
+  // per chi ha già completato/nascosto la guida in passato)
+  const [serverState, setServerState] = useState<OnboardingState | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [celebrating, setCelebrating] = useState(false);
+  const [gone, setGone] = useState(false);
+  const initialAllDoneRef = useRef<boolean | null>(null);
+  const completingRef = useRef(false);
 
   useEffect(() => {
-    setDismissed(readFlag(DISMISS_KEY));
-    setLibrarySeen(readFlag(LIBRARY_KEY));
+    let alive = true;
+    (async () => {
+      const cached = await readCachedState();
+      if (alive && cached) setServerState(cached);
+      const state = await fetchOnboardingState();
+      if (!alive) return;
+      if (state) setServerState(state);
+      setLoaded(true);
+    })();
+    return () => { alive = false; };
   }, []);
+
+  const librarySeen = !!serverState?.librarySeenAt;
 
   const steps = [
     {
@@ -112,12 +121,80 @@ export default function OnboardingChecklist({
 
   const doneCount = steps.filter((x) => x.done).length;
   const allDone = doneCount === steps.length;
-  if (dismissed || allDone) return null;
+  const hiddenForever = !!serverState?.hidden;
 
-  const go = (step: typeof steps[number]) => {
-    if (step.key === "library") { writeFlag(LIBRARY_KEY); setLibrarySeen(true); }
+  // Registra il completamento appena tutti i passi risultano fatti.
+  // - Se lo erano già al primo caricamento (utente esistente): sparisce in
+  //   silenzio, per sempre (il server persiste il completamento).
+  // - Se l'ultimo passo si completa durante la sessione: breve stato di
+  //   congratulazioni, poi sparisce per sempre.
+  useEffect(() => {
+    if (!loaded || hiddenForever || gone) return;
+    // Il completamento "di partenza" si legge dallo stato server (passi
+    // ricavati dai dati reali): così chi aveva già finito non vede
+    // congratulazioni né guida, anche se le liste locali stanno caricando.
+    if (initialAllDoneRef.current === null) {
+      initialAllDoneRef.current = serverState ? serverState.allDone : allDone;
+      if (allDone && !completingRef.current) {
+        completingRef.current = true;
+        // library-seen prima di complete: il server verifica i passi reali
+        patchOnboarding("library-seen")
+          .then(() => patchOnboarding("complete"))
+          .then((st) => { if (st) setServerState(st); });
+      }
+      return;
+    }
+    if (allDone && !initialAllDoneRef.current && !completingRef.current) {
+      completingRef.current = true;
+      setCelebrating(true);
+      patchOnboarding("library-seen")
+        .then(() => patchOnboarding("complete"))
+        .then((st) => { if (st) setServerState(st); });
+      showToast(t("Guida completata ✓", "Guide completed ✓"));
+      const timer = setTimeout(() => { setCelebrating(false); setGone(true); }, 3500);
+      return () => clearTimeout(timer);
+    }
+  }, [loaded, allDone, hiddenForever, gone, serverState, t]);
+
+  if (!loaded || gone) return null;
+  if (hiddenForever && !celebrating) return null;
+  if (allDone && initialAllDoneRef.current && !celebrating) return null;
+
+  const go = async (step: typeof steps[number]) => {
+    if (step.key === "library" && !librarySeen) {
+      // Ottimistico: il passo si segna subito, il server conferma
+      setServerState((prev) => prev ? { ...prev, librarySeenAt: Date.now(), steps: { ...prev.steps, library: true } } : prev);
+      patchOnboarding("library-seen").then((st) => { if (st) setServerState(st); });
+    }
     onNavigate(step.route);
   };
+
+  const hideForever = () => {
+    setGone(true);
+    patchOnboarding("dismiss").then((st) => { if (st) setServerState(st); });
+    showToast(t("Guida nascosta", "Guide hidden"), {
+      label: t("Annulla", "Undo"),
+      onPress: () => {
+        setGone(false);
+        patchOnboarding("undismiss").then((st) => { if (st) setServerState(st); });
+      },
+    });
+  };
+
+  if (celebrating) {
+    return (
+      <View style={s.card}>
+        <View style={s.congrats}>
+          <Confetti color={c.primary} size={40} weight="fill" />
+          <Text style={s.congratsTitle}>{t("Tutto pronto, Mister!", "All set, Coach!")}</Text>
+          <Text style={s.congratsSub}>
+            {t("Hai completato i quattro passi: CoachBoard è pronto per la tua settimana. Buon allenamento!",
+              "You completed all four steps: CoachBoard is ready for your week. Happy coaching!")}
+          </Text>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={s.card}>
@@ -126,8 +203,8 @@ export default function OnboardingChecklist({
           <Text style={s.title}>{t("Inizia da qui, Mister", "Start here, Coach")}</Text>
           <Text style={s.sub}>{t("Quattro passi e CoachBoard è pronto per la tua settimana.", "Four steps and CoachBoard is ready for your week.")}</Text>
         </View>
-        <TouchableOpacity style={s.dismiss} onPress={() => { writeFlag(DISMISS_KEY); setDismissed(true); }} accessibilityLabel={t("Chiudi la guida", "Dismiss guide")}>
-          <X color={c.textDim} size={18} weight="bold" />
+        <TouchableOpacity style={s.hideBtn} onPress={hideForever} accessibilityLabel={t("Nascondi la guida", "Hide guide")}>
+          <Text style={s.hideTxt}>{t("Nascondi", "Hide")}</Text>
         </TouchableOpacity>
       </View>
       <View style={s.progressBar}>
