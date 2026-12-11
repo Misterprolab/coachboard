@@ -17,6 +17,12 @@ export const users = sqliteTable("users", {
   subscriptionStatus: text("subscription_status").notNull().default("trial"), // trial | active | expired
   subscriptionExpiry: integer("subscription_expiry"), // Unix ms timestamp
   defaultMatchDuration: integer("default_match_duration"), // minuti (es. 80 U19, 90 senior); null = 90
+  // Onboarding "Inizia da qui, Mister": stato persistito lato server (Unix ms).
+  // completedAt valorizzato = guida finita per sempre; dismissedAt = nascosta
+  // manualmente per sempre; librarySeenAt = passo "libreria" completato.
+  onboardingCompletedAt: integer("onboarding_completed_at"),
+  onboardingDismissedAt: integer("onboarding_dismissed_at"),
+  onboardingLibrarySeenAt: integer("onboarding_library_seen_at"),
 });
 
 // ─── INVITE CODES ─────────────────────────────────────────────────────────────
