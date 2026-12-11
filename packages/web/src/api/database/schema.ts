@@ -201,3 +201,14 @@ export const matchComandi = sqliteTable("match_comandi", {
   matchNotes: text("match_notes"),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// ─── COMANDI PARTITA PERSONALIZZATI: struttura per allenatore ────────────────
+// Una riga per utente (user_id UNIQUE): structure = JSON della struttura
+// Comandi Partita scelta dal coach (sezioni/compiti). Assenza di riga =
+// struttura predefinita (quella di Giacomo, COMANDI_STRUCTURE lato API).
+export const comandiTemplates = sqliteTable("comandi_templates", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().unique().references(() => users.id, { onDelete: "cascade" }),
+  structure: text("structure").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
