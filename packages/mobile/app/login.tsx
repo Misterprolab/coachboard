@@ -242,6 +242,15 @@ export default function LoginScreen() {
               autoComplete={mode === "login" ? "current-password" : "new-password"}
             />
 
+            {mode === "login" && (
+              <TouchableOpacity
+                style={styles.forgotBtn}
+                onPress={() => (Platform.OS === "web" ? (window.location.href = "/forgot-password") : router.push("/forgot-password" as any))}
+              >
+                <Text style={styles.forgotText}>Password dimenticata?</Text>
+              </TouchableOpacity>
+            )}
+
             {mode === "register" && (
               <>
                 <Text style={styles.label}>Codice Invito</Text>
@@ -531,6 +540,16 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     color: "#e8f5e9",
     fontSize: 15,
+  },
+  forgotBtn: {
+    alignSelf: "flex-end",
+    paddingVertical: 4,
+    marginTop: 2,
+  },
+  forgotText: {
+    color: "#D4AF37",
+    fontSize: 13,
+    fontWeight: "700",
   },
   hint: {
     color: "#7ba583",
