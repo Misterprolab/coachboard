@@ -278,6 +278,58 @@ describe("template export PDF", () => {
     expect(html).toContain("Romagnano");
   });
 
+  test("Foglio Partita: pagina piena, sezione Note/eventi sempre presente", async () => {
+    const starters = Array.from({ length: 11 }, (_, i) => ({
+      name: `Giocatore${i + 1} CognomeLungo${i + 1}`,
+      number: i + 1,
+      role: i === 0 ? "portiere" : i < 5 ? "difensore" : i < 8 ? "centrocampista" : "attaccante",
+      posRole: ["POR", "TD", "DC", "DC", "TS", "CDC", "CC", "CC", "AD", "PC", "AS"][i],
+      posX: 10 + (i % 4) * 25, posY: 15 + Math.floor(i / 4) * 25,
+    }));
+    const bench = Array.from({ length: 12 }, (_, i) => ({
+      name: `Riserva${i + 1} Cognome${i + 1}`, number: 12 + i, role: "centrocampista",
+    }));
+    const data = {
+      opponent: "Avversario", date: "2026-12-12", time: "17:00", venue: "Campo Comunale",
+      homeAway: "home", competition: "Campionato", formation: "4-3-3",
+      starters, bench,
+      captain: "CognomeLungo6", cornerTakers: ["CognomeLungo9"], penaltyTakers: ["CognomeLungo10"],
+    } as any;
+
+    // Layout: riempie ~92–95% dell'altezza utile, mai oltre il budget
+    const L = pdf.computeMatchLayout(data);
+    expect(L.estHeightPx).toBeLessThanOrEqual(1006);
+    expect(L.estHeightPx / 1047).toBeGreaterThanOrEqual(0.92);
+    expect(L.notesLines).toBeGreaterThanOrEqual(4);
+    expect(L.pitchH).toBeGreaterThanOrEqual(380); // campo ingrandito vs 360 originari
+
+    // Senza eventi/note: sezione presente con righe da scrivere a mano
+    const htmlEmpty = pdf.buildMatchPdfHtml(header as any, data);
+    expect(htmlEmpty).toContain('id="fitpage"');
+    expect(htmlEmpty).toContain("Note partita / eventi");
+    expect(htmlEmpty).toContain("fp-notes-body");
+    expect(htmlEmpty).toContain("repeating-linear-gradient");
+    expect(htmlEmpty).toContain(`height:${L.notesBodyPx}px`);
+    expect(htmlEmpty).toContain("height:56px !important"); // logo ~15mm, proporzioni preservate
+    expect(htmlEmpty).toContain("object-fit:contain !important");
+
+    // Con eventi e note: stampati nella sezione, minuti in evidenza
+    const withEvents = {
+      ...data,
+      notes: "Occhio alle ripartenze sul lato debole.",
+      events: ["Risultato: 2 – 1", "12' Gol CognomeLungo10 (assist CognomeLungo9)", "55' Cambio: entra Cognome1, esce CognomeLungo8", "70' Ammonizione CognomeLungo4"],
+    };
+    const Le = pdf.computeMatchLayout(withEvents as any);
+    expect(Le.textLines).toBeGreaterThanOrEqual(5);
+    expect(Le.notesLines).toBeGreaterThanOrEqual(Le.textLines);
+    expect(Le.estHeightPx).toBeLessThanOrEqual(1006);
+    const htmlEvents = pdf.buildMatchPdfHtml(header as any, withEvents as any);
+    expect(htmlEvents).toContain("Risultato: 2 – 1");
+    expect(htmlEvents).toContain("fp-event-min");
+    expect(htmlEvents).toContain("Gol CognomeLungo10");
+    expect(htmlEvents).toContain("Occhio alle ripartenze sul lato debole.");
+  });
+
   test("Convocazione: elenco convocati con numeri", async () => {
     const html = await capture(() =>
       pdf.exportConvocationPdf(header, {
