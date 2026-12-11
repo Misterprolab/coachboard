@@ -488,7 +488,7 @@ async function buildCopyOps(sourceMatchId: string, targetMatchId: string, userId
   const convJersey = new Map(convRows.map(r => [r.playerId, r.jerseyNumber]));
   const lineupRows = lineup.map((l, i) => ({
     id: randomUUID(), matchId: targetMatchId, playerId: l.playerId,
-    positionRole: l.positionRole, jerseyNumber: convJersey.get(l.playerId) ?? l.jerseyNumber ?? null,
+    positionRole: l.positionRole, roleManual: !!(l as any).roleManual, jerseyNumber: convJersey.get(l.playerId) ?? l.jerseyNumber ?? null,
     isCaptain: !!l.isCaptain, isViceCaptain: !!l.isViceCaptain,
     isFreekickTaker: !!l.isFreekickTaker, isCornerTaker: !!l.isCornerTaker,
     isPenaltyTaker: !!l.isPenaltyTaker, isWallPlayer: !!l.isWallPlayer,
@@ -651,6 +651,8 @@ async function runMigrations() {
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_completed_at INTEGER`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_dismissed_at INTEGER`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN onboarding_library_seen_at INTEGER`); } catch (_) {}
+  // Ruoli automatici dalla posizione: flag override manuale del mister
+  try { await db.$client.execute(`ALTER TABLE match_lineup ADD COLUMN role_manual INTEGER DEFAULT 0`); } catch (_) {}
   try {
     const sa = getAdminEmails()[0];
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
@@ -3535,7 +3537,7 @@ const app = new Hono()
     }
     const current = await db.select().from(matchLineup).where(eq(matchLineup.matchId, matchId));
     const byPlayer = new Map(current.map(l => [l.playerId, l]));
-    const BOOL_FIELDS = ['isCaptain', 'isViceCaptain', 'isFreekickTaker', 'isCornerTaker', 'isPenaltyTaker', 'isWallPlayer'];
+    const BOOL_FIELDS = ['isCaptain', 'isViceCaptain', 'isFreekickTaker', 'isCornerTaker', 'isPenaltyTaker', 'isWallPlayer', 'roleManual'];
     const ORDER_FIELDS = ['wallOrder', 'cornerOrder', 'freekickOrder', 'penaltyOrder'];
     // Validazione completa prima di scrivere qualsiasi cosa
     const patches = new Map<string, Record<string, any>>();
@@ -3637,6 +3639,7 @@ const app = new Hono()
         isCornerTaker: p.isCornerTaker === true,
         isPenaltyTaker: p.isPenaltyTaker === true,
         isWallPlayer: p.isWallPlayer === true,
+        roleManual: p.roleManual === true,
         wallOrder, cornerOrder, freekickOrder, penaltyOrder,
         posX: p.posX ?? null, posY: p.posY ?? null, order: i,
       });
@@ -3676,7 +3679,7 @@ const app = new Hono()
       return c.json({ error: `Numero di maglia duplicato in formazione: ${jersey}` }, 400);
     }
     const row = {
-      id: randomUUID(), matchId, playerId, positionRole, jerseyNumber: jersey, order: current.length,
+      id: randomUUID(), matchId, playerId, positionRole, roleManual: body?.roleManual === true, jerseyNumber: jersey, order: current.length,
     };
     await db.insert(matchLineup).values(row);
     return c.json(row, 201);
