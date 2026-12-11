@@ -110,52 +110,114 @@ export function authHeaders(): Record<string, string> {
 // Base URL for API calls — on web, use relative path
 export const API_BASE = "";
 
-export async function apiGet(path: string) {
-  const res = await fetch(`${API_BASE}/api${path}`, {
+// ─── Chiamate API resilienti ──────────────────────────────────────────────────
+// Timeout per tentativo: il server può impiegare qualche secondo a "svegliarsi"
+// dopo un periodo di inattività (cold start). In quel caso riproviamo da soli
+// invece di lasciare l'app bloccata su uno spinner infinito o su un errore.
+const REQUEST_TIMEOUT_MS = 20_000;
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseJsonSafe(res: Response): Promise<any> {
+  const text = await res.text().catch(() => "");
+  if (!text) return {};
+  try { return JSON.parse(text); } catch { return {}; }
+}
+
+function handleUnauthorized() {
+  // Sessione non più valida: pulizia e ritorno al login, senza crash.
+  clearAuth();
+  if (Platform.OS === "web" && typeof window !== "undefined") {
+    if (!window.location.pathname.startsWith("/login")) {
+      window.location.href = "/login";
+    }
+  }
+}
+
+async function apiRequest(method: string, path: string, body?: any): Promise<any> {
+  const url = `${API_BASE}/api${path}`;
+  const init: RequestInit = {
+    method,
     headers: authHeaders(),
-  });
-  if (!res.ok) throw new Error(`API error ${res.status} on GET ${path}`);
-  return res.json();
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  };
+  // GET/PUT/DELETE sono idempotenti: un ritentativo automatico è sicuro.
+  // POST no (potrebbe duplicare un inserimento): nessun ritentativo cieco.
+  const maxAttempts = method === "POST" ? 1 : 3;
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetchWithTimeout(url, init);
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new ApiError("Sessione scaduta. Accedi di nuovo.", 401);
+      }
+      if (RETRYABLE_STATUSES.has(res.status) && attempt < maxAttempts) {
+        await sleep(1500 * attempt);
+        continue;
+      }
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        throw new ApiError(
+          (data as any)?.error ?? `Errore del server (${res.status}). Riprova tra qualche secondo.`,
+          res.status
+        );
+      }
+      return data;
+    } catch (e: any) {
+      if (e instanceof ApiError) throw e;
+      // Timeout o rete assente: riprova con attesa crescente
+      lastError = e;
+      if (attempt < maxAttempts) {
+        await sleep(1500 * attempt);
+        continue;
+      }
+    }
+  }
+  throw new ApiError(
+    "Connessione lenta o assente. Controlla la rete e riprova.",
+    0
+  );
+}
+
+export async function apiGet(path: string) {
+  return apiRequest("GET", path);
 }
 
 export async function apiPost(path: string, body: any) {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "POST",
-    headers: authHeaders(),
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error((err as any).error ?? `API error ${res.status} on POST ${path}`);
-  }
-  return res.json();
+  return apiRequest("POST", path, body);
 }
 
 export async function apiPut(path: string, body: any) {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "PUT",
-    headers: authHeaders(),
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`API error ${res.status} on PUT ${path}`);
-  return res.json();
+  return apiRequest("PUT", path, body);
 }
 
 export async function apiPatch(path: string, body: any) {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "PATCH",
-    headers: authHeaders(),
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`API error ${res.status} on PATCH ${path}`);
-  return res.json();
+  return apiRequest("PATCH", path, body);
 }
 
 export async function apiDelete(path: string) {
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method: "DELETE",
-    headers: authHeaders(),
-  });
-  if (!res.ok) throw new Error(`API error ${res.status} on DELETE ${path}`);
-  return res.json();
+  return apiRequest("DELETE", path);
 }
