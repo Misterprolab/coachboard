@@ -160,14 +160,93 @@ describe("template export PDF", () => {
     expect(right).toContain("4. Barriera");
     expect(html).toContain("5. Note partita");
     expect(html).toContain("Occhio al loro 9 sul secondo palo.");
-    // Palette neutra: intestazioni grigie, niente verde MisterProLab nella scheda
-    const comandiCss = html.split("scheda neutra")[1].split("</style>")[0];
+    // Palette neutra stampabile: intestazioni grigie; il verde brand resta
+    // solo in accenti discreti (logo placeholder, piè di pagina), mai nelle sezioni
+    const comandiCss = html.split("scheda da panchina")[1].split("</style>")[0];
     expect(comandiCss).toContain("#e8e8e8");
-    expect(comandiCss).not.toContain("#0E5A3C");
+    const sectionTitleRule = comandiCss.split(".comandi-section-title")[1].split("}")[0];
+    expect(sectionTitleRule).not.toContain("#0E5A3C");
+    expect(comandiCss).toContain("#D4AF37"); // filetto oro sotto il titolo
     // Intestazione compatta con logo e griglia info partita
     expect(html).toContain("comandi-head-grid");
     expect(html).toContain("Squadra:");
     expect(html).toContain("Avversario:");
+  });
+
+  test("Comandi Partita: logo squadra grande e non schiacciato (proporzioni preservate)", async () => {
+    const html = await capture(() =>
+      pdf.exportComandiPdf({ ...header, logoUrl: "https://example.com/logo-largo.png" } as any, {
+        opponent: "Avversario",
+        date: "12 dic 2026",
+        sections: [{ title: "Calci d'angolo — Offensivi", rows: [{ label: "Treno", players: "Bianchi" }] }],
+        matchNotes: null,
+      })
+    );
+    // Altezza ~14.8mm (56px @96dpi), larghezza automatica: niente box quadrato forzato
+    expect(html).toContain("height:56px !important");
+    expect(html).toContain("width:auto !important");
+    expect(html).toContain("object-fit:contain !important");
+    expect(html).not.toContain("width:44px !important");
+    expect(html).toContain("comandi-logo-box");
+  });
+
+  test("Comandi Partita: layout riserva spazio alle note e sta in una pagina (vuote/brevi/lunghe)", () => {
+    const base = {
+      opponent: "Avversario",
+      date: "12 dic 2026",
+      sections: [
+        { title: "Calci d'angolo — Offensivi", rows: [
+          { label: "Batte da DX", players: "Bianchi" }, { label: "Batte da SX", players: "Verdi" },
+          { label: "Treno", players: "Rossi/Neri/Gialli" }, { label: "Secondo palo", players: "Blu/Marrone" },
+          { label: "Limite", players: "Grigi" }, { label: "Blocco", players: "Marrone/Blu" },
+          { label: "Scambio", players: "Verdi/Bianchi" }, { label: "Si libera", players: "Rossi" },
+          { label: "Dietro / Copertura", players: "Viola/Rosa" },
+        ]},
+        { title: "Calci d'angolo — Difensivi", rows: [
+          { label: "Zona 1", players: "Grigi" }, { label: "Zona centro", players: "Blu" },
+          { label: "Zona 2", players: "Viola" }, { label: "Cerca palla", players: "Marrone" },
+          { label: "Marcatura uomo", players: "Rosa/Neri" }, { label: "Corto", players: "Bianchi" },
+          { label: "Limite", players: "Verdi" }, { label: "Palo", players: "Gialli" },
+          { label: "Alto", players: "Rossi" },
+        ]},
+        { title: "Punizioni laterali / 3-4", rows: [
+          { label: "Batte da DX", players: "Bianchi/Grigi" }, { label: "Batte da SX", players: "Verdi/Grigi" },
+          { label: "Attacco area", players: "Blu/Marrone" }, { label: "Limite", players: "Grigi/Verdi/Bianchi" },
+          { label: "Dietro / Copertura", players: "Viola/Rosa" },
+        ]},
+        { title: "Punizione zona tiro", rows: [
+          { label: "Battitore", players: "Bianchi/Verdi/Grigi" },
+          { label: "Disturba barriera", players: "Neri" },
+          { label: "Attacco laterale", players: "Viola/Rosa" },
+        ]},
+        { title: "Rigoristi", rows: [
+          { label: "Rigorista 1", players: "Rossi" }, { label: "Rigorista 2", players: "Bianchi" },
+          { label: "Rigorista 3", players: "Gialli" },
+        ]},
+        { title: "Barriera", rows: [
+          { label: "Barriera 1", players: "Grigi" }, { label: "Barriera 2", players: "Verdi" },
+          { label: "Barriera 3", players: "Neri" }, { label: "Barriera 4", players: "Viola" },
+          { label: "Barriera 5", players: "Gialli" }, { label: "Rimane alto", players: "Rossi/Bianchi" },
+        ]},
+      ],
+    };
+    const longNotes = Array.from({ length: 10 }, (_, i) =>
+      `Riga ${i + 1}: attenzione alle ripartenze sul lato debole e alla seconda palla al limite dell'area.`).join("\n");
+    for (const matchNotes of [null, "Occhio al loro 9.", longNotes]) {
+      const L = pdf.computeComandiLayout({ ...base, matchNotes } as any);
+      // L'intera scheda (note incluse) sta nell'area utile A4 con margine di sicurezza
+      expect(L.estHeightPx).toBeLessThanOrEqual(1000);
+      // Le note hanno sempre spazio riservato: almeno 3 righe
+      expect(L.notesLines).toBeGreaterThanOrEqual(3);
+      expect(L.notesBodyPx).toBe(L.notesLines * L.notesLinePx + 6);
+    }
+    // Note lunghe: le righe riservate coprono tutto il testo (10 paragrafi)
+    const Llong = pdf.computeComandiLayout({ ...base, matchNotes: longNotes } as any);
+    expect(Llong.notesLines).toBeGreaterThanOrEqual(10);
+    // Nessuna altezza fissa con !important che possa troncare il fondo pagina
+    const html = pdf.buildComandiPdfHtml(header as any, { ...base, matchNotes: longNotes } as any);
+    expect(html).not.toContain("height: 1028px !important");
+    expect(html).toContain(`height:${Llong.notesBodyPx}px`);
   });
 
   test("Rosa: fitpage e tabella giocatori", async () => {
