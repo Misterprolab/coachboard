@@ -853,3 +853,142 @@ describe("fase 3: import rosa, numeri di maglia, comandi, copia partita, presenz
     expect(write.status).toBe(404);
   });
 });
+
+// ─── Comandi Partita: struttura personalizzata per allenatore ────────────────
+describe("comandi partita: struttura personalizzata per allenatore", () => {
+  let tp1 = "", tp2 = "", tMatch = "", tMatch2 = "";
+  let customStructure: any;
+
+  test("setup: giocatori, partita e comandi sulla struttura predefinita", async () => {
+    const a = await req("POST", "/players", { name: "Struttura Uno", role: "attaccante", number: 21 }, coachToken);
+    const b = await req("POST", "/players", { name: "Struttura Due", role: "difensore", number: 22 }, coachToken);
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    tp1 = a.data.id; tp2 = b.data.id;
+    const m = await req("POST", "/matches", { opponent: "Struttura FC", date: "2027-02-01" }, coachToken);
+    expect(m.status).toBe(201);
+    tMatch = m.data.id;
+    await req("PUT", `/matches/${tMatch}/convocations`, { playerIds: [tp1, tp2] }, coachToken);
+    const put = await req("PUT", `/matches/${tMatch}/comandi`, {
+      assignments: { "corner_off.batte_dx": [tp1], "barriera.bar1": [tp2] },
+      rowNotes: { "barriera.bar1": "Nota barriera" },
+    }, coachToken);
+    expect(put.status).toBe(200);
+  });
+
+  test("GET /comandi-structure: predefinita (customized false) per chi non ha personalizzato", async () => {
+    const g = await req("GET", "/comandi-structure", undefined, coachToken);
+    expect(g.status).toBe(200);
+    expect(g.data.customized).toBe(false);
+    expect(g.data.structure.length).toBe(6);
+    expect(g.data.structure[0].key).toBe("corner_off");
+    expect(g.data.structure[0].rows.some((r: any) => r.key === "batte_dx")).toBe(true);
+  });
+
+  test("PUT struttura personalizzata: rinomina con chiave stabile, riordino, compito eliminato, nuova sezione", async () => {
+    const g = await req("GET", "/comandi-structure", undefined, coachToken);
+    customStructure = JSON.parse(JSON.stringify(g.data.structure));
+    // Rinomina dell'etichetta mantenendo la chiave
+    customStructure[0].rows.find((r: any) => r.key === "batte_dx").label = "Batte da destra";
+    // Riordino: "treno" in testa ai corner offensivi
+    const rows = customStructure[0].rows;
+    const treno = rows.splice(rows.findIndex((r: any) => r.key === "treno"), 1)[0];
+    rows.unshift(treno);
+    // Eliminazione del compito barriera.bar1
+    const barr = customStructure.find((sec: any) => sec.key === "barriera");
+    barr.rows = barr.rows.filter((r: any) => r.key !== "bar1");
+    // Nuova sezione con nuovi compiti
+    customStructure.push({ key: "rimesse", title: "Rimesse laterali", rows: [
+      { key: "rimessa_dx", label: "Rimessa da DX" }, { key: "rimessa_sx", label: "Rimessa da SX" },
+    ] });
+    const put = await req("PUT", "/comandi-structure", { structure: customStructure }, coachToken);
+    expect(put.status).toBe(200);
+    expect(put.data.success).toBe(true);
+    expect(put.data.customized).toBe(true);
+    const g2 = await req("GET", "/comandi-structure", undefined, coachToken);
+    expect(g2.data.customized).toBe(true);
+    expect(g2.data.structure).toEqual(customStructure);
+    expect(g2.data.structure[0].rows[0].key).toBe("treno");
+  });
+
+  test("le assegnazioni salvate prima della rinomina restano (chiave preservata)", async () => {
+    const get = await req("GET", `/matches/${tMatch}/comandi`, undefined, coachToken);
+    expect(get.data.assignments["corner_off.batte_dx"]).toEqual([tp1]);
+  });
+
+  test("copia dalla scorsa partita: rispetta la struttura attuale (nuovi vuoti, eliminati esclusi, rinominati copiati)", async () => {
+    const m2 = await req("POST", "/matches", { opponent: "Struttura FC 2", date: "2027-02-08" }, coachToken);
+    expect(m2.status).toBe(201);
+    tMatch2 = m2.data.id;
+    const copy = await req("POST", `/matches/${tMatch2}/copy-from-previous`, { fromMatchId: tMatch }, coachToken);
+    expect(copy.status).toBe(200);
+    const get = await req("GET", `/matches/${tMatch2}/comandi`, undefined, coachToken);
+    expect(get.data.assignments["corner_off.batte_dx"]).toEqual([tp1]); // compito rinominato: copiato
+    expect(get.data.assignments["rimesse.rimessa_dx"]).toBeUndefined(); // compito nuovo: vuoto
+    expect(get.data.assignments["barriera.bar1"]).toBeUndefined(); // compito eliminato: non copiato
+    expect(get.data.rowNotes["barriera.bar1"]).toBeUndefined(); // nota del compito eliminato: non copiata
+  });
+
+  test("PUT comandi: nuovo compito personalizzato ok; chiave eliminata o sconosciuta → 400", async () => {
+    const ok = await req("PUT", `/matches/${tMatch}/comandi`, {
+      assignments: { "corner_off.batte_dx": [tp1], "rimesse.rimessa_dx": [tp2] },
+    }, coachToken);
+    expect(ok.status).toBe(200);
+    expect(ok.data.assignments["rimesse.rimessa_dx"]).toEqual([tp2]);
+    const deleted = await req("PUT", `/matches/${tMatch}/comandi`, { assignments: { "barriera.bar1": [tp2] } }, coachToken);
+    expect(deleted.status).toBe(400);
+    const unknown = await req("PUT", `/matches/${tMatch}/comandi`, { assignments: { "rimesse.finta": [tp2] } }, coachToken);
+    expect(unknown.status).toBe(400);
+  });
+
+  test("strutture non valide → 400 e struttura salvata invariata", async () => {
+    const cases: any[] = [
+      [{ key: "a", title: "A", rows: [{ key: "r1", label: "R1" }] }, { key: "a", title: "B", rows: [{ key: "r2", label: "R2" }] }], // sezione duplicata
+      [{ key: "a", title: "A", rows: [{ key: "r1", label: "R1" }, { key: "r1", label: "R1 bis" }] }], // compito duplicato
+      [{ key: "a", title: "A", rows: [{ key: "r1", label: "   " }] }], // etichetta vuota
+      [{ key: "a", title: "", rows: [{ key: "r1", label: "R1" }] }], // titolo vuoto
+      [{ key: "chiave non valida!", title: "A", rows: [{ key: "r1", label: "R1" }] }], // chiave non valida
+      [{ key: "a", title: "A", rows: [] }], // nessun compito in totale
+      Array.from({ length: 13 }, (_, i) => ({ key: `s${i}`, title: `S${i}`, rows: [{ key: "r", label: "R" }] })), // >12 sezioni
+      "non-un-array",
+    ];
+    for (const structure of cases) {
+      const r = await req("PUT", "/comandi-structure", { structure }, coachToken);
+      expect(r.status).toBe(400);
+    }
+    const g = await req("GET", "/comandi-structure", undefined, coachToken);
+    expect(g.data.structure).toEqual(customStructure);
+  });
+
+  test("isolamento per utente: la struttura di un coach non tocca l'altro", async () => {
+    const login2 = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
+    expect(login2.status).toBe(200);
+    const t2 = login2.data.token;
+    const g2 = await req("GET", "/comandi-structure", undefined, t2);
+    expect(g2.data.customized).toBe(false);
+    expect(g2.data.structure.length).toBe(6);
+    const put2 = await req("PUT", "/comandi-structure", { structure: [
+      { key: "solo", title: "Solo coach2", rows: [{ key: "task1", label: "Compito coach2" }] },
+    ] }, t2);
+    expect(put2.status).toBe(200);
+    const g1 = await req("GET", "/comandi-structure", undefined, coachToken);
+    expect(g1.data.structure).toEqual(customStructure);
+    const reset2 = await req("POST", "/comandi-structure/reset", {}, t2);
+    expect(reset2.status).toBe(200);
+    expect(reset2.data.customized).toBe(false);
+  });
+
+  test("reset: torna la struttura predefinita e le chiavi personalizzate non sono più accettate", async () => {
+    const reset = await req("POST", "/comandi-structure/reset", {}, coachToken);
+    expect(reset.status).toBe(200);
+    expect(reset.data.customized).toBe(false);
+    expect(reset.data.structure.length).toBe(6);
+    expect(reset.data.structure[0].key).toBe("corner_off");
+    const g = await req("GET", "/comandi-structure", undefined, coachToken);
+    expect(g.data.customized).toBe(false);
+    const customKey = await req("PUT", `/matches/${tMatch}/comandi`, { assignments: { "rimesse.rimessa_dx": [tp2] } }, coachToken);
+    expect(customKey.status).toBe(400);
+    const defaultKey = await req("PUT", `/matches/${tMatch}/comandi`, { assignments: { "barriera.bar1": [tp2] } }, coachToken);
+    expect(defaultKey.status).toBe(200);
+  });
+});
