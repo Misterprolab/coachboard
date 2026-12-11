@@ -15,6 +15,9 @@ import {
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getMatches, createMatch as dbCreateMatch, deleteMatch as dbDeleteMatch } from "../../lib/db/queries";
+import { DateField, TimeField } from "../../components/DateTimeFields";
+import { MONTHS_IT_SHORT } from "../../lib/dateUtils";
+import { Copy } from "phosphor-react-native";
 import { SkeletonList } from "../../components/Skeleton";
 import { showToast } from "../../lib/toastStore";
 
@@ -103,6 +106,7 @@ export default function CalendarScreen() {
     venue: "",
     homeAway: "home" as "home" | "away" | "neutral",
     competition: "",
+    copyFromPrevious: false,
   });
 
   const matchesQ = useQuery<Match[]>({
@@ -118,12 +122,13 @@ export default function CalendarScreen() {
       venue: data.venue || null,
       homeAway: data.homeAway,
       competition: data.competition || null,
+      copyFromPrevious: data.copyFromPrevious,
     }) as Promise<any>,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["matches"] });
       showToast(t("Salvato ✓", "Saved ✓"));
       setShowModal(false);
-      setForm({ opponent: "", date: new Date().toISOString().slice(0, 10), time: "", venue: "", homeAway: "home", competition: "" });
+      setForm({ opponent: "", date: new Date().toISOString().slice(0, 10), time: "", venue: "", homeAway: "home", competition: "", copyFromPrevious: false });
     },
   });
 
@@ -178,7 +183,7 @@ export default function CalendarScreen() {
       return result;
     }
 
-    const months = ["Gen","Feb","Mar","Apr","Mag","Giu","Lug","Ago","Set","Ott","Nov","Dic"];
+    const months = MONTHS_IT_SHORT.map(m => m.charAt(0).toUpperCase() + m.slice(1));
     const result: { key: string; label: string; items: Match[] }[] = [];
     sortedMatches.forEach(m => {
       const [y, mo] = m.date.split("-");
@@ -281,7 +286,11 @@ export default function CalendarScreen() {
                   ? t("Nessuna partita ancora", "No matches yet")
                   : t("Nessuna partita in questa categoria", "No matches in this category")}
               </Text>
-              <Text style={s.emptySub}>{t("Tocca + per aggiungere", "Tap + to add")}</Text>
+              <Text style={s.emptySub}>{t("Crea la prima partita: potrai copiarne convocati e comandi per quelle successive", "Create your first match")}</Text>
+              <TouchableOpacity onPress={() => setShowModal(true)} style={{ flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 16, minHeight: 46, marginTop: 12 }}>
+                <Plus color="#fff" size={17} weight="bold" />
+                <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13.5 }}>{t("Nuova partita", "New match")}</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             groups.map(g => (
@@ -313,7 +322,7 @@ export default function CalendarScreen() {
                         <View style={s.dateBox}>
                           <Text style={s.dateDay}>{match.date.split("-")[2]}</Text>
                           <Text style={s.dateMon}>
-                            {["Gen","Feb","Mar","Apr","Mag","Giu","Lug","Ago","Set","Ott","Nov","Dic"][parseInt(match.date.split("-")[1]) - 1]}
+                            {MONTHS_IT_SHORT[parseInt(match.date.split("-")[1]) - 1]}
                           </Text>
                         </View>
                         <View style={s.info}>
@@ -399,10 +408,10 @@ export default function CalendarScreen() {
               <TextInput style={s.input} placeholder={t("es. Juventus", "e.g. Juventus")} placeholderTextColor={c.textDim} value={form.opponent} onChangeText={v => setForm(f => ({ ...f, opponent: v }))} />
 
               <Text style={s.label}>{t("Data *", "Date *")}</Text>
-              <TextInput style={s.input} placeholder="YYYY-MM-DD" placeholderTextColor={c.textDim} value={form.date} onChangeText={v => setForm(f => ({ ...f, date: v }))} />
+              <DateField value={form.date} onChange={v => setForm(f => ({ ...f, date: v }))} />
 
               <Text style={s.label}>{t("Orario", "Time")}</Text>
-              <TextInput style={s.input} placeholder="15:00" placeholderTextColor={c.textDim} value={form.time} onChangeText={v => setForm(f => ({ ...f, time: v }))} />
+              <TimeField value={form.time} onChange={v => setForm(f => ({ ...f, time: v }))} />
 
               <Text style={s.label}>{t("Campo / Stadio", "Venue")}</Text>
               <TextInput style={s.input} placeholder={t("es. Stadio Comunale", "e.g. City Stadium")} placeholderTextColor={c.textDim} value={form.venue} onChangeText={v => setForm(f => ({ ...f, venue: v }))} />
@@ -441,6 +450,22 @@ export default function CalendarScreen() {
                 ))}
               </View>
 
+              
+              {allMatches.length > 0 && (
+                <TouchableOpacity
+                  style={{ flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderColor: form.copyFromPrevious ? c.primary : c.border, backgroundColor: form.copyFromPrevious ? c.primary + "14" : "transparent", borderRadius: 10, paddingHorizontal: 12, minHeight: 52, marginTop: 14 }}
+                  onPress={() => setForm(f => ({ ...f, copyFromPrevious: !f.copyFromPrevious }))}
+                >
+                  <Copy color={c.primary} size={18} weight="bold" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: "800", color: c.text }}>{t("Copia dalla scorsa partita", "Copy from previous match")}</Text>
+                    <Text style={{ fontSize: 12, color: c.textMuted }}>{t("Convocati, numeri, formazione, specialisti e comandi già pronti da modificare", "Squad, numbers, lineup, specialists and set pieces ready to edit")}</Text>
+                  </View>
+                  <View style={{ width: 24, height: 24, borderRadius: 7, borderWidth: 2, borderColor: c.primary, backgroundColor: form.copyFromPrevious ? c.primary : "transparent", alignItems: "center", justifyContent: "center" }}>
+                    {form.copyFromPrevious && <Check color="#fff" size={14} weight="bold" />}
+                  </View>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 style={[s.saveBtn, (!form.opponent || !form.date) && s.saveBtnDis]}
                 onPress={() => createMatchMutation.mutate(form)}
@@ -475,7 +500,7 @@ function mkStyles(c: ThemeColors) {
     sortBtn: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: c.border },
     sortBtnActive: { borderColor: c.primary + "60", backgroundColor: c.primary + "10" },
     sortTxt: { fontSize: 12, fontWeight: "700", color: c.textDim },
-    list: { paddingHorizontal: 16, paddingBottom: 20 },
+    list: { paddingHorizontal: 16, paddingBottom: 20, maxWidth: 1100, width: "100%", alignSelf: "center" },
     empty: { alignItems: "center", paddingTop: 80, gap: 12 },
     emptyText: { fontSize: 16, fontWeight: "700", color: c.textMuted },
     emptySub: { fontSize: 13, color: c.textDim },
