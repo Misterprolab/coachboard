@@ -992,3 +992,74 @@ describe("comandi partita: struttura personalizzata per allenatore", () => {
     expect(defaultKey.status).toBe(200);
   });
 });
+
+// ─── ONBOARDING "Inizia da qui, Mister" ──────────────────────────────────────
+describe("onboarding persistito lato server", () => {
+  let obToken = "";
+
+  test("nuovo coach: guida visibile, passi tutti da fare", async () => {
+    const codes = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const reg = await req("POST", "/auth/register", { email: "onboarding@test.it", password: "onboarding-1", inviteCode: codes.data.codes[0] });
+    expect(reg.status).toBe(201);
+    obToken = reg.data.token;
+    const st = await req("GET", "/onboarding", undefined, obToken);
+    expect(st.status).toBe(200);
+    expect(st.data.hidden).toBe(false);
+    expect(st.data.allDone).toBe(false);
+    expect(st.data.steps).toEqual({ roster: false, session: false, match: false, library: false });
+    expect(st.data.completedAt).toBeNull();
+  });
+
+  test("complete prima di aver fatto i passi → 400; azione sconosciuta → 400", async () => {
+    expect((await req("PATCH", "/onboarding", { action: "complete" }, obToken)).status).toBe(400);
+    expect((await req("PATCH", "/onboarding", { action: "boh" }, obToken)).status).toBe(400);
+    expect((await req("GET", "/onboarding")).status).toBe(401);
+  });
+
+  test("Nascondi: nascosta per sempre, Annulla la ripristina", async () => {
+    const d = await req("PATCH", "/onboarding", { action: "dismiss" }, obToken);
+    expect(d.status).toBe(200);
+    expect(d.data.hidden).toBe(true);
+    expect(d.data.dismissedAt).not.toBeNull();
+    // Persiste: una nuova lettura la trova ancora nascosta
+    const again = await req("GET", "/onboarding", undefined, obToken);
+    expect(again.data.hidden).toBe(true);
+    expect(again.data.dismissedAt).toBe(d.data.dismissedAt);
+    const u = await req("PATCH", "/onboarding", { action: "undismiss" }, obToken);
+    expect(u.status).toBe(200);
+    expect(u.data.hidden).toBe(false);
+    expect(u.data.dismissedAt).toBeNull();
+  });
+
+  test("passi reali: rosa, seduta, partita, libreria → completamento persistito", async () => {
+    expect((await req("POST", "/players", { name: "Ob Uno", role: "difensore" }, obToken)).status).toBe(201);
+    expect((await req("POST", "/sessions", { title: "Prima seduta", date: "2026-12-15" }, obToken)).status).toBe(201);
+    expect((await req("POST", "/matches", { opponent: "Ob FC", date: "2026-12-19" }, obToken)).status).toBe(201);
+    const mid = await req("GET", "/onboarding", undefined, obToken);
+    expect(mid.data.steps).toEqual({ roster: true, session: true, match: true, library: false });
+    expect(mid.data.hidden).toBe(false);
+    const lib = await req("PATCH", "/onboarding", { action: "library-seen" }, obToken);
+    expect(lib.status).toBe(200);
+    expect(lib.data.allDone).toBe(true);
+    expect(lib.data.hidden).toBe(true);
+    expect(lib.data.completedAt).not.toBeNull();
+    // complete è idempotente e non sposta la data di completamento
+    const comp = await req("PATCH", "/onboarding", { action: "complete" }, obToken);
+    expect(comp.status).toBe(200);
+    expect(comp.data.completedAt).toBe(lib.data.completedAt);
+  });
+
+  test("dopo il completamento non ricompare: dismiss/undismiss non la riaprono", async () => {
+    const d = await req("PATCH", "/onboarding", { action: "dismiss" }, obToken);
+    expect(d.data.hidden).toBe(true);
+    expect(d.data.completedAt).not.toBeNull();
+    const u = await req("PATCH", "/onboarding", { action: "undismiss" }, obToken);
+    expect(u.data.hidden).toBe(true);
+    expect(u.data.completedAt).not.toBeNull();
+    const me = await req("GET", "/auth/me", undefined, obToken);
+    expect(me.data.onboardingCompletedAt).not.toBeNull();
+    // Isolamento: il coach principale non è toccato dallo stato altrui
+    const other = await req("GET", "/onboarding", undefined, coachToken);
+    expect(other.data.completedAt === null || other.data.allDone).toBe(true);
+  });
+});
