@@ -37,11 +37,21 @@ function accentCss(header: PdfHeader): string {
   .header-text .team-name { color: ${accentText}; }
   .header-divider { border-top-color: ${accentText}; }
   .logo-placeholder { background: ${accent}; color: #fff; }
-  .fp-gold-rule { border-top-color: ${accent}; }
-  .comandi-gold-rule { border-top-color: ${accent}; }
+  .fp-gold-rule { border-top-color: ${accent} !important; }
+  .comandi-gold-rule { border-top-color: ${accent} !important; }
   .fp-logo-box .logo-placeholder, .comandi-logo-box .logo-placeholder { background: ${accent} !important; color: #fff !important; }
+  #fitpage .fp-logo-box .logo-placeholder, #fitpage .comandi-logo-box .logo-placeholder, #fitpage .logo-placeholder { background: ${accent} !important; color: #fff !important; }
   .badge-comp { background: ${accentText}15; color: ${accentText}; border-color: ${accentText}40; }
   .comandi-foot .brand { color: ${accentText}; }
+  .fp-team-name { color: ${accentText} !important; }
+  .fp-vs-opp, .vs-opp { color: ${accentText} !important; }
+  .bench-num, .rt-num { color: ${accentText}; }
+  .roster-table thead th { background: ${accentText}; }
+  .notes-box { border-left-color: ${accentText}; }
+  .ex-num-circle { background: ${accentText}20; color: ${accentText}; }
+  .total-bar { border-color: ${accentText}30; }
+  .total-bar strong { color: ${accentText}; }
+  .close-btn { background: ${accentText}; }
   `;
 }
 
