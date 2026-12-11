@@ -1,5 +1,6 @@
 import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import type { ThemeColors } from "../lib/themeStore";
+import { WifiSlash } from "phosphor-react-native";
 
 /**
  * Stato di errore per le schermate che caricano dati:
@@ -18,7 +19,7 @@ export function QueryError({
 }) {
   return (
     <View style={s.wrap}>
-      <Text style={[s.icon]}>📡</Text>
+      <WifiSlash color={c.textDim} size={44} weight="duotone" />
       <Text style={[s.msg, { color: c.text }]}>{message}</Text>
       <TouchableOpacity
         style={[s.btn, { backgroundColor: c.primary }]}
