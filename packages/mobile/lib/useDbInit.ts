@@ -25,6 +25,9 @@ export function useDbInit() {
           }
           // Migrations for existing DBs
           try { expo.execSync("ALTER TABLE exercises ADD COLUMN diagram_image TEXT;"); } catch (_) {}
+          try { expo.execSync("ALTER TABLE matches ADD COLUMN meeting_time TEXT;"); } catch (_) {}
+          try { expo.execSync("ALTER TABLE matches ADD COLUMN meeting_place TEXT;"); } catch (_) {}
+          try { expo.execSync("ALTER TABLE match_convocations ADD COLUMN rating REAL;"); } catch (_) {}
           await seedDefaultExercises();
         }
       } catch (e) {
