@@ -397,7 +397,7 @@ export default function RosterScreen() {
         })),
     }));
     exportRosterPdf(
-      { teamName, logoUrl, title: t("Rosa Giocatori", "Player Roster"), subtitle: `${all.length} ${t("giocatori", "players")}` },
+      { teamName, logoUrl, accentColor: profile.activeTeam()?.color ?? null, title: t("Rosa Giocatori", "Player Roster"), subtitle: `${all.length} ${t("giocatori", "players")}` },
       { groups, total: all.length }
     );
   };
