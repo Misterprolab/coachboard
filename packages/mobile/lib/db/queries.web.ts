@@ -249,6 +249,16 @@ export async function getComandi(matchId: string) {
 export async function saveComandi(matchId: string, data: { assignments: Record<string, string[]>; rowNotes: Record<string, string>; matchNotes: string | null }) {
   return apiPut(`/matches/${matchId}/comandi`, data);
 }
+// ─── STRUTTURA COMANDI PERSONALIZZABILE ─────────────────────────────────────
+export async function getComandiStructure() {
+  return apiGet(`/comandi-structure`);
+}
+export async function saveComandiStructure(structure: { key: string; title: string; rows: { key: string; label: string }[] }[]) {
+  return apiPut(`/comandi-structure`, { structure });
+}
+export async function resetComandiStructure() {
+  return apiPost(`/comandi-structure/reset`, {});
+}
 export async function getSessionAttendance(sessionId: string) {
   return apiGet(`/sessions/${sessionId}/attendance`);
 }
