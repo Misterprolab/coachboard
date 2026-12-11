@@ -121,6 +121,55 @@ describe("template export PDF", () => {
     expect(html).toContain("Lunga in area");
   });
 
+  test("Comandi Partita: Note partita sempre presenti, anche vuote (righe a mano)", async () => {
+    const html = await capture(() =>
+      pdf.exportComandiPdf(header, {
+        opponent: "Romagnano",
+        date: "12 dic 2026",
+        sections: [
+          { title: "Calci d'angolo — Offensivi", rows: [{ label: "Batte da DX", players: "Giusti" }] },
+        ],
+        matchNotes: null,
+      })
+    );
+    expect(html).toContain("Note partita");
+    expect(html).toContain("comandi-notes-body");
+    // Righe guida per scrivere a mano:
+    expect(html).toContain("repeating-linear-gradient");
+  });
+
+  test("Comandi Partita: due colonne (dispari sinistra, pari destra) e palette neutra", async () => {
+    const html = await capture(() =>
+      pdf.exportComandiPdf(header, {
+        opponent: "Romagnano",
+        date: "12 dic 2026",
+        sections: [
+          { title: "Calci d'angolo — Offensivi", rows: [{ label: "Treno", players: "Tasca/Zedda/Dumani" }] },
+          { title: "Calci d'angolo — Difensivi", rows: [{ label: "Zona 1", players: "Molini" }] },
+          { title: "Rigoristi", rows: [{ label: "Rigorista 1", players: "Tasca" }] },
+          { title: "Barriera", rows: [{ label: "Barriera 1", players: "Molini" }] },
+        ],
+        matchNotes: "Occhio al loro 9 sul secondo palo.",
+      })
+    );
+    const left = html.split("comandi-col-left")[1].split("comandi-col-right")[0];
+    const right = html.split("comandi-col-right")[1].split("comandi-notes-section")[0];
+    expect(left).toContain("1. Calci d'angolo — Offensivi");
+    expect(left).toContain("3. Rigoristi");
+    expect(right).toContain("2. Calci d'angolo — Difensivi");
+    expect(right).toContain("4. Barriera");
+    expect(html).toContain("5. Note partita");
+    expect(html).toContain("Occhio al loro 9 sul secondo palo.");
+    // Palette neutra: intestazioni grigie, niente verde MisterProLab nella scheda
+    const comandiCss = html.split("scheda neutra")[1].split("</style>")[0];
+    expect(comandiCss).toContain("#e8e8e8");
+    expect(comandiCss).not.toContain("#0E5A3C");
+    // Intestazione compatta con logo e griglia info partita
+    expect(html).toContain("comandi-head-grid");
+    expect(html).toContain("Squadra:");
+    expect(html).toContain("Avversario:");
+  });
+
   test("Rosa: fitpage e tabella giocatori", async () => {
     const html = await capture(() =>
       pdf.exportRosterPdf(header, {
