@@ -672,3 +672,184 @@ describe("fase 2: statistiche corrette (minuti, futuro, assist, clean sheet)", (
     expect(top.find((x: any) => x.playerId === sub).assists).toBe(1);
   });
 });
+
+describe("fase 3: import rosa, numeri di maglia, comandi, copia partita, presenze", () => {
+  let p1 = "", p2 = "", p3 = "", p4 = "";
+  let matchA = "", matchB = "", sessionId = "";
+
+  test("anteprima import: parsing elenco libero e CSV con duplicati", async () => {
+    const text = [
+      "10 Rossi Mario ATT",
+      "Bianchi Luca, 4, DIF",
+      "Verdi Paolo",
+      "10 Rossi Mario ATT",
+      "Neri Sara; 1; POR",
+    ].join("\n");
+    const r = await req("POST", "/players/import/preview", { text }, coachToken);
+    expect(r.status).toBe(200);
+    expect(r.data.total).toBe(5);
+    expect(r.data.duplicates).toBe(1);
+    const rossi = r.data.rows.find((x: any) => x.name === "Rossi Mario");
+    expect(rossi.number).toBe(10);
+    expect(rossi.role).toBe("attaccante");
+    const bianchi = r.data.rows.find((x: any) => x.name === "Bianchi Luca");
+    expect(bianchi.number).toBe(4);
+    expect(bianchi.role).toBe("difensore");
+    const neri = r.data.rows.find((x: any) => x.name === "Neri Sara");
+    expect(neri.role).toBe("portiere");
+  });
+
+  test("import rosa: inserisce e salta i duplicati", async () => {
+    const r = await req("POST", "/players/import", { rows: [
+      { name: "Rossi Mario", number: 10, role: "attaccante" },
+      { name: "Bianchi Luca", number: 4, role: "difensore" },
+      { name: "Verdi Paolo", number: 8, role: "centrocampista" },
+      { name: "Rossi Mario", number: 10, role: "attaccante" },
+    ] }, coachToken);
+    expect(r.status).toBe(201);
+    expect(r.data.imported).toBe(3);
+    expect(r.data.skipped.length).toBe(1);
+    const list = await req("GET", "/players", undefined, coachToken);
+    p1 = list.data.find((x: any) => x.name === "Rossi Mario").id;
+    p2 = list.data.find((x: any) => x.name === "Bianchi Luca").id;
+    p3 = list.data.find((x: any) => x.name === "Verdi Paolo").id;
+    const again = await req("POST", "/players/import", { rows: [{ name: "Rossi Mario", number: 10, role: "attaccante" }] }, coachToken);
+    expect(again.data.imported).toBe(0);
+    expect(again.data.skipped).toContain("Rossi Mario");
+  });
+
+  test("numero di maglia di rosa duplicato → avviso non bloccante", async () => {
+    const r = await req("POST", "/players", { name: "Gialli Omar", role: "attaccante", number: 10 }, coachToken);
+    expect(r.status).toBe(201);
+    p4 = r.data.id;
+    expect(r.data.numberWarning).toContain("10");
+    const ok = await req("PUT", `/players/${p4}`, { number: 77 }, coachToken);
+    expect(ok.status).toBe(200);
+    expect(ok.data.numberWarning).toBeNull();
+  });
+
+  test("convocazioni senza numero esplicito → default di rosa; esplicito vuoto → nessun numero", async () => {
+    const m = await req("POST", "/matches", { opponent: "Fase3 A", date: "2027-01-05", formation: "4-3-3" }, coachToken);
+    expect(m.status).toBe(201);
+    matchA = m.data.id;
+    const c1 = await req("PUT", `/matches/${matchA}/convocations`, { playerIds: [p1, p2, p3, p4] }, coachToken);
+    expect(c1.status).toBe(200);
+    const det = await req("GET", `/matches/${matchA}`, undefined, coachToken);
+    const rossiCv = det.data.convocations.find((cv: any) => cv.playerId === p1);
+    expect(rossiCv.jerseyNumber).toBe(10);
+    const c2 = await req("PUT", `/matches/${matchA}/convocations`, { playerIds: [p1, p2, p3, p4], jerseyNumbers: { [p1]: "" } }, coachToken);
+    expect(c2.status).toBe(200);
+    const det2 = await req("GET", `/matches/${matchA}`, undefined, coachToken);
+    expect(det2.data.convocations.find((cv: any) => cv.playerId === p1).jerseyNumber).toBeNull();
+    // Ripristina i numeri di rosa per i test successivi
+    await req("PUT", `/matches/${matchA}/convocations`, { playerIds: [p1, p2, p3, p4] }, coachToken);
+  });
+
+  test("comandi partita: salvataggio, doppia assegnazione situazionale consentita, validazione", async () => {
+    const put = await req("PUT", `/matches/${matchA}/comandi`, {
+      assignments: {
+        "corner_off.batte_dx": [p1],
+        "corner_off.secondo_palo": [p1, p3],
+        "corner_off.blocco": [p1],
+        "rigoristi.rig1": [p1],
+        "barriera.bar1": [p2],
+      },
+      rowNotes: { "corner_off.blocco": "Blocco sul primo difensore" },
+      matchNotes: "Pressione alta",
+    }, coachToken);
+    expect(put.status).toBe(200);
+    expect(put.data.assignments["corner_off.secondo_palo"]).toEqual([p1, p3]);
+    const bad = await req("PUT", `/matches/${matchA}/comandi`, { assignments: { "corner_off.batte_dx": ["inesistente"] } }, coachToken);
+    expect(bad.status).toBe(400);
+    const badRow = await req("PUT", `/matches/${matchA}/comandi`, { assignments: { "riga.finta": [p1] } }, coachToken);
+    expect(badRow.status).toBe(400);
+    const get = await req("GET", `/matches/${matchA}/comandi`, undefined, coachToken);
+    expect(get.data.matchNotes).toBe("Pressione alta");
+    expect(get.data.assignments["corner_off.blocco"]).toEqual([p1]);
+  });
+
+  test("comandi partita: proprietà — l'altro coach non legge né scrive", async () => {
+    const login2 = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
+    expect(login2.status).toBe(200);
+    const t2 = login2.data.token;
+    const read = await req("GET", `/matches/${matchA}/comandi`, undefined, t2);
+    expect(read.status).toBe(404);
+    const write = await req("PUT", `/matches/${matchA}/comandi`, { assignments: {} }, t2);
+    expect(write.status).toBe(404);
+    const copy = await req("POST", `/matches/${matchA}/copy-from-previous`, {}, t2);
+    expect(copy.status).toBe(404);
+  });
+
+  test("copia dalla scorsa partita: convocati, formazione, specialisti e comandi", async () => {
+    const lineup = await req("PUT", `/matches/${matchA}/lineup`, { players: [
+      { playerId: p1, positionRole: "PC", jerseyNumber: 10, isPenaltyTaker: true, penaltyOrder: 1, posX: 0.5, posY: 0.2 },
+      { playerId: p2, positionRole: "DC", jerseyNumber: 4, isWallPlayer: true, wallOrder: 1, posX: 0.4, posY: 0.8 },
+    ] }, coachToken);
+    expect(lineup.status).toBe(200);
+    const m2 = await req("POST", "/matches", { opponent: "Fase3 B", date: "2027-01-12" }, coachToken);
+    matchB = m2.data.id;
+    const cand = await req("GET", `/matches/${matchB}/previous-candidate`, undefined, coachToken);
+    expect(cand.data.previous).not.toBeNull();
+    const copy = await req("POST", `/matches/${matchB}/copy-from-previous`, { fromMatchId: matchA }, coachToken);
+    expect(copy.status).toBe(200);
+    expect(copy.data.convocati).toBe(4);
+    expect(copy.data.titolari).toBe(2);
+    expect(copy.data.formation).toBe("4-3-3");
+    const det = await req("GET", `/matches/${matchB}`, undefined, coachToken);
+    expect(det.data.formation).toBe("4-3-3");
+    expect(det.data.convocations.length).toBe(4);
+    const rossiLine = det.data.lineup.find((l: any) => l.playerId === p1);
+    expect(rossiLine.isPenaltyTaker).toBeTruthy();
+    expect(rossiLine.penaltyOrder).toBe(1);
+    expect(det.data.comandi.assignments["rigoristi.rig1"]).toEqual([p1]);
+    expect(det.data.comandi.matchNotes).toBe("Pressione alta");
+    // Copia su se stessa → 400
+    const self = await req("POST", `/matches/${matchB}/copy-from-previous`, { fromMatchId: matchB }, coachToken);
+    expect(self.status).toBe(400);
+  });
+
+  test("creazione partita con copia immediata (copyFromPrevious)", async () => {
+    const m3 = await req("POST", "/matches", { opponent: "Fase3 C", date: "2027-01-19", copyFromMatchId: matchB }, coachToken);
+    expect(m3.status).toBe(201);
+    expect(m3.data.copied.convocati).toBe(4);
+    const det = await req("GET", `/matches/${m3.data.id}`, undefined, coachToken);
+    expect(det.data.lineup.length).toBe(2);
+  });
+
+  test("presenze allenamento: CRUD, statistiche giocatore e squadra", async () => {
+    const sess = await req("POST", "/sessions", { title: "Allenamento Fase3", date: "2026-12-02" }, coachToken);
+    expect(sess.status).toBe(201);
+    sessionId = sess.data.id;
+    const put = await req("PUT", `/sessions/${sessionId}/attendance`, { entries: [
+      { playerId: p1, status: "present" },
+      { playerId: p2, status: "absent" },
+      { playerId: p3, status: "excused" },
+    ] }, coachToken);
+    expect(put.status).toBe(200);
+    const bad = await req("PUT", `/sessions/${sessionId}/attendance`, { entries: [{ playerId: p1, status: "forse" }] }, coachToken);
+    expect(bad.status).toBe(400);
+    const get = await req("GET", `/sessions/${sessionId}/attendance`, undefined, coachToken);
+    expect(get.data.entries.find((e: any) => e.playerId === p1).status).toBe("present");
+    expect(get.data.entries.find((e: any) => e.playerId === p4).status).toBeNull();
+    const stats = await req("GET", `/players/${p1}/stats`, undefined, coachToken);
+    expect(stats.data.attendance.present).toBe(1);
+    expect(stats.data.attendance.percent).toBe(100);
+    const squad = await req("GET", "/stats/attendance", undefined, coachToken);
+    expect(squad.status).toBe(200);
+    expect(squad.data.squadPercent).toBe(33);
+    // Rimozione di una presenza (status null)
+    const del = await req("PUT", `/sessions/${sessionId}/attendance`, { entries: [{ playerId: p2, status: null }] }, coachToken);
+    expect(del.status).toBe(200);
+    const get2 = await req("GET", `/sessions/${sessionId}/attendance`, undefined, coachToken);
+    expect(get2.data.entries.find((e: any) => e.playerId === p2).status).toBeNull();
+  });
+
+  test("presenze: proprietà — l'altro coach non accede", async () => {
+    const login2 = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
+    const t2 = login2.data.token;
+    const read = await req("GET", `/sessions/${sessionId}/attendance`, undefined, t2);
+    expect(read.status).toBe(404);
+    const write = await req("PUT", `/sessions/${sessionId}/attendance`, { entries: [] }, t2);
+    expect(write.status).toBe(404);
+  });
+});
