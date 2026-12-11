@@ -17,7 +17,20 @@ if (Platform.OS === "web" && typeof window !== "undefined") {
   (window as any).__splashHide?.();
 }
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // Riprova con attesa crescente (server lento/cold start), poi mostra l'errore
+      retry: 2,
+      retryDelay: (attempt) => Math.min(1500 * 2 ** attempt, 8000),
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+    },
+    mutations: {
+      retry: 0,
+    },
+  },
+});
 const applicationId = appJson.expo.extra.applicationId ?? "";
 const hostname = applicationId ? `${applicationId}-mobile` : "localhost";
 
@@ -109,6 +122,29 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function OfflineBanner() {
+  const [offline, setOffline] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const update = () => setOffline(!navigator.onLine);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+  if (!offline) return null;
+  return (
+    <View style={{ backgroundColor: "#c0392b", paddingVertical: 8, paddingHorizontal: 16, alignItems: "center" }}>
+      <Text style={{ color: "#fff", fontSize: 13, fontWeight: "700", textAlign: "center" }}>
+        Sei offline: i dati si aggiorneranno appena torna la connessione.
+      </Text>
+    </View>
+  );
+}
+
 function AppWithDb() {
   const dbReady = useDbInit();
   const loadTheme = useTheme((s) => s.load);
@@ -141,6 +177,7 @@ function AppWithDb() {
             </Text>
           </View>
         )}
+        <OfflineBanner />
         <Slot />
       </View>
     </AuthGate>
