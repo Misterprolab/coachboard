@@ -1,0 +1,355 @@
+/**
+ * Test permanenti dell'API CoachBoard (bun test).
+ *
+ * Come eseguirli: dalla radice del repo `bun run test`
+ * (oppure in packages/web: `bun test tests/`).
+ *
+ * I test usano un database SQLite temporaneo in /tmp: nessun dato reale
+ * viene toccato. Coprono: autenticazione, ruoli e guardie admin/superadmin,
+ * ciclo di vita dei codici invito, partite con eventi, reset password
+ * provvisoria assistito da admin, scadenza abbonamenti.
+ */
+import { describe, test, expect, beforeAll } from "bun:test";
+import { createClient } from "@libsql/client";
+import { randomUUID } from "crypto";
+
+// ─── Ambiente di test (prima di importare l'app) ─────────────────────────────
+const dbPath = `/tmp/coachboard-test-${randomUUID()}.db`;
+process.env.DATABASE_URL = `file:${dbPath}`;
+process.env.DATABASE_AUTH_TOKEN = "";
+process.env.JWT_SECRET = "test-secret-coachboard";
+process.env.ADMIN_EMAILS = "super@test.it,admin@test.it";
+
+const SCHEMA_SQL = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+  plain_password TEXT, must_change_password INTEGER DEFAULT 0,
+  role TEXT NOT NULL DEFAULT 'coach', blocked INTEGER DEFAULT 0,
+  name TEXT, team_name TEXT, logo_url TEXT, created_at INTEGER NOT NULL,
+  subscription_status TEXT NOT NULL DEFAULT 'trial', subscription_expiry INTEGER
+);
+CREATE TABLE invite_codes (
+  id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL,
+  used_by TEXT REFERENCES users(id), used_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE TABLE players (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT 'system-admin', name TEXT NOT NULL,
+  number INTEGER, role TEXT NOT NULL, sub_role TEXT, secondary_role TEXT,
+  secondary_sub_role TEXT, date_of_birth TEXT, foot TEXT, photo_url TEXT,
+  notes TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE exercises (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT 'system-admin', name TEXT NOT NULL,
+  name_en TEXT, category TEXT NOT NULL, description TEXT NOT NULL, description_en TEXT,
+  duration INTEGER NOT NULL, players INTEGER, intensity TEXT NOT NULL, materials TEXT,
+  primary_objective TEXT, secondary_objectives TEXT, is_custom INTEGER DEFAULT 0,
+  diagram_image TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT 'system-admin', title TEXT NOT NULL,
+  date TEXT NOT NULL, duration INTEGER, notes TEXT, created_at INTEGER NOT NULL
+);
+CREATE TABLE session_exercises (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  exercise_id TEXT NOT NULL REFERENCES exercises(id), "order" INTEGER NOT NULL,
+  custom_duration INTEGER, notes TEXT
+);
+CREATE TABLE matches (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL DEFAULT 'system-admin', opponent TEXT NOT NULL,
+  date TEXT NOT NULL, time TEXT, venue TEXT, home_away TEXT NOT NULL DEFAULT 'home',
+  competition TEXT, formation TEXT, notes TEXT, meeting_time TEXT, meeting_place TEXT,
+  goals_for INTEGER, goals_against INTEGER, substitutions TEXT, cards TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE match_convocations (
+  id TEXT PRIMARY KEY, match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  jersey_number INTEGER, rating REAL
+);
+CREATE TABLE match_lineup (
+  id TEXT PRIMARY KEY, match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  position_role TEXT, jersey_number INTEGER, is_captain INTEGER DEFAULT 0,
+  is_vice_captain INTEGER DEFAULT 0, is_freekick_taker INTEGER DEFAULT 0,
+  is_corner_taker INTEGER DEFAULT 0, is_penalty_taker INTEGER DEFAULT 0,
+  is_wall_player INTEGER DEFAULT 0, wall_order INTEGER, corner_order INTEGER,
+  freekick_order INTEGER, penalty_order INTEGER, pos_x REAL, pos_y REAL,
+  "order" INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE match_goals (
+  id TEXT PRIMARY KEY, match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  player_id TEXT REFERENCES players(id) ON DELETE SET NULL, minute INTEGER,
+  type TEXT NOT NULL DEFAULT 'goal', notes TEXT
+);
+`;
+
+let app: any;
+beforeAll(async () => {
+  const client = createClient({ url: `file:${dbPath}` });
+  await client.executeMultiple(SCHEMA_SQL);
+  app = (await import("../src/api/index")).default;
+});
+
+// ─── Helper ───────────────────────────────────────────────────────────────────
+async function req(method: string, path: string, body?: any, token?: string) {
+  const res = await app.request(`/api${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+const SUPER = { email: "super@test.it", password: "super-password-1" };
+const ADMIN = { email: "admin@test.it", password: "admin-password-1" };
+const COACH = { email: "coach@test.it", password: "coach-password-1" };
+
+let superToken = "", adminToken = "", coachToken = "";
+let superId = "", adminId = "", coachId = "";
+let inviteCodes: string[] = [];
+
+describe("autenticazione e registrazione", () => {
+  test("bootstrap genera il primo codice invito", async () => {
+    const r = await req("POST", "/auth/bootstrap", {});
+    expect(r.status).toBe(201);
+    expect(typeof r.data.code).toBe("string");
+    inviteCodes.push(r.data.code);
+  });
+
+  test("il superadmin si registra con ruolo superadmin", async () => {
+    const r = await req("POST", "/auth/register", { ...SUPER, inviteCode: inviteCodes[0] });
+    expect(r.status).toBe(201);
+    expect(r.data.role).toBe("superadmin");
+    superToken = r.data.token;
+  });
+
+  test("bootstrap non è più disponibile dopo il primo utente", async () => {
+    const r = await req("POST", "/auth/bootstrap", {});
+    expect(r.status).toBe(403);
+  });
+
+  test("login e /auth/me del superadmin", async () => {
+    const login = await req("POST", "/auth/login", SUPER);
+    expect(login.status).toBe(200);
+    expect(login.data.role).toBe("superadmin");
+    superToken = login.data.token;
+    const me = await req("GET", "/auth/me", undefined, superToken);
+    expect(me.status).toBe(200);
+    expect(me.data.email).toBe(SUPER.email);
+    superId = me.data.id;
+  });
+
+  test("login con password sbagliata → 401", async () => {
+    const r = await req("POST", "/auth/login", { email: SUPER.email, password: "sbagliata-123" });
+    expect(r.status).toBe(401);
+  });
+
+  test("token non valido → 401; richiesta malformata → 400", async () => {
+    const bad = await req("GET", "/auth/me", undefined, "token-finto");
+    expect(bad.status).toBe(401);
+    const res = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{json rotto",
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("codici invito e registrazioni", () => {
+  test("il superadmin genera codici invito", async () => {
+    const r = await req("POST", "/admin/invite-codes", { count: 4 }, superToken);
+    expect(r.status).toBe(201);
+    expect(r.data.codes.length).toBe(4);
+    inviteCodes.push(...r.data.codes);
+  });
+
+  test("admin e coach si registrano con i codici", async () => {
+    const a = await req("POST", "/auth/register", { ...ADMIN, inviteCode: inviteCodes[1] });
+    expect(a.status).toBe(201);
+    expect(a.data.role).toBe("admin");
+    adminToken = a.data.token;
+    const c = await req("POST", "/auth/register", { ...COACH, inviteCode: inviteCodes[2] });
+    expect(c.status).toBe(201);
+    expect(c.data.role).toBe("coach");
+    coachToken = c.data.token;
+    const meA = await req("GET", "/auth/me", undefined, adminToken);
+    adminId = meA.data.id;
+    const meC = await req("GET", "/auth/me", undefined, coachToken);
+    coachId = meC.data.id;
+    expect(meC.data.subscriptionStatus).toBe("trial");
+  });
+
+  test("un codice già usato non è riutilizzabile", async () => {
+    const r = await req("POST", "/auth/register", { email: "altro@test.it", password: "password-123", inviteCode: inviteCodes[2] });
+    expect(r.status).toBe(400);
+  });
+
+  test("revoca: codice libero ok, codice usato no", async () => {
+    const list = await req("GET", "/admin/invite-codes", undefined, superToken);
+    const free = list.data.find((i: any) => i.code === inviteCodes[3]);
+    const used = list.data.find((i: any) => i.code === inviteCodes[2]);
+    const ok = await req("DELETE", `/admin/invite-codes/${free.id}`, undefined, superToken);
+    expect(ok.status).toBe(200);
+    const no = await req("DELETE", `/admin/invite-codes/${used.id}`, undefined, superToken);
+    expect(no.status).toBe(400);
+  });
+});
+
+describe("guardie di ruolo", () => {
+  test("il coach non accede alle API admin", async () => {
+    expect((await req("GET", "/admin/users", undefined, coachToken)).status).toBe(403);
+    expect((await req("POST", "/admin/invite-codes", { count: 1 }, coachToken)).status).toBe(403);
+  });
+
+  test("l'admin non può toccare il superadmin", async () => {
+    expect((await req("PUT", `/admin/users/${superId}/subscription`, { extendMonths: 12 }, adminToken)).status).toBe(403);
+    expect((await req("PUT", `/admin/users/${superId}/block`, { blocked: true }, adminToken)).status).toBe(403);
+    expect((await req("POST", `/admin/users/${superId}/reset-password`, {}, adminToken)).status).toBe(403);
+  });
+
+  test("l'admin non gestisce ruoli né promozioni", async () => {
+    expect((await req("PUT", `/admin/users/${coachId}/role`, { role: "admin" }, adminToken)).status).toBe(403);
+    expect((await req("POST", "/admin/users/promote", { email: COACH.email }, adminToken)).status).toBe(403);
+    expect((await req("DELETE", `/admin/users/${coachId}`, undefined, adminToken)).status).toBe(403);
+  });
+
+  test("il superadmin non può declassare o eliminare se stesso", async () => {
+    expect((await req("PUT", `/admin/users/${superId}/role`, { role: "coach" }, superToken)).status).toBe(400);
+    expect((await req("DELETE", `/admin/users/${superId}`, undefined, superToken)).status).toBe(400);
+    expect((await req("PUT", `/admin/users/${superId}/block`, { blocked: true }, superToken)).status).toBe(400);
+  });
+
+  test("l'admin gestisce i coach: blocco e sblocco", async () => {
+    expect((await req("PUT", `/admin/users/${coachId}/block`, { blocked: true }, adminToken)).status).toBe(200);
+    expect((await req("POST", "/auth/login", COACH)).status).toBe(403);
+    expect((await req("GET", "/auth/me", undefined, coachToken)).status).toBe(403);
+    expect((await req("PUT", `/admin/users/${coachId}/block`, { blocked: false }, adminToken)).status).toBe(200);
+    const login = await req("POST", "/auth/login", COACH);
+    expect(login.status).toBe(200);
+    coachToken = login.data.token;
+  });
+});
+
+describe("reset password provvisoria (assistito da admin)", () => {
+  let tempPassword = "";
+
+  test("l'admin genera la password provvisoria per il coach", async () => {
+    const r = await req("POST", `/admin/users/${coachId}/reset-password`, {}, adminToken);
+    expect(r.status).toBe(200);
+    expect(r.data.temporaryPassword.length).toBe(12);
+    tempPassword = r.data.temporaryPassword;
+  });
+
+  test("la vecchia password smette di funzionare, la provvisoria entra con cambio obbligatorio", async () => {
+    expect((await req("POST", "/auth/login", COACH)).status).toBe(401);
+    const login = await req("POST", "/auth/login", { email: COACH.email, password: tempPassword });
+    expect(login.status).toBe(200);
+    expect(login.data.mustChangePassword).toBe(true);
+    coachToken = login.data.token;
+  });
+
+  test("cambio password obbligatorio: poi la provvisoria non vale più", async () => {
+    const change = await req("POST", "/auth/change-password", { currentPassword: tempPassword, newPassword: "nuova-password-9" }, coachToken);
+    expect(change.status).toBe(200);
+    expect(change.data.mustChangePassword).toBe(false);
+    expect((await req("POST", "/auth/login", { email: COACH.email, password: tempPassword })).status).toBe(401);
+    const login = await req("POST", "/auth/login", { email: COACH.email, password: "nuova-password-9" });
+    expect(login.status).toBe(200);
+    expect(login.data.mustChangePassword).toBe(false);
+    coachToken = login.data.token;
+    COACH.password = "nuova-password-9";
+  });
+
+  test("nessuno resetta la propria password dal pannello", async () => {
+    expect((await req("POST", `/admin/users/${adminId}/reset-password`, {}, adminToken)).status).toBe(400);
+  });
+
+  test("il superadmin può resettare un admin", async () => {
+    const r = await req("POST", `/admin/users/${adminId}/reset-password`, {}, superToken);
+    expect(r.status).toBe(200);
+    const login = await req("POST", "/auth/login", { email: ADMIN.email, password: r.data.temporaryPassword });
+    expect(login.status).toBe(200);
+    expect(login.data.mustChangePassword).toBe(true);
+    // Ripristina la password dell'admin per i test successivi
+    const change = await req("POST", "/auth/change-password", { currentPassword: r.data.temporaryPassword, newPassword: ADMIN.password }, login.data.token);
+    expect(change.status).toBe(200);
+    const relogin = await req("POST", "/auth/login", ADMIN);
+    adminToken = relogin.data.token;
+  });
+});
+
+describe("abbonamenti e scadenza", () => {
+  test("abbonamento scaduto: login segnala subscriptionExpired", async () => {
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const r = await req("PUT", `/admin/users/${coachId}/subscription`, { status: "trial", expiry: past }, superToken);
+    expect(r.status).toBe(200);
+    const login = await req("POST", "/auth/login", COACH);
+    expect(login.status).toBe(200);
+    expect(login.data.subscriptionExpired).toBe(true);
+    expect(login.data.subscriptionStatus).toBe("expired");
+  });
+
+  test("estensione +12 mesi riattiva l'abbonamento", async () => {
+    const r = await req("PUT", `/admin/users/${coachId}/subscription`, { extendMonths: 12 }, adminToken);
+    expect(r.status).toBe(200);
+    expect(r.data.subscriptionStatus).toBe("active");
+    expect(r.data.subscriptionExpiry).toBeGreaterThan(Date.now() + 300 * 24 * 60 * 60 * 1000);
+    const login = await req("POST", "/auth/login", COACH);
+    expect(login.data.subscriptionExpired).toBe(false);
+    coachToken = login.data.token;
+  });
+});
+
+describe("partite ed eventi", () => {
+  let playerId = "", matchId = "";
+
+  test("creazione giocatore e partita (con ritrovo salvato)", async () => {
+    const p = await req("POST", "/players", { name: "Mario Rossi", role: "attaccante", number: 9 }, coachToken);
+    expect(p.status).toBe(201);
+    playerId = p.data.id;
+    const m = await req("POST", "/matches", {
+      opponent: "Romagnano", date: "2026-12-12", time: "17:00", venue: "Deste",
+      meetingTime: "15:45", meetingPlace: "Spogliatoi",
+    }, coachToken);
+    expect(m.status).toBe(201);
+    matchId = m.data.id;
+    const detail = await req("GET", `/matches/${matchId}`, undefined, coachToken);
+    expect(detail.data.meetingTime).toBe("15:45");
+    expect(detail.data.meetingPlace).toBe("Spogliatoi");
+  });
+
+  test("convocazioni, gol, cartellini, cambi e valutazioni", async () => {
+    expect((await req("PUT", `/matches/${matchId}/convocations`, { playerIds: [playerId], jerseyNumbers: { [playerId]: "9" } }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${matchId}/goals`, { goals: [{ playerId, minute: 55, type: "goal" }], goalsAgainst: 1 }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${matchId}/cards`, { cards: [{ playerId, type: "yellow", minute: 70 }] }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${matchId}/substitutions`, { substitutions: [{ playerOutId: playerId, playerInId: playerId, minute: 80 }] }, coachToken)).status).toBe(200);
+    expect((await req("PUT", `/matches/${matchId}/ratings`, { ratings: [{ playerId, rating: 8 }] }, coachToken)).status).toBe(200);
+
+    const detail = await req("GET", `/matches/${matchId}`, undefined, coachToken);
+    expect(detail.status).toBe(200);
+    expect(detail.data.goalsFor).toBe(1);
+    expect(detail.data.goalsAgainst).toBe(1);
+    expect(detail.data.goals.length).toBe(1);
+    expect(detail.data.goals[0].player.name).toBe("Mario Rossi");
+    expect(detail.data.cards.length).toBe(1);
+    expect(detail.data.substitutions.length).toBe(1);
+    expect(detail.data.convocations[0].rating).toBe(8);
+  });
+
+  test("aggiornamento ed eliminazione partita", async () => {
+    expect((await req("PUT", `/matches/${matchId}`, { formation: "4-3-3" }, coachToken)).status).toBe(200);
+    const detail = await req("GET", `/matches/${matchId}`, undefined, coachToken);
+    expect(detail.data.formation).toBe("4-3-3");
+    expect((await req("DELETE", `/matches/${matchId}`, undefined, coachToken)).status).toBe(200);
+    expect((await req("GET", `/matches/${matchId}`, undefined, coachToken)).status).toBe(404);
+  });
+
+  test("le partite richiedono autenticazione", async () => {
+    expect((await req("GET", "/matches")).status).toBe(401);
+  });
+});
