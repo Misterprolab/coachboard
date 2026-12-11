@@ -15,6 +15,8 @@ import {
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getMatches, createMatch as dbCreateMatch, deleteMatch as dbDeleteMatch } from "../../lib/db/queries";
+import { SkeletonList } from "../../components/Skeleton";
+import { showToast } from "../../lib/toastStore";
 
 type Match = {
   id: string;
@@ -119,6 +121,7 @@ export default function CalendarScreen() {
     }) as Promise<any>,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["matches"] });
+      showToast(t("Salvato ✓", "Saved ✓"));
       setShowModal(false);
       setForm({ opponent: "", date: new Date().toISOString().slice(0, 10), time: "", venue: "", homeAway: "home", competition: "" });
     },
@@ -265,7 +268,7 @@ export default function CalendarScreen() {
       </View>
 
       {matchesQ.isLoading ? (
-        <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+        <SkeletonList count={5} />
       ) : matchesQ.isError ? (
         <QueryError c={c} message={t("Non riesco a caricare le partite. Controlla la connessione e riprova.","Could not load matches. Check your connection and retry.")} onRetry={() => matchesQ.refetch()} retryLabel={t("Riprova","Retry")} />
       ) : (
