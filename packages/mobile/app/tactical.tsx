@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
-  View, Text, StyleSheet, TouchableOpacity, ScrollView,
+  View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView,
   PanResponder, GestureResponderEvent, PanResponderGestureState, Dimensions,
   Modal, TextInput, Alert, LayoutChangeEvent,
 } from "react-native";
@@ -358,7 +358,7 @@ export default function TacticalScreen() {
   const [fieldTexts, setFieldTexts] = useState<FieldText[]>([]);
   const fieldTextsRef = useRef<FieldText[]>([]);
   useEffect(() => { fieldTextsRef.current = fieldTexts; }, [fieldTexts]);
-  const textPRs = useRef<Record<number, PanResponder>>({});
+  const textPRs = useRef<Record<number, ReturnType<typeof PanResponder.create>>>({});
 
   const profile = useProfile();
   const [saveModalVisible, setSaveModalVisible] = useState(false);
@@ -1181,7 +1181,7 @@ export default function TacticalScreen() {
                 const isBall = p.team === "ball";
                 const isAway = p.team === "away";
                 return (
-                  <View
+                  <Pressable
                     key={p.id}
                     style={[
                       s.token,
@@ -1205,14 +1205,14 @@ export default function TacticalScreen() {
                     {(p.label !== "") && (
                       <Text style={[s.tokenLabel, isBall && { fontSize: 18 }]}>{p.label}</Text>
                     )}
-                  </View>
+                  </Pressable>
                 );
               })}
               {/* Testi liberi sul campo */}
               {fieldTexts.map(ft => {
                 const pr = getTextPR(ft.id);
                 return (
-                  <View
+                  <Pressable
                     key={ft.id}
                     style={{
                       position: "absolute",
@@ -1234,7 +1234,7 @@ export default function TacticalScreen() {
                       borderRadius: 4,
                       overflow: "hidden",
                     }}>{ft.text}</Text>
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
