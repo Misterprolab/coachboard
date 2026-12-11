@@ -7,6 +7,7 @@ import { categoryColors, categoryLabels, intensityColors, intensityLabels } from
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
+import { QueryError } from "../../components/QueryError";
 import { ArrowLeft, Timer, Users, Barbell, Tag } from "phosphor-react-native";
 import { getExercises } from "../../lib/db/queries";
 import { SvgXml } from "react-native-svg";
@@ -48,6 +49,14 @@ export default function ExerciseDetailScreen() {
     return (
       <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
         <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
+      </SafeAreaView>
+    );
+  }
+
+  if (exercises.isError) {
+    return (
+      <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
+        <QueryError c={c} message={t('Non riesco a caricare l\'esercizio. Controlla la connessione e riprova.', 'Could not load the exercise. Check your connection and retry.')} onRetry={() => exercises.refetch()} retryLabel={t('Riprova', 'Retry')} />
       </SafeAreaView>
     );
   }
