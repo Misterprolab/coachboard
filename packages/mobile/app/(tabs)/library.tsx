@@ -9,6 +9,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { categoryColors, categoryLabels, intensityColors, intensityLabels } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
+import { QueryError } from "../../components/QueryError";
 import { MagnifyingGlass, Plus, Star, Trash, X, Football } from "phosphor-react-native";
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
@@ -382,7 +383,9 @@ export default function LibraryScreen() {
         )}
       </View>
 
-      {exercises.isLoading ? (
+      {exercises.isError ? (
+        <QueryError c={c} message={t('Non riesco a caricare gli esercizi. Controlla la connessione e riprova.', 'Could not load exercises. Check your connection and retry.')} onRetry={() => exercises.refetch()} retryLabel={t('Riprova', 'Retry')} />
+      ) : exercises.isLoading ? (
         <ActivityIndicator color={c.primary} style={{ marginTop: 40 }} />
       ) : (
         <ScrollView style={s.scroll} contentContainerStyle={s.list} showsVerticalScrollIndicator={false}>
