@@ -170,6 +170,15 @@ runMigrations();
 const app = new Hono()
   .basePath('api')
   .use(cors({ origin: (origin) => origin ?? "*", credentials: true, exposeHeaders: ["set-auth-token"] }))
+  .onError((err, c) => {
+    const msg = err?.message ?? '';
+    if (msg.includes('JSON') || msg.includes('json')) {
+      return c.json({ error: 'Richiesta non valida' }, 400);
+    }
+    console.error('[CoachBoard API] Errore non gestito:', err);
+    return c.json({ error: 'Errore interno del server. Riprova tra qualche secondo.' }, 500);
+  })
+  .notFound((c) => c.json({ error: 'Risorsa non trovata' }, 404))
   .get('/ping', (c) => c.json({ message: `Pong! ${Date.now()}` }, 200))
   .get('/health', (c) => c.json({ status: 'ok' }, 200))
 
@@ -2255,7 +2264,11 @@ const app = new Hono()
     const userId = c.get('userId');
     const all = await db.select().from(matches).where(eq(matches.userId, userId));
     all.sort((a, b) => (a.date < b.date ? 1 : -1));
-    return c.json(all, 200);
+    return c.json(all.map(m => ({
+      ...m,
+      substitutions: safeParseJSON(m.substitutions),
+      cards: safeParseJSON(m.cards),
+    })), 200);
   })
   .get('/matches/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -2309,6 +2322,8 @@ const app = new Hono()
       competition: body.competition ?? null,
       formation: body.formation ?? null,
       notes: body.notes ?? null,
+      meetingTime: body.meetingTime ?? null,
+      meetingPlace: body.meetingPlace ?? null,
       goalsFor: body.goalsFor ?? null,
       goalsAgainst: body.goalsAgainst ?? null,
       createdAt: Date.now(),
