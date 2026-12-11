@@ -815,6 +815,7 @@ export default function TacticalScreen() {
       {
         teamName: team?.name || "MisterProLab",
         logoUrl: team?.logoUri,
+        accentColor: team?.color ?? null,
         title: currentBoardName || t("Campo Tattico", "Tactical Board"),
       },
       { boardName: currentBoardName || undefined, svgContent }
