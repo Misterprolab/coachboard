@@ -348,11 +348,11 @@ export async function patchLineup(matchId: string, entries: { playerId: string; 
   }
 }
 
-export async function addLineupPlayer(matchId: string, playerId: string, data: { positionRole?: string | null; jerseyNumber?: number | null }) {
+export async function addLineupPlayer(matchId: string, playerId: string, data: { positionRole?: string | null; roleManual?: boolean; jerseyNumber?: number | null }) {
   const rows = await db.select().from(matchLineup).where(eq(matchLineup.matchId, matchId));
   const existing = rows.find((r: any) => r.playerId === playerId);
   if (existing) return existing;
-  const row = { id: uid(), matchId, playerId, positionRole: data.positionRole ?? null, jerseyNumber: data.jerseyNumber ?? null, order: rows.length };
+  const row = { id: uid(), matchId, playerId, positionRole: data.positionRole ?? null, roleManual: data.roleManual ?? false, jerseyNumber: data.jerseyNumber ?? null, order: rows.length };
   await db.insert(matchLineup).values(row);
   return row;
 }
