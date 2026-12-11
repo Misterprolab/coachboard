@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from "hono/cors";
 import { db } from './database';
-import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites } from './database/schema';
+import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi } from './database/schema';
 import { eq, inArray, and, isNull, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
@@ -322,6 +322,211 @@ async function computeSessionDuration(sessionId: string): Promise<number> {
   return items.reduce((sum, i) => sum + (i.customDuration ?? byId.get(i.exerciseId) ?? 0), 0);
 }
 
+
+// ─── FASE 3: COMANDI PARTITA — struttura fissa (scheda di Giacomo) ───────────
+// Le chiavi e l'ordine rispecchiano la scheda cartacea "Comandi Partita".
+// Semantica: più giocatori nella stessa riga = TUTTI svolgono quel compito
+// (a video uniti da "/"); lo stesso giocatore può stare in due compiti della
+// stessa situazione (scelta situazionale): nessuna validazione lo blocca.
+const COMANDI_STRUCTURE: { key: string; title: string; rows: { key: string; label: string }[] }[] = [
+  { key: 'corner_off', title: "Calci d'angolo — Offensivi", rows: [
+    { key: 'batte_dx', label: 'Batte da DX' }, { key: 'batte_sx', label: 'Batte da SX' },
+    { key: 'treno', label: 'Treno' }, { key: 'secondo_palo', label: 'Secondo palo' },
+    { key: 'limite', label: 'Limite' }, { key: 'blocco', label: 'Blocco' },
+    { key: 'scambio', label: 'Scambio' }, { key: 'si_libera', label: 'Si libera' },
+    { key: 'dietro_copertura', label: 'Dietro / Copertura' },
+  ]},
+  { key: 'corner_def', title: "Calci d'angolo — Difensivi", rows: [
+    { key: 'zona1', label: 'Zona 1' }, { key: 'zona_centro', label: 'Zona centro' },
+    { key: 'zona2', label: 'Zona 2' }, { key: 'cerca_palla', label: 'Cerca palla' },
+    { key: 'marcatura_uomo', label: 'Marcatura uomo' }, { key: 'corto', label: 'Corto' },
+    { key: 'limite', label: 'Limite' }, { key: 'palo', label: 'Palo' }, { key: 'alto', label: 'Alto' },
+  ]},
+  { key: 'pun_lat', title: 'Punizioni laterali / 3-4', rows: [
+    { key: 'batte_dx', label: 'Batte da DX' }, { key: 'batte_sx', label: 'Batte da SX' },
+    { key: 'attacco_area', label: 'Attacco area' }, { key: 'limite', label: 'Limite' },
+    { key: 'dietro_copertura', label: 'Dietro / Copertura' },
+  ]},
+  { key: 'pun_tiro', title: 'Punizione zona tiro', rows: [
+    { key: 'battitore', label: 'Battitore' }, { key: 'disturba_barriera', label: 'Disturba barriera' },
+    { key: 'attacco_laterale', label: 'Attacco laterale' },
+  ]},
+  { key: 'rigoristi', title: 'Rigoristi', rows: [
+    { key: 'rig1', label: 'Rigorista 1' }, { key: 'rig2', label: 'Rigorista 2' }, { key: 'rig3', label: 'Rigorista 3' },
+  ]},
+  { key: 'barriera', title: 'Barriera', rows: [
+    { key: 'bar1', label: 'Barriera 1' }, { key: 'bar2', label: 'Barriera 2' }, { key: 'bar3', label: 'Barriera 3' },
+    { key: 'bar4', label: 'Barriera 4' }, { key: 'bar5', label: 'Barriera 5' }, { key: 'rimane_alto', label: 'Rimane alto' },
+  ]},
+];
+const COMANDI_ROW_KEYS = new Set<string>();
+for (const sec of COMANDI_STRUCTURE) for (const r of sec.rows) COMANDI_ROW_KEYS.add(`${sec.key}.${r.key}`);
+
+function validateComandiPayload(body: any, convoked: Set<string>): { assignments: Record<string, string[]>; rowNotes: Record<string, string>; matchNotes: string | null } | string {
+  if (!body || typeof body !== 'object') return 'Comandi partita non validi';
+  const rawA = body.assignments ?? {};
+  const rawN = body.rowNotes ?? {};
+  if (typeof rawA !== 'object' || Array.isArray(rawA)) return 'Assegnazioni non valide';
+  if (typeof rawN !== 'object' || Array.isArray(rawN)) return 'Note non valide';
+  const assignments: Record<string, string[]> = {};
+  for (const [key, val] of Object.entries(rawA)) {
+    if (!COMANDI_ROW_KEYS.has(key)) return `Riga comandi sconosciuta: ${key}`;
+    if (!Array.isArray(val)) return 'Assegnazione non valida: serve un elenco di giocatori';
+    if (val.length > 25) return 'Troppi giocatori in una sola riga';
+    const ids: string[] = [];
+    for (const pid of val) {
+      if (typeof pid !== 'string' || !convoked.has(pid)) return 'I comandi partita possono riguardare solo giocatori convocati';
+      if (!ids.includes(pid)) ids.push(pid);
+    }
+    if (ids.length > 0) assignments[key] = ids;
+  }
+  const rowNotes: Record<string, string> = {};
+  for (const [key, val] of Object.entries(rawN)) {
+    if (!COMANDI_ROW_KEYS.has(key)) return `Riga comandi sconosciuta: ${key}`;
+    const v = optStr(val, MAX_MEDIUM);
+    if (v === undefined) return 'Nota troppo lunga';
+    if (v) rowNotes[key] = v;
+  }
+  const matchNotes = optStr(body.matchNotes, 4000);
+  if (matchNotes === undefined) return 'Note partita troppo lunghe';
+  return { assignments, rowNotes, matchNotes };
+}
+function comandiToJson(row: any) {
+  if (!row) return { assignments: {}, rowNotes: {}, matchNotes: null, updatedAt: null };
+  return {
+    assignments: safeParseJSON(row.assignments, {}),
+    rowNotes: safeParseJSON(row.rowNotes, {}),
+    matchNotes: row.matchNotes ?? null,
+    updatedAt: row.updatedAt ?? null,
+  };
+}
+async function getComandiRow(matchId: string) {
+  const [row] = await db.select().from(matchComandi).where(eq(matchComandi.matchId, matchId));
+  return row ?? null;
+}
+
+// ─── FASE 3: copia dalla scorsa partita ──────────────────────────────────────
+// Duplica convocazioni (con numeri), formazione completa (ruoli, posizioni,
+// specialisti e ordini), modulo e comandi partita dalla partita sorgente.
+// I giocatori non più in rosa vengono saltati; i voti NON si copiano.
+async function buildCopyOps(sourceMatchId: string, targetMatchId: string, userId: string): Promise<{ ops: any[]; summary: any } | string> {
+  const roster = await db.select().from(players).where(eq(players.userId, userId));
+  const rosterIds = new Set(roster.map(r => r.id));
+  const rosterById = new Map(roster.map(r => [r.id, r]));
+  const srcConvs = await db.select().from(matchConvocations).where(eq(matchConvocations.matchId, sourceMatchId));
+  const srcLineup = (await db.select().from(matchLineup).where(eq(matchLineup.matchId, sourceMatchId))).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const srcComandi = await getComandiRow(sourceMatchId);
+  const convs = srcConvs.filter(cv => rosterIds.has(cv.playerId));
+  const convokedIds = new Set(convs.map(cv => cv.playerId));
+  const lineup = srcLineup.filter(l => convokedIds.has(l.playerId)).slice(0, 11);
+  // Numeri: quello della partita sorgente, altrimenti il numero di rosa.
+  const jerseyOf = (pid: string, srcJersey: number | null | undefined) => srcJersey ?? rosterById.get(pid)?.number ?? null;
+  const usedJerseys = new Set<number>();
+  const convRows = convs.map(cv => {
+    let j = jerseyOf(cv.playerId, cv.jerseyNumber);
+    if (j != null && usedJerseys.has(j)) j = null; // duplicato: meglio vuoto che errore
+    if (j != null) usedJerseys.add(j);
+    return { id: randomUUID(), matchId: targetMatchId, playerId: cv.playerId, jerseyNumber: j, rating: null };
+  });
+  const convJersey = new Map(convRows.map(r => [r.playerId, r.jerseyNumber]));
+  const lineupRows = lineup.map((l, i) => ({
+    id: randomUUID(), matchId: targetMatchId, playerId: l.playerId,
+    positionRole: l.positionRole, jerseyNumber: convJersey.get(l.playerId) ?? l.jerseyNumber ?? null,
+    isCaptain: !!l.isCaptain, isViceCaptain: !!l.isViceCaptain,
+    isFreekickTaker: !!l.isFreekickTaker, isCornerTaker: !!l.isCornerTaker,
+    isPenaltyTaker: !!l.isPenaltyTaker, isWallPlayer: !!l.isWallPlayer,
+    wallOrder: l.wallOrder, cornerOrder: l.cornerOrder, freekickOrder: l.freekickOrder, penaltyOrder: l.penaltyOrder,
+    posX: l.posX, posY: l.posY, order: i,
+  }));
+  const ops: any[] = [
+    db.delete(matchConvocations).where(eq(matchConvocations.matchId, targetMatchId)),
+    db.delete(matchLineup).where(eq(matchLineup.matchId, targetMatchId)),
+    db.delete(matchComandi).where(eq(matchComandi.matchId, targetMatchId)),
+  ];
+  if (convRows.length > 0) ops.push(db.insert(matchConvocations).values(convRows));
+  if (lineupRows.length > 0) ops.push(db.insert(matchLineup).values(lineupRows));
+  let comandiCopied = 0;
+  if (srcComandi) {
+    const a = safeParseJSON(srcComandi.assignments, {});
+    const filtered: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(a)) {
+      if (!COMANDI_ROW_KEYS.has(k) || !Array.isArray(v)) continue;
+      const ids = (v as any[]).filter((pid: any) => typeof pid === 'string' && convokedIds.has(pid));
+      if (ids.length > 0) { filtered[k] = ids; comandiCopied += ids.length; }
+    }
+    ops.push(db.insert(matchComandi).values({
+      id: randomUUID(), matchId: targetMatchId,
+      assignments: JSON.stringify(filtered), rowNotes: srcComandi.rowNotes ?? '{}',
+      matchNotes: srcComandi.matchNotes ?? null, updatedAt: Date.now(),
+    }));
+  }
+  const [srcMatch] = await db.select().from(matches).where(eq(matches.id, sourceMatchId));
+  if (srcMatch?.formation) ops.push(db.update(matches).set({ formation: srcMatch.formation }).where(eq(matches.id, targetMatchId)));
+  return { ops, summary: { convocati: convRows.length, titolari: lineupRows.length, comandiAssegnazioni: comandiCopied, formation: srcMatch?.formation ?? null, sourceOpponent: srcMatch?.opponent ?? null, sourceDate: srcMatch?.date ?? null } };
+}
+async function findPreviousMatch(userId: string, excludeId: string) {
+  const all = await db.select().from(matches).where(eq(matches.userId, userId));
+  const others = all.filter(m => m.id !== excludeId);
+  others.sort((a, b) => (a.date === b.date ? (b.createdAt - a.createdAt) : (a.date < b.date ? 1 : -1)));
+  return others[0] ?? null;
+}
+
+// ─── FASE 3: import rosa (incolla elenco / CSV) ──────────────────────────────
+const ROLE_ALIASES: Record<string, string> = {
+  por: 'portiere', portiere: 'portiere', gk: 'portiere', pt: 'portiere',
+  dif: 'difensore', difensore: 'difensore', dc: 'difensore', ds: 'difensore', dd: 'difensore', ts: 'difensore', td: 'difensore', def: 'difensore',
+  cen: 'centrocampista', centrocampista: 'centrocampista', cc: 'centrocampista', med: 'centrocampista', mezzala: 'centrocampista', regista: 'centrocampista', mid: 'centrocampista',
+  att: 'attaccante', attaccante: 'attaccante', pc: 'attaccante', ala: 'attaccante', punta: 'attaccante', fwd: 'attaccante', st: 'attaccante',
+};
+function normalizeNameKey(n: string): string {
+  return n.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+}
+function parseRosterLine(raw: string): { name: string; number: number | null; role: string } | null {
+  let line = raw.trim();
+  if (!line) return null;
+  // CSV con separatori , ; o tab
+  if (/[,;\t]/.test(line)) {
+    const parts = line.split(/[,;\t]/).map(x => x.trim()).filter(x => x !== '');
+    let name = '', number: number | null = null, role = 'centrocampista';
+    for (const part of parts) {
+      const low = part.toLowerCase();
+      if (/^\d{1,2}$/.test(part)) { const n = Number(part); if (n >= 1 && n <= 99) number = n; continue; }
+      if (ROLE_ALIASES[low]) { role = ROLE_ALIASES[low]; continue; }
+      const numIn = part.match(/^(\d{1,2})\s+(.+)$/) ?? part.match(/^(.+?)\s+(\d{1,2})$/);
+      if (numIn && !name) { const n = Number(numIn[1].length <= 2 && /^\d+$/.test(numIn[1]) ? numIn[1] : numIn[2]); const nm = /^\d+$/.test(numIn[1]) ? numIn[2] : numIn[1]; if (n >= 1 && n <= 99) number = n; name = nm.trim(); continue; }
+      if (!name) name = part;
+    }
+    return name ? { name: name.slice(0, 100), number, role } : null;
+  }
+  // Formato libero: "10 Rossi Mario ATT" / "Rossi Mario 10" / "Rossi Mario - ATT"
+  line = line.replace(/\s*[-–]\s*/g, ' ');
+  const tokens = line.split(/\s+/).filter(Boolean);
+  let number: number | null = null, role = 'centrocampista';
+  const nameTokens: string[] = [];
+  for (const tok of tokens) {
+    const low = tok.toLowerCase().replace(/[^a-zàèéìòù]/gi, '');
+    if (/^\d{1,2}$/.test(tok) && number == null) { const n = Number(tok); if (n >= 1 && n <= 99) { number = n; continue; } }
+    if (ROLE_ALIASES[low] && low.length >= 2) { role = ROLE_ALIASES[low]; continue; }
+    nameTokens.push(tok);
+  }
+  const name = nameTokens.join(' ').trim();
+  return name ? { name: name.slice(0, 100), number, role } : null;
+}
+function parseRosterText(text: string): { name: string; number: number | null; role: string }[] {
+  const lines = text.split(/\r?\n/);
+  const out: { name: string; number: number | null; role: string }[] = [];
+  for (const raw of lines) {
+    const low = raw.trim().toLowerCase();
+    if (!low) continue;
+    // Intestazione CSV: salta la riga con nomi di colonna
+    if (/(nome|name|cognome)/.test(low) && /(numero|number|ruolo|role|maglia)/.test(low)) continue;
+    const parsed = parseRosterLine(raw);
+    if (parsed) out.push(parsed);
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
 // ─── MIGRATIONS ───────────────────────────────────────────────────────────────
 async function runMigrations() {
   try {
@@ -370,6 +575,11 @@ async function runMigrations() {
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS tactical_schemes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_id TEXT, name TEXT NOT NULL, formation TEXT, field_type TEXT NOT NULL DEFAULT 'full', favorite INTEGER DEFAULT 0, category TEXT, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); } catch (_) {}
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS exercise_favorites (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, exercise_id TEXT NOT NULL, created_at INTEGER NOT NULL)`); } catch (_) {}
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_favorites_user_ex ON exercise_favorites(user_id, exercise_id)`); } catch (_) {}
+  // ─── Fase 3: presenze allenamento + comandi partita ───
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS session_attendance (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, player_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'present', updated_at INTEGER NOT NULL)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_session_player ON session_attendance(session_id, player_id)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS match_comandi (id TEXT PRIMARY KEY, match_id TEXT NOT NULL, assignments TEXT NOT NULL DEFAULT '{}', row_notes TEXT NOT NULL DEFAULT '{}', match_notes TEXT, updated_at INTEGER NOT NULL)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_comandi_match ON match_comandi(match_id)`); } catch (_) {}
   try {
     const sa = getAdminEmails()[0];
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
@@ -2391,7 +2601,14 @@ const app = new Hono()
       dateOfBirth, foot, photoUrl, notes, createdAt: Date.now(),
     };
     await db.insert(players).values(player);
-    return c.json(player, 201);
+    let numberWarning: string | null = null;
+    if (number != null) {
+      const dup = await db.select({ id: players.id, name: players.name }).from(players)
+        .where(and(eq(players.userId, userId), eq(players.number, number)));
+      const other = dup.find(d => d.id !== player.id);
+      if (other) numberWarning = `Attenzione: il numero ${number} è già assegnato a ${other.name} in rosa.`;
+    }
+    return c.json({ ...player, numberWarning }, 201);
   })
   .put('/players/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -2417,7 +2634,15 @@ const app = new Hono()
     }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessuna modifica da salvare' }, 400);
     await db.update(players).set(patch).where(eq(players.id, id));
-    return c.json({ success: true }, 200);
+    let numberWarning: string | null = null;
+    const finalNumber = 'number' in patch ? patch.number : existing.number;
+    if (finalNumber != null) {
+      const dup = await db.select({ id: players.id, name: players.name }).from(players)
+        .where(and(eq(players.userId, userId), eq(players.number, finalNumber)));
+      const other = dup.find(d => d.id !== id);
+      if (other) numberWarning = `Attenzione: il numero ${finalNumber} è già assegnato a ${other.name} in rosa.`;
+    }
+    return c.json({ success: true, numberWarning }, 200);
   })
   .get('/players/:id/stats', authMiddleware, async (c) => {
     const playerId = c.req.param('id');
@@ -2510,7 +2735,23 @@ const app = new Hono()
     const avgRating = ratingsWithValue.length > 0
       ? Math.round((ratingsWithValue.reduce((sum, cv) => sum + (cv.rating as number), 0) / ratingsWithValue.length) * 100) / 100
       : null;
+    // Fase 3: presenze agli allenamenti
+    const mySessions = await db.select().from(sessions).where(eq(sessions.userId, userId));
+    const heldSessions = mySessions.filter(ss => ss.date <= today);
+    const attRows = heldSessions.length > 0
+      ? await db.select().from(sessionAttendance).where(and(eq(sessionAttendance.playerId, playerId), inArray(sessionAttendance.sessionId, heldSessions.map(x => x.id))))
+      : [];
+    const attPresent = attRows.filter(r => r.status === 'present').length;
+    const attAbsent = attRows.filter(r => r.status === 'absent').length;
+    const attExcused = attRows.filter(r => r.status === 'excused').length;
+    const attTracked = attRows.length;
+    const attendance = {
+      sessionsHeld: heldSessions.length, tracked: attTracked,
+      present: attPresent, absent: attAbsent, excused: attExcused,
+      percent: attTracked > 0 ? Math.round((attPresent / attTracked) * 100) : null,
+    };
     return c.json({
+      attendance,
       convocazioni, convocazioniFuture, titolare, subentrato, presenze, panchina,
       minutesTotal, goalsScored, assists, cleanSheets,
       yellowCards, redCards, injuries, wins, draws, losses,
@@ -2567,6 +2808,7 @@ const app = new Hono()
     await db.batch([
       db.delete(matchConvocations).where(eq(matchConvocations.playerId, id)),
       db.delete(matchLineup).where(eq(matchLineup.playerId, id)),
+      db.delete(sessionAttendance).where(eq(sessionAttendance.playerId, id)),
       db.update(matchGoals).set({ playerId: null }).where(eq(matchGoals.playerId, id)),
       db.delete(players).where(eq(players.id, id)),
     ] as any);
@@ -2775,6 +3017,7 @@ const app = new Hono()
     if (!existing) return c.json({ error: 'Seduta non trovata' }, 404);
     await db.batch([
       db.delete(sessionExercises).where(eq(sessionExercises.sessionId, id)),
+      db.delete(sessionAttendance).where(eq(sessionAttendance.sessionId, id)),
       db.delete(sessions).where(eq(sessions.id, id)),
     ] as any);
     return c.json({ success: true }, 200);
@@ -2909,6 +3152,7 @@ const app = new Hono()
     const convocations = await db.select().from(matchConvocations).where(eq(matchConvocations.matchId, id));
     const lineup = (await db.select().from(matchLineup).where(eq(matchLineup.matchId, id))).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const goals = await db.select().from(matchGoals).where(eq(matchGoals.matchId, id));
+    const comandi = comandiToJson(await getComandiRow(id));
 
     const allPlayerIds = [...new Set([
       ...convocations.map(c => c.playerId),
@@ -2934,6 +3178,7 @@ const app = new Hono()
         ...l,
         player: playerDetails.find(p => p.id === l.playerId),
       })),
+      comandi,
       goals: goals.map(g => ({
         ...g,
         player: g.playerId ? playerDetails.find(p => p.id === g.playerId) : null,
@@ -2972,6 +3217,24 @@ const app = new Hono()
       competition, formation, notes, meetingTime, meetingPlace, goalsFor, goalsAgainst, matchDuration,
       createdAt: Date.now(),
     };
+    // Fase 3: "Copia dalla scorsa partita" già alla creazione.
+    let copySummary: any = null;
+    if (body.copyFromPrevious === true || (typeof body.copyFromMatchId === 'string' && body.copyFromMatchId)) {
+      let source: any = null;
+      if (typeof body.copyFromMatchId === 'string' && body.copyFromMatchId) {
+        source = await getOwnedMatch(body.copyFromMatchId, userId);
+        if (!source) return c.json({ error: 'Partita di origine non trovata' }, 404);
+      } else {
+        source = await findPreviousMatch(userId, match.id);
+      }
+      if (source) {
+        const built = await buildCopyOps(source.id, match.id, userId);
+        if (typeof built === 'string') return c.json({ error: built }, 400);
+        await db.batch([db.insert(matches).values(match), ...built.ops] as any);
+        copySummary = { fromMatchId: source.id, ...built.summary };
+        return c.json({ ...match, formation: built.summary.formation ?? match.formation, copied: copySummary }, 201);
+      }
+    }
     await db.insert(matches).values(match);
     return c.json(match, 201);
   })
@@ -3018,6 +3281,7 @@ const app = new Hono()
       db.delete(matchGoals).where(eq(matchGoals.matchId, id)),
       db.delete(matchLineup).where(eq(matchLineup.matchId, id)),
       db.delete(matchConvocations).where(eq(matchConvocations.matchId, id)),
+      db.delete(matchComandi).where(eq(matchComandi.matchId, id)),
       db.delete(matches).where(eq(matches.id, id)),
     ] as any);
     return c.json({ success: true }, 200);
@@ -3041,8 +3305,15 @@ const app = new Hono()
     const jerseyNumbers: Record<string, any> = (body.jerseyNumbers && typeof body.jerseyNumbers === 'object') ? body.jerseyNumbers : {};
     const jerseyByPlayer = new Map<string, number | null>();
     const usedJerseys = new Map<number, string>();
+    const rosterForJersey = playerIds.length > 0
+      ? await db.select({ id: players.id, number: players.number }).from(players)
+          .where(and(eq(players.userId, match.userId), inArray(players.id, playerIds)))
+      : [];
+    const defaultJersey = new Map(rosterForJersey.map(r => [r.id, r.number]));
     for (const pid of playerIds) {
-      const v = optInt(jerseyNumbers[pid], 1, 99);
+      // Chiave assente = usa il numero di rosa; chiave presente ma vuota = nessun numero.
+      const rawJersey = pid in jerseyNumbers ? jerseyNumbers[pid] : (defaultJersey.get(pid) ?? null);
+      const v = optInt(rawJersey, 1, 99);
       if (v === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400);
       if (v != null) {
         if (usedJerseys.has(v)) return c.json({ error: `Numero di maglia duplicato: ${v}. Ogni convocato deve avere un numero diverso.` }, 400);
@@ -3397,6 +3668,192 @@ const app = new Hono()
     }
     await db.batch(ops as any);
     return c.json({ success: true }, 200);
+  })
+  // ─── FASE 3: COPIA DALLA SCORSA PARTITA ─────────────────────────────────────
+  .get('/matches/:id/previous-candidate', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const match = await getOwnedMatch(id, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const prev = await findPreviousMatch(match.userId, id);
+    if (!prev) return c.json({ previous: null }, 200);
+    const convs = await db.select().from(matchConvocations).where(eq(matchConvocations.matchId, prev.id));
+    const lineup = await db.select().from(matchLineup).where(eq(matchLineup.matchId, prev.id));
+    return c.json({ previous: { id: prev.id, opponent: prev.opponent, date: prev.date, formation: prev.formation ?? null, convocati: convs.length, titolari: lineup.length } }, 200);
+  })
+  .post('/matches/:id/copy-from-previous', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const match = await getOwnedMatch(id, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => ({} as any));
+    let source: any = null;
+    if (body && typeof body.fromMatchId === 'string' && body.fromMatchId) {
+      if (body.fromMatchId === id) return c.json({ error: 'Non puoi copiare una partita su se stessa' }, 400);
+      source = await getOwnedMatch(body.fromMatchId, match.userId);
+      if (!source) return c.json({ error: 'Partita di origine non trovata' }, 404);
+    } else {
+      source = await findPreviousMatch(match.userId, id);
+      if (!source) return c.json({ error: 'Nessuna partita precedente da cui copiare' }, 400);
+    }
+    const built = await buildCopyOps(source.id, id, match.userId);
+    if (typeof built === 'string') return c.json({ error: built }, 400);
+    await db.batch(built.ops as any);
+    return c.json({ success: true, fromMatchId: source.id, ...built.summary }, 200);
+  })
+
+  // ─── FASE 3: COMANDI PARTITA ────────────────────────────────────────────────
+  .get('/comandi-structure', authMiddleware, async (c) => c.json({ structure: COMANDI_STRUCTURE }, 200))
+  .get('/matches/:id/comandi', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const match = await getOwnedMatch(id, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    return c.json(comandiToJson(await getComandiRow(id)), 200);
+  })
+  .put('/matches/:id/comandi', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const match = await getOwnedMatch(id, c.get('userId'));
+    if (!match) return c.json({ error: 'Partita non trovata' }, 404);
+    const body = await c.req.json().catch(() => null);
+    const convoked = await getConvokedIds(id);
+    const validated = validateComandiPayload(body, convoked);
+    if (typeof validated === 'string') return c.json({ error: validated }, 400);
+    const existing = await getComandiRow(id);
+    const row = {
+      id: existing?.id ?? randomUUID(), matchId: id,
+      assignments: JSON.stringify(validated.assignments),
+      rowNotes: JSON.stringify(validated.rowNotes),
+      matchNotes: validated.matchNotes, updatedAt: Date.now(),
+    };
+    if (existing) await db.update(matchComandi).set(row).where(eq(matchComandi.id, existing.id));
+    else await db.insert(matchComandi).values(row);
+    return c.json({ success: true, ...comandiToJson(row) }, 200);
+  })
+
+  // ─── FASE 3: PRESENZE ALLENAMENTO ───────────────────────────────────────────
+  .get('/sessions/:id/attendance', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const session = await getOwnedSession(id, c.get('userId'));
+    if (!session) return c.json({ error: 'Seduta non trovata' }, 404);
+    const rows = await db.select().from(sessionAttendance).where(eq(sessionAttendance.sessionId, id));
+    const roster = await db.select({ id: players.id, name: players.name, number: players.number, role: players.role }).from(players).where(eq(players.userId, session.userId));
+    const byPlayer = new Map(rows.map(r => [r.playerId, r.status]));
+    return c.json({
+      sessionId: id,
+      entries: roster.map(pl => ({ playerId: pl.id, name: pl.name, number: pl.number, role: pl.role, status: byPlayer.get(pl.id) ?? null })),
+    }, 200);
+  })
+  .put('/sessions/:id/attendance', authMiddleware, async (c) => {
+    const id = c.req.param('id');
+    const session = await getOwnedSession(id, c.get('userId'));
+    if (!session) return c.json({ error: 'Seduta non trovata' }, 404);
+    const body = await c.req.json().catch(() => null); // { entries: [{playerId, status|null}] }
+    if (!body || !Array.isArray(body.entries)) return c.json({ error: 'Presenze non valide' }, 400);
+    if (body.entries.length > 200) return c.json({ error: 'Troppe presenze in una sola richiesta' }, 400);
+    const rosterIds = new Set((await db.select({ id: players.id }).from(players).where(eq(players.userId, session.userId))).map(r => r.id));
+    const seen = new Set<string>();
+    for (const e of body.entries) {
+      if (!e || typeof e.playerId !== 'string' || !rosterIds.has(e.playerId)) return c.json({ error: 'Un giocatore indicato non fa parte della tua rosa' }, 400);
+      if (seen.has(e.playerId)) return c.json({ error: 'Un giocatore compare due volte nelle presenze' }, 400);
+      seen.add(e.playerId);
+      if (e.status != null && !['present', 'absent', 'excused'].includes(e.status)) return c.json({ error: 'Stato presenza non valido (presente/assente/giustificato)' }, 400);
+    }
+    const existing = await db.select().from(sessionAttendance).where(eq(sessionAttendance.sessionId, id));
+    const byPlayer = new Map(existing.map(r => [r.playerId, r]));
+    const ops: any[] = [];
+    for (const e of body.entries) {
+      const cur = byPlayer.get(e.playerId);
+      if (e.status == null) { if (cur) ops.push(db.delete(sessionAttendance).where(eq(sessionAttendance.id, cur.id))); }
+      else if (cur) { if (cur.status !== e.status) ops.push(db.update(sessionAttendance).set({ status: e.status, updatedAt: Date.now() }).where(eq(sessionAttendance.id, cur.id))); }
+      else ops.push(db.insert(sessionAttendance).values({ id: randomUUID(), sessionId: id, playerId: e.playerId, status: e.status, updatedAt: Date.now() }));
+    }
+    if (ops.length > 0) await db.batch(ops as any);
+    return c.json({ success: true, updated: ops.length }, 200);
+  })
+  .get('/stats/attendance', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const today = todayStr();
+    const held = (await db.select().from(sessions).where(eq(sessions.userId, userId))).filter(ss => ss.date <= today);
+    const roster = await db.select().from(players).where(eq(players.userId, userId));
+    const rows = held.length > 0 ? await db.select().from(sessionAttendance).where(inArray(sessionAttendance.sessionId, held.map(x => x.id))) : [];
+    const list = roster.map(pl => {
+      const mine = rows.filter(r => r.playerId === pl.id);
+      const present = mine.filter(r => r.status === 'present').length;
+      const absent = mine.filter(r => r.status === 'absent').length;
+      const excused = mine.filter(r => r.status === 'excused').length;
+      const tracked = mine.length;
+      return { playerId: pl.id, name: pl.name, number: pl.number, role: pl.role, present, absent, excused, tracked, percent: tracked > 0 ? Math.round((present / tracked) * 100) : null };
+    }).sort((a, b) => (b.percent ?? -1) - (a.percent ?? -1) || b.present - a.present);
+    const totalTracked = rows.length;
+    const totalPresent = rows.filter(r => r.status === 'present').length;
+    return c.json({
+      sessionsHeld: held.length,
+      squadPercent: totalTracked > 0 ? Math.round((totalPresent / totalTracked) * 100) : null,
+      players: list,
+    }, 200);
+  })
+
+  // ─── FASE 3: IMPORT ROSA ────────────────────────────────────────────────────
+  .post('/players/import/preview', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => null); // { text } oppure { rows }
+    if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
+    let parsed: { name: string; number: number | null; role: string }[] = [];
+    if (typeof body.text === 'string') {
+      if (body.text.length > 100_000) return c.json({ error: 'Elenco troppo lungo' }, 400);
+      parsed = parseRosterText(body.text);
+    } else if (Array.isArray(body.rows)) {
+      if (body.rows.length > 200) return c.json({ error: 'Troppi giocatori in un solo import (massimo 200)' }, 400);
+      for (const r of body.rows) {
+        const name = reqStr(r?.name, MAX_SHORT);
+        if (!name) return c.json({ error: 'Un giocatore importato non ha un nome valido' }, 400);
+        const number = optInt(r?.number, 1, 99);
+        if (number === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400);
+        const role = typeof r?.role === 'string' && ROLE_ALIASES[r.role.toLowerCase()] ? ROLE_ALIASES[r.role.toLowerCase()] : (reqStr(r?.role, 50) ?? 'centrocampista');
+        parsed.push({ name, number, role });
+      }
+    } else return c.json({ error: 'Incolla un elenco o carica un file CSV' }, 400);
+    if (parsed.length === 0) return c.json({ error: 'Nessun giocatore riconosciuto nell\'elenco' }, 400);
+    const roster = await db.select().from(players).where(eq(players.userId, userId));
+    const existingNames = new Map(roster.map(r => [normalizeNameKey(r.name), r]));
+    const existingNumbers = new Map(roster.filter(r => r.number != null).map(r => [r.number as number, r]));
+    const seenNames = new Set<string>(); const seenNumbers = new Map<number, string>();
+    const rows = parsed.map(pr => {
+      const key = normalizeNameKey(pr.name);
+      const dupExisting = existingNames.get(key);
+      const dupInList = seenNames.has(key);
+      seenNames.add(key);
+      let numberWarning: string | null = null;
+      if (pr.number != null) {
+        const exN = existingNumbers.get(pr.number);
+        if (exN && normalizeNameKey(exN.name) !== key) numberWarning = `Numero ${pr.number} già usato da ${exN.name}`;
+        else if (seenNumbers.has(pr.number)) numberWarning = `Numero ${pr.number} ripetuto nell\'elenco (${seenNumbers.get(pr.number)})`;
+        else seenNumbers.set(pr.number, pr.name);
+      }
+      return { ...pr, duplicate: dupExisting ? 'existing' : dupInList ? 'in-list' : null, numberWarning };
+    });
+    return c.json({ rows, total: rows.length, duplicates: rows.filter(r => r.duplicate).length }, 200);
+  })
+  .post('/players/import', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => null); // { rows: [{name, number, role}] }
+    if (!body || !Array.isArray(body.rows) || body.rows.length === 0) return c.json({ error: 'Nessun giocatore da importare' }, 400);
+    if (body.rows.length > 200) return c.json({ error: 'Troppi giocatori in un solo import (massimo 200)' }, 400);
+    const roster = await db.select().from(players).where(eq(players.userId, userId));
+    const existingNames = new Set(roster.map(r => normalizeNameKey(r.name)));
+    const toInsert: any[] = []; const skipped: string[] = [];
+    const seen = new Set<string>();
+    for (const r of body.rows) {
+      const name = reqStr(r?.name, MAX_SHORT);
+      if (!name) return c.json({ error: 'Un giocatore importato non ha un nome valido' }, 400);
+      const number = optInt(r?.number, 1, 99);
+      if (number === undefined) return c.json({ error: 'Numero di maglia non valido: deve essere tra 1 e 99' }, 400);
+      const role = typeof r?.role === 'string' && ROLE_ALIASES[r.role.toLowerCase()] ? ROLE_ALIASES[r.role.toLowerCase()] : (reqStr(r?.role, 50) ?? 'centrocampista');
+      const key = normalizeNameKey(name);
+      if (existingNames.has(key) || seen.has(key)) { skipped.push(name); continue; }
+      seen.add(key);
+      toInsert.push({ id: randomUUID(), userId, name, number, role, subRole: null, secondaryRole: null, secondarySubRole: null, dateOfBirth: null, foot: null, photoUrl: null, notes: null, createdAt: Date.now() });
+    }
+    if (toInsert.length > 0) await db.insert(players).values(toInsert);
+    return c.json({ success: true, imported: toInsert.length, skipped }, 201);
   });
 
 export type AppType = typeof app;
