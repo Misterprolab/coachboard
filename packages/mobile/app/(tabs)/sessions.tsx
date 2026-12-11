@@ -12,6 +12,8 @@ import { getSessions, deleteSession as dbDeleteSession, getExercises, createSess
 import { SkeletonList } from "../../components/Skeleton";
 import { categoryColors, categoryLabels } from "../../lib/theme";
 import { showToast } from "../../lib/toastStore";
+import { DateField } from "../../components/DateTimeFields";
+import { formatDateIt } from "../../lib/dateUtils";
 
 type Session = {
   id: string;
@@ -27,8 +29,7 @@ type Session = {
 type Picked = { exerciseId: string; name: string; category: string; baseDuration: number; customDuration: number };
 
 function fmtDate(d: string) {
-  const [y, m, day] = (d ?? "").split("-");
-  return day ? `${day}/${m}/${y}` : d;
+  return formatDateIt(d);
 }
 
 export default function SessionsScreen() {
@@ -242,7 +243,7 @@ export default function SessionsScreen() {
             </View>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               <TextInput style={s.input} placeholder={t("Titolo seduta", "Session title")} placeholderTextColor={c.textDim} value={newTitle} onChangeText={setNewTitle} />
-              <TextInput style={s.input} placeholder={t("Data (AAAA-MM-GG)", "Date (YYYY-MM-DD)")} placeholderTextColor={c.textDim} value={newDate} onChangeText={setNewDate} />
+              <DateField value={newDate} onChange={setNewDate} />
               <TextInput style={[s.input, { height: 56, textAlignVertical: "top" }]} placeholder={t("Note opzionali...", "Optional notes...")} placeholderTextColor={c.textDim} value={newNotes} onChangeText={setNewNotes} multiline />
 
               <Text style={s.modalSection}>{t("Esercizi scelti", "Chosen exercises")} · {picked.length} · {pickedTotal} min</Text>
@@ -302,7 +303,7 @@ export default function SessionsScreen() {
           <View style={[s.modalBox, { borderRadius: 20, maxHeight: undefined }]}>
             <Text style={s.modalTitle}>{t("Duplica seduta", "Duplicate session")}</Text>
             <Text style={s.hint}>"{dupTarget?.title}" — {t("stessi esercizi e durate, nuova data.", "same exercises and durations, new date.")}</Text>
-            <TextInput style={[s.input, { marginTop: 12 }]} placeholder={t("Nuova data (AAAA-MM-GG)", "New date (YYYY-MM-DD)")} placeholderTextColor={c.textDim} value={dupDate} onChangeText={setDupDate} />
+            <View style={{ marginTop: 12 }}><DateField value={dupDate} onChange={setDupDate} /></View>
             {!!dupError && <Text style={s.errorTxt}>{dupError}</Text>}
             <View style={{ flexDirection: "row", gap: 10 }}>
               <TouchableOpacity style={s.cancelBtnFull} onPress={() => setDupTarget(null)}><Text style={s.cancelBtnTxt}>{t("Annulla", "Cancel")}</Text></TouchableOpacity>
@@ -323,7 +324,7 @@ function mkStyles(c: ThemeColors) {
     count: { fontSize: 13, color: c.textDim, fontWeight: '600', marginTop: 2 },
     newBtn: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: c.primary, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
     newBtnText: { color: "#fff", fontWeight: "800", fontSize: 13 },
-    list: { padding: 16, gap: 10 },
+    list: { padding: 16, gap: 10, maxWidth: 1100, width: "100%", alignSelf: "center" },
     empty: { alignItems: 'center', paddingTop: 60, gap: 10 },
     emptyText: { fontSize: 16, fontWeight: '700', color: c.textMuted },
     emptySub: { fontSize: 13, color: c.textDim, textAlign: 'center', paddingHorizontal: 24 },
