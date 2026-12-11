@@ -55,6 +55,12 @@ export async function updateExercise(id: string, data: any) {
 export async function deleteExercise(id: string) {
   await apiDelete(`/exercises/${id}`);
 }
+export async function setExerciseFavorite(id: string, favorite: boolean) {
+  return apiPost(`/exercises/${id}/favorite`, { favorite });
+}
+export async function duplicateExercise(id: string) {
+  return apiPost(`/exercises/${id}/duplicate`, {});
+}
 
 // ─── SESSIONS ────────────────────────────────────────────────────────────────
 export async function getSessions() {
@@ -86,6 +92,12 @@ export async function addExerciseToSession(sessionId: string, exerciseId: string
 }
 export async function removeExerciseFromSession(sessionId: string, exerciseId: string) {
   await apiDelete(`/sessions/${sessionId}/exercises/${exerciseId}`);
+}
+export async function setSessionExercises(sessionId: string, exercises: { exerciseId: string; customDuration?: number | null; notes?: string | null }[]) {
+  return apiPut(`/sessions/${sessionId}/exercises`, { exercises });
+}
+export async function duplicateSession(sessionId: string, opts?: { date?: string; title?: string }) {
+  return apiPost(`/sessions/${sessionId}/duplicate`, opts ?? {});
 }
 
 // ─── MATCHES ─────────────────────────────────────────────────────────────────
@@ -166,6 +178,7 @@ export async function addGoal(matchId: string, data: any) {
   await apiPut(`/matches/${matchId}/goals`, {
     goals: existing.map((g: any) => ({
       playerId: g.playerId ?? null,
+      assistPlayerId: g.assistPlayerId ?? null,
       minute: g.minute ?? null,
       type: g.type ?? "goal",
       notes: g.notes ?? null,
@@ -182,7 +195,7 @@ export async function removeGoal(goalId: string) {
 // ─── REPLACE ALL GOALS (atomic) ──────────────────────────────────────────────
 export async function replaceGoals(
   matchId: string,
-  goals: { playerId: string | null; minute: number | null; type: string; notes: string | null }[],
+  goals: { playerId: string | null; assistPlayerId?: string | null; minute: number | null; type: string; notes: string | null }[],
   goalsFor: number | null,
   goalsAgainst: number | null
 ) {
@@ -196,6 +209,26 @@ export async function replaceGoals(
 // ─── PLAYER STATS ─────────────────────────────────────────────────────────────
 export async function computePlayerStats(playerId: string) {
   return apiGet(`/players/${playerId}/stats`);
+}
+export async function getTopScorers() {
+  return apiGet("/stats/top-scorers");
+}
+
+// ─── SCHEMI TATTICI (server-side) ─────────────────────────────────────────────
+export async function getTacticalSchemes() {
+  return apiGet("/tactical-schemes");
+}
+export async function createTacticalScheme(data: any) {
+  return apiPost("/tactical-schemes", data);
+}
+export async function updateTacticalScheme(id: string, data: any) {
+  return apiPut(`/tactical-schemes/${id}`, data);
+}
+export async function deleteTacticalScheme(id: string) {
+  await apiDelete(`/tactical-schemes/${id}`);
+}
+export async function importTacticalSchemes(schemes: any[]) {
+  return apiPost("/tactical-schemes/import", { schemes });
 }
 
 // ─── SEASON RESET ─────────────────────────────────────────────────────────────
