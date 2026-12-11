@@ -12,6 +12,8 @@ import { ArrowLeft, Timer, Users, Barbell, Tag, Star, Plus, PencilSimple, Copy, 
 import { getExercises, getSessions, createSession, addExerciseToSession, setExerciseFavorite, duplicateExercise, updateExercise } from "../../lib/db/queries";
 import { SvgXml } from "react-native-svg";
 import { showToast } from "../../lib/toastStore";
+import { DateField } from "../../components/DateTimeFields";
+import { formatDateIt } from "../../lib/dateUtils";
 
 type Exercise = {
   id: string;
@@ -318,7 +320,7 @@ export default function ExerciseDetailScreen() {
                     <TouchableOpacity key={sess.id} style={s.sessRow} onPress={() => addToExisting(sess.id)} disabled={adding}>
                       <View style={{ flex: 1 }}>
                         <Text style={s.sessName} numberOfLines={1}>{sess.title}</Text>
-                        <Text style={s.materialText}>{sess.date} · {(sess.computedDuration ?? sess.duration ?? 0)} min</Text>
+                        <Text style={s.materialText}>{formatDateIt(sess.date)} · {(sess.computedDuration ?? sess.duration ?? 0)} min</Text>
                       </View>
                       {adding ? <ActivityIndicator size={14} color={c.primary} /> : <Plus color={c.primary} size={20} weight="bold" />}
                     </TouchableOpacity>
@@ -327,7 +329,7 @@ export default function ExerciseDetailScreen() {
             ) : (
               <View>
                 <TextInput style={s.input} placeholder={t("Titolo seduta", "Session title")} placeholderTextColor={c.textDim} value={newTitle} onChangeText={setNewTitle} />
-                <TextInput style={s.input} placeholder={t("Data (AAAA-MM-GG)", "Date (YYYY-MM-DD)")} placeholderTextColor={c.textDim} value={newDate} onChangeText={setNewDate} />
+                <DateField value={newDate} onChange={setNewDate} />
                 <TouchableOpacity style={[s.primaryBtn, adding && { opacity: 0.6 }]} onPress={addToNew} disabled={adding}>
                   {adding ? <ActivityIndicator color="#fff" /> : <Text style={s.primaryBtnTxt}>{t("Crea seduta con questo esercizio", "Create session with this exercise")}</Text>}
                 </TouchableOpacity>
