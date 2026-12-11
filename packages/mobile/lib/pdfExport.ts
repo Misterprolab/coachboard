@@ -373,8 +373,92 @@ export interface ComandiPdfData {
   matchNotes?: string | null;
 }
 
-export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
+// ─── Layout Comandi: budget verticale A4 ─────────────────────────────────────
+// La scheda deve stare in UNA pagina senza mai tagliare le Note partita:
+// stimiamo l'altezza di ogni blocco e scegliamo la densità più leggibile
+// che lascia spazio riservato alle note (testo avvolto o righe a mano).
+export interface ComandiLayout {
+  tier: number;
+  rowPadPx: number;
+  fontPx: number;
+  labelFontPx: number;
+  sectionTitlePx: number;
+  notesLinePx: number;
+  notesLines: number;
+  notesBodyPx: number;
+  estHeightPx: number;
+}
+
+const COMANDI_TIERS = [
+  { rowPadPx: 5, fontPx: 14.5, labelFontPx: 13.5, sectionTitlePx: 14.5, notesLinePx: 27 },
+  { rowPadPx: 3.5, fontPx: 13.5, labelFontPx: 12.5, sectionTitlePx: 13.5, notesLinePx: 25 },
+  { rowPadPx: 2.5, fontPx: 12.5, labelFontPx: 11.5, sectionTitlePx: 12.5, notesLinePx: 23 },
+  { rowPadPx: 2, fontPx: 11.5, labelFontPx: 10.5, sectionTitlePx: 11.5, notesLinePx: 21 },
+];
+
+// Altezza utile: FIT_H (1047px, definito sotto) meno margine di sicurezza.
+const COMANDI_BUDGET_PX = 1000;
+
+export function computeComandiLayout(data: ComandiPdfData): ComandiLayout {
+  const notesText = (data.matchNotes ?? "").trim();
+  // Righe di testo note: ~95 caratteri/riga a 14.5px su ~695px utili.
+  const textLines = notesText
+    ? notesText.split("\n").reduce((n, p) => n + Math.max(1, Math.ceil(p.length / 95)), 0)
+    : 0;
+
+  const estFor = (t: (typeof COMANDI_TIERS)[number]) => {
+    const rowH = (r: ComandiPdfData["sections"][number]["rows"][number]) => {
+      const labelLines = Math.max(1, Math.ceil((r.label || "").length / 20));
+      const valLines = Math.max(1, Math.ceil((r.players || "").length / 24));
+      const lines = Math.max(labelLines, valLines);
+      return lines * t.fontPx * 1.25 + 2 * t.rowPadPx + 1 + (r.note ? 15 : 0);
+    };
+    const sectionH = (sec: ComandiPdfData["sections"][number]) =>
+      t.sectionTitlePx * 1.25 + 12 + 24 + sec.rows.reduce((n, r) => n + rowH(r), 0) + 8;
+    const leftH = data.sections.filter((_, i) => i % 2 === 0).reduce((n, s) => n + sectionH(s), 0);
+    const rightH = data.sections.filter((_, i) => i % 2 === 1).reduce((n, s) => n + sectionH(s), 0);
+    const titleRowH = 80; // logo 56px + filetto oro + margini
+    const headGridH = 84; // due righe + eventuale sotto-riga competizione
+    const notesTitleH = t.sectionTitlePx * 1.25 + 12;
+    const footH = 22;
+    const base = titleRowH + headGridH + Math.max(leftH, rightH) + notesTitleH + footH;
+    const lines = notesText
+      ? Math.max(textLines, 3)
+      : Math.max(3, Math.min(6, Math.floor((COMANDI_BUDGET_PX - base - 6) / t.notesLinePx)));
+    const notesBodyPx = lines * t.notesLinePx + 6;
+    return { lines, notesBodyPx, total: base + notesBodyPx };
+  };
+
+  // Note vuote: puntiamo a 5–6 righe da scrivere a mano; se la densità
+  // massima ne lascia solo 3, scendiamo di un gradino (testo appena più
+  // piccolo, molte più righe utili in panchina).
+  if (!notesText) {
+    let best: ComandiLayout | null = null;
+    for (let i = 0; i < COMANDI_TIERS.length; i++) {
+      const t = COMANDI_TIERS[i];
+      const e = estFor(t);
+      const cand: ComandiLayout = { tier: i, ...t, notesLines: e.lines, notesBodyPx: e.notesBodyPx, estHeightPx: Math.round(e.total) };
+      if (e.total <= COMANDI_BUDGET_PX && e.lines >= 5) return cand;
+      if (!best || e.lines > best.notesLines) best = cand;
+    }
+    if (best) return best;
+  }
+
+  for (let i = 0; i < COMANDI_TIERS.length; i++) {
+    const t = COMANDI_TIERS[i];
+    const e = estFor(t);
+    if (e.total <= COMANDI_BUDGET_PX || i === COMANDI_TIERS.length - 1) {
+      return { tier: i, ...t, notesLines: e.lines, notesBodyPx: e.notesBodyPx, estHeightPx: Math.round(e.total) };
+    }
+  }
+  const t = COMANDI_TIERS[COMANDI_TIERS.length - 1];
+  const e = estFor(t);
+  return { tier: COMANDI_TIERS.length - 1, ...t, notesLines: e.lines, notesBodyPx: e.notesBodyPx, estHeightPx: Math.round(e.total) };
+}
+
+export function buildComandiPdfHtml(header: PdfHeader, data: ComandiPdfData): string {
   const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const L = computeComandiLayout(data);
 
   const sectionHtml = (sec: ComandiPdfData["sections"][number], num: number) => `
     <div class="comandi-section">
@@ -409,14 +493,18 @@ export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
   const misterCell = `${data.coachName ? esc(data.coachName) : "—"}${data.formation ? ` · Modulo: ${esc(data.formation)}` : ""}`;
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}
-  /* Comandi Partita: scheda neutra da panchina (bianco/nero/grigio, niente verde) */
-  #fitwrap { height: 1028px !important; }
+  /* Comandi Partita: scheda da panchina ispirata al file del mister —
+     compatta, due colonne, caratteri grandi; identità CoachBoard discreta
+     (filetto oro sotto il titolo, marchio nel piè di pagina), stampabile
+     in bianco e nero senza perdere leggibilità. */
   body { color:#111; }
-  .comandi-title-row { display:flex; align-items:center; gap:10px; margin-bottom:8px; }
-  .comandi-title-row .logo-img { width:44px !important; height:44px !important; border-radius:8px !important; }
-  .comandi-title-row .logo-placeholder { width:44px !important; height:44px !important; border-radius:22px !important; font-size:20px !important; background:#fff !important; color:#111 !important; border:2px solid #111; }
-  .comandi-title { flex:1; text-align:center; font-size:27px; font-weight:900; letter-spacing:1px; text-transform:uppercase; color:#111; }
-  .comandi-title-spacer { width:44px; }
+  .comandi-title-row { display:flex; align-items:center; gap:12px; margin-bottom:4px; }
+  .comandi-logo-box { width:128px; height:56px; flex-shrink:0; display:flex; align-items:center; justify-content:flex-start; }
+  .comandi-logo-box .logo-img { height:56px !important; width:auto !important; max-width:128px !important; object-fit:contain !important; border-radius:6px !important; }
+  .comandi-logo-box .logo-placeholder { width:56px !important; height:56px !important; border-radius:28px !important; font-size:26px !important; background:#0E5A3C !important; color:#D4AF37 !important; }
+  .comandi-title { flex:1; text-align:center; font-size:28px; font-weight:900; letter-spacing:1.5px; text-transform:uppercase; color:#111; }
+  .comandi-title-spacer { width:128px; flex-shrink:0; }
+  .comandi-gold-rule { border:none; border-top:3px solid #D4AF37; margin:2px 0 10px; }
   .comandi-head-grid { width:100%; border-collapse:collapse; border:1.5px solid #111; margin-bottom:10px; table-layout:fixed; }
   .comandi-head-grid td { border:1px solid #111; padding:5px 9px; font-size:13.5px; vertical-align:top; overflow-wrap:anywhere; }
   .comandi-head-grid .hg-label { font-weight:800; text-transform:uppercase; }
@@ -424,25 +512,27 @@ export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
   .comandi-cols { display:flex; gap:12px; align-items:flex-start; }
   .comandi-col { flex:1; min-width:0; }
   .comandi-section { margin-bottom:8px; page-break-inside:avoid; }
-  .comandi-section-title { background:#e8e8e8; color:#111; border:1.5px solid #111; border-bottom:none; font-size:14.5px; font-weight:900; text-transform:uppercase; letter-spacing:0.4px; padding:5px 8px; }
+  .comandi-section-title { background:#e8e8e8; color:#111; border:1.5px solid #111; border-bottom:none; font-size:${L.sectionTitlePx}px; font-weight:900; text-transform:uppercase; letter-spacing:0.4px; padding:5px 8px; }
   .comandi-table { width:100%; border-collapse:collapse; border:1.5px solid #111; table-layout:fixed; }
   .comandi-table th { background:#f2f2f2; border:1px solid #111; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:0.5px; text-align:left; padding:3px 8px; color:#111; }
-  .comandi-table td { border:1px solid #111; padding:5px 8px; font-size:14.5px; line-height:1.25; vertical-align:top; overflow-wrap:anywhere; }
+  .comandi-table td { border:1px solid #111; padding:${L.rowPadPx}px 8px; font-size:${L.fontPx}px; line-height:1.25; vertical-align:top; overflow-wrap:anywhere; }
   .comandi-th-label { width:44%; }
-  .comandi-label { font-weight:700; text-transform:uppercase; color:#111; width:44%; font-size:13.5px !important; }
+  .comandi-label { font-weight:700; text-transform:uppercase; color:#111; width:44%; font-size:${L.labelFontPx}px !important; }
   .comandi-val { font-weight:800; color:#111; }
   .comandi-empty { color:#bbb; font-weight:500; }
   .comandi-note { font-size:11px; color:#555; font-style:italic; font-weight:500; margin-top:2px; }
-  .comandi-notes-section { margin-top:2px; }
-  .comandi-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:14.5px; line-height:27px; color:#111; min-height:148px; background:repeating-linear-gradient(to bottom, transparent 0, transparent 26px, #c9c9c9 26px, #c9c9c9 27px); }
+  .comandi-notes-section { margin-top:2px; page-break-inside:avoid; }
+  .comandi-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:${L.fontPx}px; line-height:${L.notesLinePx}px; color:#111; height:${L.notesBodyPx}px; overflow:hidden; background:repeating-linear-gradient(to bottom, transparent 0, transparent ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx}px); }
   .comandi-foot { margin-top:6px; font-size:9.5px; color:#888; text-align:right; }
+  .comandi-foot .brand { color:#0E5A3C; font-weight:800; }
   </style></head><body>
     <div id="fitwrap"><div id="fitpage">
     <div class="comandi-title-row">
-      ${logoHtml(header.logoUrl, header.teamName)}
+      <div class="comandi-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
       <div class="comandi-title">Comandi Partita</div>
       <div class="comandi-title-spacer"></div>
     </div>
+    <hr class="comandi-gold-rule" />
     <table class="comandi-head-grid">
       <tr>
         <td><span class="hg-label">Squadra:</span> ${esc(header.teamName || "—")}</td>
@@ -458,12 +548,16 @@ export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
       <div class="comandi-col comandi-col-right">${rightHtml}</div>
     </div>
     ${notesHtml}
-    <div class="comandi-foot">Comandi Partita · MisterProLab CoachBoard</div>
+    <div class="comandi-foot">Comandi Partita · <span class="brand">MisterProLab</span> CoachBoard</div>
     </div></div>
     ${FIT_PAGE_SCRIPT}
   </body></html>`;
 
-  _printHtml(html, `Comandi Partita vs ${data.opponent}`);
+  return html;
+}
+
+export function exportComandiPdf(header: PdfHeader, data: ComandiPdfData) {
+  _printHtml(buildComandiPdfHtml(header, data), `Comandi Partita vs ${data.opponent}`);
 }
 
 // ─── Convocazione ─────────────────────────────────────────────────────────────
@@ -763,7 +857,9 @@ function _fitToOnePage(root: HTMLElement): number {
   const el = root.querySelector("#fitpage") as HTMLElement | null;
   if (!el) return FIT_W;
   const wrap = root.querySelector("#fitwrap") as HTMLElement | null;
-  if (wrap) { wrap.style.height = "auto"; wrap.style.overflow = "visible"; }
+  // Mai tagliare il contenuto: altezza libera con priorità massima, così
+  // nessuna regola del foglio di stile può troncare il fondo pagina.
+  if (wrap) { wrap.style.setProperty("height", "auto", "important"); wrap.style.setProperty("overflow", "visible", "important"); }
   el.style.transform = "none";
   el.style.width = `${FIT_W}px`;
   // Printable height with 10mm margins ≈ 1020px; keep a safety margin so
