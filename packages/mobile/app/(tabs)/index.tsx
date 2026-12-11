@@ -12,6 +12,10 @@ import { StatusBar } from "expo-status-bar";
 import SettingsModal from "../../components/SettingsModal";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getPlayers, getSessions, getExercises, getMatches } from "../../lib/db/queries";
+import OnboardingChecklist from "../../components/OnboardingChecklist";
+import SubscriptionBanner from "../../components/SubscriptionBanner";
+import { formatDateIt } from "../../lib/dateUtils";
+import { useWindowDimensions } from "react-native";
 import { SkeletonList } from "../../components/Skeleton";
 
 type Match = {
@@ -48,11 +52,8 @@ function matchScore(m: Match) {
   return `${gf} – ${ga}`;
 }
 
-const MONTHS_IT = ["Gen","Feb","Mar","Apr","Mag","Giu","Lug","Ago","Set","Ott","Nov","Dic"];
-
 function formatDate(date: string) {
-  const [, mo, dd] = date.split("-");
-  return `${parseInt(dd)} ${MONTHS_IT[parseInt(mo) - 1]}`;
+  return formatDateIt(date);
 }
 
 function isToday(date: string) {
@@ -65,6 +66,8 @@ export default function HomeScreen() {
   const profile = useProfile();
   const c = useTheme((s) => s.colors);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const { width } = useWindowDimensions();
+  const isWide = width >= 900;
   const s = useMemo(() => mkStyles(c), [c]);
 
   const HOME_AWAY_COLORS: Record<string, string> = {
@@ -115,7 +118,7 @@ export default function HomeScreen() {
     <SafeAreaView style={s.safe} edges={["top", "left", "right"]}>
       <StatusBar style="auto" />
       <SettingsModal visible={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <ScrollView style={s.scroll} contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
+      <ScrollView style={s.scroll} contentContainerStyle={[s.content, isWide && { maxWidth: 1100, width: "100%", alignSelf: "center" }]} showsVerticalScrollIndicator={false}>
         <View style={s.header}>
           <View style={s.headerLeft}>
             {activeTeam?.logoUri
@@ -131,6 +134,15 @@ export default function HomeScreen() {
             <GearSix color={c.textMuted} size={22} weight="bold" />
           </TouchableOpacity>
         </View>
+
+        <SubscriptionBanner />
+        <OnboardingChecklist
+          playersCount={(players.data as any[] || []).length}
+          sessionsCount={(sessions.data as any[] || []).length}
+          matchesCount={allMatches.length}
+          exercisesCount={(exercises.data as any[] || []).length}
+          onNavigate={(route) => router.push(route as any)}
+        />
 
         {(sessions.isError || players.isError || exercises.isError || matchesQ.isError) && (
           <QueryError c={c} message={t('Alcuni dati non si sono caricati. Controlla la connessione e riprova.', 'Some data could not load. Check your connection and retry.')} onRetry={() => { sessions.refetch(); players.refetch(); exercises.refetch(); matchesQ.refetch(); }} retryLabel={t('Riprova', 'Retry')} />
@@ -241,7 +253,7 @@ export default function HomeScreen() {
         <Text style={s.sectionTitle}>{t('Azioni Rapide', 'Quick Actions')}</Text>
         <View style={s.actionsGrid}>
           {quickActions.map((a, i) => (
-            <TouchableOpacity key={i} style={s.actionBtn} onPress={a.onPress} activeOpacity={0.7}>
+            <TouchableOpacity key={i} style={[s.actionBtn, isWide && { width: "23%" }]} onPress={a.onPress} activeOpacity={0.7}>
               {a.icon}
               <Text style={s.actionLabel}>{a.label}</Text>
             </TouchableOpacity>
@@ -263,11 +275,15 @@ export default function HomeScreen() {
           <View style={s.emptyCard}>
             <Text style={s.emptyText}>{t('Nessuna seduta salvata', 'No saved sessions')}</Text>
             <Text style={s.emptySub}>{t('Genera la tua prima seduta!', 'Generate your first session!')}</Text>
+            <TouchableOpacity onPress={() => router.push('/(tabs)/generator')} style={{ flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 16, minHeight: 46, marginTop: 12 }}>
+              <Lightning color="#fff" size={16} weight="fill" />
+              <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13.5 }}>{t('Genera seduta', 'Generate session')}</Text>
+            </TouchableOpacity>
           </View>
         ) : recentSessions.map((sess: any) => (
           <TouchableOpacity key={sess.id} style={s.sessionCard} onPress={() => router.push({ pathname: `/session/${sess.id}`, params: { from: 'home' } } as any)} activeOpacity={0.8}>
             <Text style={s.sessionTitle}>{sess.title}</Text>
-            <Text style={s.sessionDate}>{sess.date} · {sess.duration ? `${sess.duration} min` : ''}</Text>
+            <Text style={s.sessionDate}>{formatDateIt(sess.date)}{(sess.computedDuration ?? sess.duration) ? ` · ${sess.computedDuration ?? sess.duration} min` : ''}{sess.exerciseCount != null ? ` · ${sess.exerciseCount} ${t("esercizi", "exercises")}` : ''}</Text>
           </TouchableOpacity>
         ))}
       </ScrollView>
@@ -288,7 +304,7 @@ function mkStyles(c: ThemeColors) {
     teamName: { fontSize: 13, fontWeight: '700', color: c.primary, marginBottom: 1 },
     coachName: { fontSize: 15, fontWeight: '800', color: c.text, marginBottom: 2 },
     date: { fontSize: 12, color: c.textMuted, textTransform: 'capitalize' },
-    settingsBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center', marginLeft: 12 },
+    settingsBtn: { width: 44, height: 44, borderRadius: 20, backgroundColor: c.bgCard, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center', marginLeft: 12 },
     statsRow: { flexDirection: 'row', gap: 8, marginBottom: 20 },
     statCard: { flex: 1, backgroundColor: c.bgCard, borderRadius: 14, padding: 12, alignItems: 'center', borderWidth: 1, borderColor: c.border },
     statNum: { fontSize: 22, fontWeight: '800', color: c.primary },
