@@ -7,6 +7,24 @@ export interface TeamProfile {
   name: string;
   season: string;
   logoUri: string | null;
+  color?: string | null; // colore squadra (accenti app + PDF), hex #RRGGBB
+}
+
+export const DEFAULT_TEAM_COLOR = '#0E5A3C';
+
+// Variante leggibile del colore squadra su sfondo chiaro (PDF/testi):
+// se il colore è troppo chiaro viene scurito finché resta leggibile.
+export function readableOnLight(hex: string | null | undefined): string {
+  if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) return DEFAULT_TEAM_COLOR;
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = () => {
+    const f = (c: number) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  let guard = 0;
+  while (lum() > 0.18 && guard++ < 12) { r *= 0.82; g *= 0.82; b *= 0.82; }
+  return '#' + [r, g, b].map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 }
 
 export interface CoachProfile {
@@ -19,6 +37,9 @@ interface ProfileStore {
   coach: CoachProfile;
   teams: TeamProfile[];
   activeTeamId: string | null;
+  personalizeHintSeenAt: number | null;
+  markPersonalizeHintSeen: () => void;
+  activeTeamColor: () => string;
 
   setCoach: (c: Partial<CoachProfile>) => void;
   addTeam: (t: TeamProfile) => void;
@@ -47,7 +68,7 @@ function toApiProfile(coach: CoachProfile, teams: TeamProfile[], activeTeamId: s
   const name = coach.nickname?.trim() || [coach.firstName, coach.lastName].filter(Boolean).join(' ');
   const activeTeam = teams.find(t => t.id === activeTeamId);
   const teamName = activeTeam?.name ?? (teams[0]?.name ?? '');
-  return { name, teamName, logoUrl: activeTeam?.logoUri ?? null };
+  return { name, teamName, logoUrl: activeTeam?.logoUri ?? null, teamColor: activeTeam?.color ?? null };
 }
 
 async function webLoad() {
@@ -70,12 +91,17 @@ async function webLoad() {
       coach = { firstName: '', lastName: '', nickname: serverData.name };
     }
     if (serverData?.teamName && teams.length === 0 && serverData.teamName !== '') {
-      const t: TeamProfile = { id: 'default', name: serverData.teamName, season: '', logoUri: serverData.logoUrl ?? null };
+      const t: TeamProfile = { id: 'default', name: serverData.teamName, season: '', logoUri: serverData.logoUrl ?? null, color: serverData.teamColor ?? null };
       teams = [t];
       activeTeamId = 'default';
     }
+    // Colore squadra dal server se la copia locale non ce l'ha ancora
+    if (serverData?.teamColor && teams.length > 0) {
+      const at = teams.find(t => t.id === activeTeamId) ?? teams[0];
+      if (at && !at.color) at.color = serverData.teamColor;
+    }
 
-    return { coach, teams, activeTeamId };
+    return { coach, teams, activeTeamId, personalizeHintSeenAt: serverData?.personalizeHintSeenAt ?? null };
   } catch { return null; }
 }
 
@@ -94,6 +120,23 @@ export const useProfile = create<ProfileStore>((set, get) => ({
   coach: { firstName: '', lastName: '', nickname: '' },
   teams: [],
   activeTeamId: null,
+  personalizeHintSeenAt: null,
+
+  markPersonalizeHintSeen: () => {
+    if (get().personalizeHintSeenAt) return;
+    set({ personalizeHintSeenAt: Date.now() });
+    (async () => {
+      try {
+        const { apiPut } = await import('./authStore');
+        await apiPut('/profile', { personalizeHintSeen: true });
+      } catch {}
+    })();
+  },
+
+  activeTeamColor: () => {
+    const t = get().activeTeam();
+    return t?.color ?? DEFAULT_TEAM_COLOR;
+  },
 
   setCoach: (c) => { set((s) => ({ coach: { ...s.coach, ...c } })); get().save(); },
   addTeam: (t) => { set((s) => ({ teams: [...s.teams, t], activeTeamId: s.activeTeamId ?? t.id })); get().save(); },
