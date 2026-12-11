@@ -14,12 +14,14 @@ import { exportSessionPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
 import { SkeletonList } from "../../components/Skeleton";
 import { showToast } from "../../lib/toastStore";
+import { DateField } from "../../components/DateTimeFields";
+import { formatDateIt } from "../../lib/dateUtils";
+import AttendanceSection from "../../components/AttendanceSection";
 
 type EditItem = { exerciseId: string; name: string; category: string; baseDuration: number; customDuration: number; notes: string };
 
 function fmtDate(d: string) {
-  const [y, m, day] = (d ?? "").split("-");
-  return day ? `${day}/${m}/${y}` : d;
+  return formatDateIt(d);
 }
 
 export default function SessionDetailScreen() {
@@ -33,6 +35,7 @@ export default function SessionDetailScreen() {
   };
   const qc = useQueryClient();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const c = useTheme((s) => s.colors);
   const s = useMemo(() => mkStyles(c), [c]);
   const profile = useProfile();
@@ -117,11 +120,13 @@ export default function SessionDetailScreen() {
   }
 
   const handleExportPdf = () => {
+    setPdfBusy(true);
+    setTimeout(() => setPdfBusy(false), 2500);
     const team = profile.activeTeam?.();
     exportSessionPdf(
       { teamName: team?.name || "MisterProLab", logoUrl: team?.logoUri, title: "Seduta di Allenamento", subtitle: data.title },
       {
-        title: data.title, date: data.date, duration: computedDuration, notes: data.notes,
+        title: data.title, date: formatDateIt(data.date), duration: computedDuration, notes: data.notes,
         exercises: exercises.map((e: any) => ({
           order: e.order,
           name: lang === "it" ? e.exercise.name : (e.exercise.nameEn || e.exercise.name),
@@ -130,6 +135,11 @@ export default function SessionDetailScreen() {
           categoryColor: (categoryColors[e.exercise.category] || "#0E5A3C"),
           duration: e.customDuration || e.exercise.duration,
           notes: e.notes,
+          description: e.exercise.description,
+          diagramImage: e.exercise.diagramImage ?? null,
+          players: e.exercise.players ?? null,
+          intensity: e.exercise.intensity,
+          materials: e.exercise.materials ?? null,
         })),
       }
     );
@@ -197,8 +207,8 @@ export default function SessionDetailScreen() {
             <TouchableOpacity onPress={() => setDupOpen(true)} style={s.iconBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel={t("Duplica seduta", "Duplicate session")}>
               <Copy color={c.primary} size={20} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={handleExportPdf} style={s.iconBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel="PDF">
-              <FilePdf color="#D4AF37" size={22} weight="fill" />
+            <TouchableOpacity onPress={handleExportPdf} style={s.iconBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityLabel="PDF" disabled={pdfBusy}>
+              {pdfBusy ? <ActivityIndicator size="small" color="#D4AF37" /> : <FilePdf color="#D4AF37" size={22} weight="fill" />}
             </TouchableOpacity>
           </>
         )}
@@ -247,7 +257,7 @@ export default function SessionDetailScreen() {
                     <Text style={s.exName}>{lang === 'it' ? ex.name : (ex.nameEn || ex.name)}</Text>
                     <View style={[s.catBadge, { borderColor: catColor }]}><Text style={[s.catText, { color: catColor }]}>{lang === 'it' ? categoryLabels[ex.category]?.it : categoryLabels[ex.category]?.en}</Text></View>
                     <View style={s.exMeta}>
-                      <Text style={s.exMetaText}>⏱ {item.customDuration ?? ex.duration} min</Text>
+                      <Text style={s.exMetaText}>{item.customDuration ?? ex.duration} min</Text>
                       {item.notes ? <Text style={s.exNotes} numberOfLines={1}>{item.notes}</Text> : null}
                     </View>
                   </View>
@@ -268,13 +278,14 @@ export default function SessionDetailScreen() {
               <Copy color={c.primary} size={16} />
               <Text style={s.secondaryBtnTxt}>{t("Duplica seduta", "Duplicate session")}</Text>
             </TouchableOpacity>
+            <AttendanceSection sessionId={id!} />
           </>
         ) : (
           <>
             <Text style={s.label}>{t("Titolo", "Title")}</Text>
             <TextInput style={s.input} value={editTitle} onChangeText={setEditTitle} placeholderTextColor={c.textDim} />
-            <Text style={s.label}>{t("Data (AAAA-MM-GG)", "Date (YYYY-MM-DD)")}</Text>
-            <TextInput style={s.input} value={editDate} onChangeText={setEditDate} placeholderTextColor={c.textDim} />
+            <Text style={s.label}>{t("Data", "Date")}</Text>
+            <DateField value={editDate} onChange={setEditDate} />
             <Text style={s.label}>{t("Note", "Notes")}</Text>
             <TextInput style={[s.input, { height: 70, textAlignVertical: "top" }]} value={editNotes} onChangeText={setEditNotes} multiline placeholderTextColor={c.textDim} />
 
@@ -348,7 +359,7 @@ export default function SessionDetailScreen() {
           <View style={[s.modalBox, { borderRadius: 20 }]}>
             <Text style={s.modalTitle}>{t("Duplica seduta", "Duplicate session")}</Text>
             <Text style={s.exMetaText}>{t("Stessi esercizi e durate, nuova data.", "Same exercises and durations, new date.")}</Text>
-            <TextInput style={[s.input, { marginTop: 12 }]} value={dupDate} onChangeText={setDupDate} placeholder={t("Nuova data (AAAA-MM-GG)", "New date (YYYY-MM-DD)")} placeholderTextColor={c.textDim} />
+            <View style={{ marginTop: 12 }}><DateField value={dupDate} onChange={setDupDate} /></View>
             {!!editError && <Text style={s.errorTxt}>{editError}</Text>}
             <View style={{ flexDirection: "row", gap: 10 }}>
               <TouchableOpacity style={s.cancelBtnFull} onPress={() => setDupOpen(false)}><Text style={s.cancelBtnTxt}>{t("Annulla", "Cancel")}</Text></TouchableOpacity>
@@ -374,7 +385,7 @@ function mkStyles(c: ThemeColors) {
     confirmBtn: { backgroundColor: c.danger },
     confirmBanner: { marginHorizontal: 20, marginBottom: 4, backgroundColor: c.danger + '15', borderRadius: 10, paddingVertical: 8, paddingHorizontal: 14, borderWidth: 1, borderColor: c.danger + '40' },
     confirmBannerText: { fontSize: 13, fontWeight: '700', color: c.danger, textAlign: 'center' },
-    content: { padding: 20, paddingBottom: 60 },
+    content: { padding: 20, paddingBottom: 60, maxWidth: 1100, width: "100%", alignSelf: "center" },
     title: { fontSize: 24, fontWeight: '800', color: c.text, marginBottom: 12 },
     metaRow: { flexDirection: 'row', gap: 16, marginBottom: 4, flexWrap: 'wrap' },
     metaItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
