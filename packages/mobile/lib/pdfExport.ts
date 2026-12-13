@@ -52,6 +52,11 @@ function accentCss(header: PdfHeader): string {
   .total-bar { border-color: ${accentText}30; }
   .total-bar strong { color: ${accentText}; }
   .close-btn { background: ${accentText}; }
+  .scheme-team { color: ${accentText}; }
+  .scheme-gold-rule { border-top-color: ${accent} !important; }
+  .scheme-badge-form { background: ${accentText}15; color: ${accentText}; border-color: ${accentText}40; }
+  .scheme-foot .brand { color: ${accentText}; }
+  .book-index-num { color: ${accentText}; }
   `;
 }
 
@@ -953,7 +958,323 @@ export function exportRosterPdf(header: PdfHeader, data: RosterPdfData) {
   _printHtml(html, `Rosa ${header.teamName || "MisterProLab"}`);
 }
 
-// ─── Campo tattico ─────────────────────────────────────────────────────────────
+// ─── Schemi Campo Tattico: PDF singolo + Libro schemi ─────────────────────────
+// Ogni schema diventa una pagina A4 stampabile: diagramma grande e fedele
+// (pedine, frecce, linee, pallone, testi sul campo), note del mister e righe
+// per annotare a mano. Il "Libro schemi" raccoglie più schemi in un unico PDF
+// con copertina e indice: il quaderno tattico personale del mister.
+export type SchemeFieldType = "full" | "half" | "threequarter";
+
+export interface SchemePdfData {
+  name: string;
+  formation?: string | null;
+  fieldType: SchemeFieldType;
+  category?: string | null;
+  notes?: string | null;
+  players: Array<{ x: number; y: number; label: string; color: string; team: string }>;
+  lines: Array<{ x1: number; y1: number; x2: number; y2: number; type: "arrow" | "line" }>;
+  fieldTexts?: Array<{ x: number; y: number; text: string }>;
+  fieldW: number;
+  fieldH: number;
+}
+
+const SCHEME_RATIO: Record<SchemeFieldType, number> = { full: 1.55, half: 0.85, threequarter: 1.18 };
+const SCHEME_FIELD_LABEL: Record<SchemeFieldType, string> = {
+  full: "Campo intero", half: "Metà campo", threequarter: "¾ campo",
+};
+
+const escHtml = (v: unknown) =>
+  String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * Diagramma SVG dello schema, fedele al Campo Tattico: stesse segnature per
+ * tipo di campo, pedine colorate con etichetta, frecce rosse piene, linee
+ * gialle tratteggiate, pallone e testi liberi. Coordinate normalizzate da
+ * fieldW/fieldH, quindi identico a qualsiasi dimensione di stampa.
+ */
+export function buildSchemePitchSvg(scheme: SchemePdfData, W = 640): string {
+  const ratio = SCHEME_RATIO[scheme.fieldType] ?? 1.55;
+  const H = Math.round(W * ratio);
+  const pad = W * 0.035;
+  const fw = scheme.fieldW > 0 ? scheme.fieldW : 343;
+  const fh = scheme.fieldH > 0 ? scheme.fieldH : fw * ratio;
+  const X = (x: number) => Math.max(0, Math.min(W, (x / fw) * W));
+  const Y = (y: number) => Math.max(0, Math.min(H, (y / fh) * H));
+  const lc = "rgba(255,255,255,0.65)";
+  const sw = Math.max(1.6, W * 0.004);
+
+  const stripeCount = scheme.fieldType === "full" ? 10 : scheme.fieldType === "half" ? 6 : 8;
+  const stripes = Array.from({ length: stripeCount }, (_, i) =>
+    `<rect x="0" y="${(i * H / stripeCount).toFixed(1)}" width="${W}" height="${(H / stripeCount / 2).toFixed(1)}" fill="#1e5428" opacity="0.45"/>`
+  ).join("");
+
+  const goal = (top: boolean) =>
+    `<rect x="${W * 0.38}" y="${top ? 2 : H - pad - 2}" width="${W * 0.24}" height="${pad}" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="${sw * 1.3}"/>`;
+  const cornerArcs = `
+    <path d="M ${pad} ${pad + W * 0.05} A ${W * 0.05} ${W * 0.05} 0 0 1 ${pad + W * 0.05} ${pad}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+    <path d="M ${W - pad - W * 0.05} ${pad} A ${W * 0.05} ${W * 0.05} 0 0 1 ${W - pad} ${pad + W * 0.05}" fill="none" stroke="${lc}" stroke-width="${sw}"/>`;
+
+  let markings = "";
+  if (scheme.fieldType === "full") {
+    markings = `
+      <rect x="${pad}" y="${pad}" width="${W - pad * 2}" height="${H - pad * 2}" fill="none" stroke="${lc}" stroke-width="${sw * 1.3}"/>
+      <line x1="${pad}" y1="${H / 2}" x2="${W - pad}" y2="${H / 2}" stroke="${lc}" stroke-width="${sw}"/>
+      <circle cx="${W / 2}" cy="${H / 2}" r="${W * 0.155}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <circle cx="${W / 2}" cy="${H / 2}" r="${W * 0.011}" fill="${lc}"/>
+      <rect x="${W * 0.21}" y="${pad}" width="${W * 0.58}" height="${H * 0.16}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <rect x="${W * 0.21}" y="${H - H * 0.16 - pad}" width="${W * 0.58}" height="${H * 0.16}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <rect x="${W * 0.34}" y="${pad}" width="${W * 0.32}" height="${H * 0.07}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <rect x="${W * 0.34}" y="${H - H * 0.07 - pad}" width="${W * 0.32}" height="${H * 0.07}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      ${goal(true)}${goal(false)}
+      <circle cx="${W / 2}" cy="${H * 0.115 + pad}" r="${W * 0.009}" fill="${lc}"/>
+      <circle cx="${W / 2}" cy="${H - H * 0.115 - pad}" r="${W * 0.009}" fill="${lc}"/>`;
+  } else if (scheme.fieldType === "half") {
+    markings = `
+      <rect x="${pad}" y="${pad}" width="${W - pad * 2}" height="${H - pad * 2}" fill="none" stroke="${lc}" stroke-width="${sw * 1.3}"/>
+      ${goal(true)}
+      <rect x="${W * 0.34}" y="${pad}" width="${W * 0.32}" height="${H * 0.14}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <rect x="${W * 0.21}" y="${pad}" width="${W * 0.58}" height="${H * 0.33}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <circle cx="${W / 2}" cy="${pad + H * 0.22}" r="${W * 0.009}" fill="${lc}"/>
+      <line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="rgba(255,255,255,0.85)" stroke-width="${sw * 1.6}"/>
+      <circle cx="${W / 2}" cy="${H - pad}" r="${W * 0.011}" fill="${lc}"/>
+      ${cornerArcs}`;
+  } else {
+    const midY = H * 0.70;
+    markings = `
+      <rect x="${pad}" y="${pad}" width="${W - pad * 2}" height="${H - pad * 2}" fill="none" stroke="${lc}" stroke-width="${sw * 1.3}"/>
+      ${goal(true)}
+      <rect x="${W * 0.34}" y="${pad}" width="${W * 0.32}" height="${H * 0.11}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <rect x="${W * 0.21}" y="${pad}" width="${W * 0.58}" height="${H * 0.24}" fill="none" stroke="${lc}" stroke-width="${sw}"/>
+      <circle cx="${W / 2}" cy="${pad + H * 0.16}" r="${W * 0.009}" fill="${lc}"/>
+      <line x1="${pad}" y1="${midY}" x2="${W - pad}" y2="${midY}" stroke="${lc}" stroke-width="${sw}" stroke-dasharray="${W * 0.023},${W * 0.015}"/>
+      <circle cx="${W / 2}" cy="${midY}" r="${W * 0.011}" fill="${lc}"/>
+      ${cornerArcs}`;
+  }
+
+  const lineTokens = (scheme.lines ?? []).map((l) => {
+    const x1 = X(l.x1), y1 = Y(l.y1), x2 = X(l.x2), y2 = Y(l.y2);
+    const color = l.type === "arrow" ? "#ff6b6b" : "#f1c40f";
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const L = W * 0.038, spread = 0.42;
+    const ax = x2 - L * Math.cos(angle - spread), ay = y2 - L * Math.sin(angle - spread);
+    const bx = x2 - L * Math.cos(angle + spread), by = y2 - L * Math.sin(angle + spread);
+    return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="${(W * 0.008).toFixed(1)}" stroke-linecap="round" ${l.type === "line" ? `stroke-dasharray="${(W * 0.02).toFixed(1)},${(W * 0.014).toFixed(1)}"` : ""} opacity="0.95"/>
+      ${l.type === "arrow" ? `<polygon points="${x2.toFixed(1)},${y2.toFixed(1)} ${ax.toFixed(1)},${ay.toFixed(1)} ${bx.toFixed(1)},${by.toFixed(1)}" fill="${color}" opacity="0.95"/>` : ""}`;
+  }).join("");
+
+  const tokenR = W * 0.041;
+  const playerTokens = (scheme.players ?? []).map((p) => {
+    const px = X(p.x), py = Y(p.y);
+    const isBall = p.team === "ball";
+    if (isBall) {
+      return `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${tokenR.toFixed(1)}" fill="#ffffff" stroke="rgba(0,0,0,0.35)" stroke-width="${(W * 0.003).toFixed(1)}"/>
+        <text x="${px.toFixed(1)}" y="${(py + tokenR * 0.42).toFixed(1)}" text-anchor="middle" font-size="${(tokenR * 1.15).toFixed(1)}">⚽</text>`;
+    }
+    const label = (p.label ?? "").trim();
+    const fs = label.length <= 2 ? tokenR * 0.92 : label.length === 3 ? tokenR * 0.78 : label.length === 4 ? tokenR * 0.64 : tokenR * 0.52;
+    const fill = /^#[0-9a-fA-F]{3,8}$/.test(p.color ?? "") ? p.color : "#888888";
+    return `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${tokenR.toFixed(1)}" fill="${fill}" stroke="rgba(255,255,255,0.85)" stroke-width="${(W * 0.0045).toFixed(1)}"/>
+      ${label ? `<text x="${px.toFixed(1)}" y="${(py + fs * 0.36).toFixed(1)}" text-anchor="middle" font-size="${fs.toFixed(1)}" font-weight="900" fill="#ffffff">${escHtml(label)}</text>` : ""}`;
+  }).join("");
+
+  const textTokens = (scheme.fieldTexts ?? []).map((ft) => {
+    const px = X(ft.x), py = Y(ft.y);
+    const fs = W * 0.032;
+    const w = Math.min(W - px - 4, ft.text.length * fs * 0.62 + fs * 0.9);
+    return `<rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${w.toFixed(1)}" height="${(fs * 1.55).toFixed(1)}" rx="${(fs * 0.35).toFixed(1)}" fill="rgba(0,0,0,0.62)"/>
+      <text x="${(px + fs * 0.45).toFixed(1)}" y="${(py + fs * 1.12).toFixed(1)}" font-size="${fs.toFixed(1)}" font-weight="700" fill="#ffffff">${escHtml(ft.text)}</text>`;
+  }).join("");
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="border-radius:12px;overflow:hidden;display:block">
+    <rect x="0" y="0" width="${W}" height="${H}" fill="#1a4a22"/>
+    ${stripes}${markings}${lineTokens}${playerTokens}${textTokens}
+  </svg>`;
+}
+
+// Pagina A4: area utile 718x1047px (margine 10mm @96dpi, come il fit-page).
+const SCHEME_PAGE_CSS = `
+  @page { size: A4 portrait; margin: 10mm; }
+  body { padding: 0; color: #111; }
+  .scheme-page { width: 718px; height: 1040px; padding: 30px 36px 44px; position: relative; overflow: hidden; background: #fff; }
+  .scheme-page:not(:last-child) { page-break-after: always; break-after: page; }
+  .scheme-head { display: flex; align-items: center; justify-content: space-between; }
+  .scheme-head-left { display: flex; align-items: center; gap: 14px; }
+  .scheme-logo-box { width: auto; max-width: 140px; height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-start; }
+  .scheme-logo-box .logo-img { height: 56px !important; width: auto !important; max-width: 140px !important; object-fit: contain !important; border-radius: 6px !important; }
+  .scheme-logo-box .logo-placeholder { width: 56px !important; height: 56px !important; border-radius: 28px !important; font-size: 26px !important; background: #0E5A3C !important; color: #D4AF37 !important; }
+  .scheme-team { font-size: 22px; font-weight: 900; color: #0E5A3C; }
+  .scheme-kicker { font-size: 11px; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase; color: #888; margin-top: 2px; }
+  .scheme-gold-rule { border: none; border-top: 3px solid #D4AF37; margin: 10px 0 14px; }
+  .scheme-title { font-size: 30px; font-weight: 900; line-height: 1.15; color: #111; }
+  .scheme-meta { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 14px; align-items: center; }
+  .scheme-badge { border-radius: 6px; padding: 3px 11px; font-size: 12px; font-weight: 800; display: inline-block; background: #f0f0f0; color: #333; border: 1px solid #d9d9d9; }
+  .scheme-badge-form { background: #0E5A3C15; color: #0E5A3C; border-color: #0E5A3C40; }
+  .scheme-pitch { display: flex; justify-content: center; }
+  .scheme-legend { display: flex; justify-content: center; gap: 22px; margin-top: 10px; font-size: 11.5px; color: #555; font-weight: 600; }
+  .scheme-legend .lg-arrow { color: #e05252; font-weight: 900; }
+  .scheme-legend .lg-line { color: #b7950b; font-weight: 900; }
+  .scheme-notes-title { background: #e8e8e8; color: #111; border: 1.5px solid #111; border-bottom: none; font-size: 13.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; padding: 5px 9px; margin-top: 14px; }
+  .scheme-notes-body { border: 1.5px solid #111; padding: 2px 10px; font-size: 14.5px; line-height: 27px; color: #111; overflow: hidden; background: repeating-linear-gradient(to bottom, transparent 0, transparent 26px, #c9c9c9 26px, #c9c9c9 27px); }
+  .scheme-foot { position: absolute; left: 36px; right: 36px; bottom: 16px; display: flex; justify-content: space-between; font-size: 10px; color: #888; }
+  .scheme-foot .brand { color: #0E5A3C; font-weight: 800; }
+  /* Copertina Libro schemi */
+  .book-cover { background: linear-gradient(160deg, #0E5A3C 0%, #123524 55%, #0a2a1e 100%); color: #fff; padding: 56px 52px 48px; }
+  .book-cover .cover-top { display: flex; justify-content: space-between; align-items: flex-start; }
+  .book-cover .cover-logo-box { width: 220px; height: 110px; display: flex; align-items: center; justify-content: flex-start; }
+  .book-cover .cover-logo-box .logo-img { height: 110px !important; width: auto !important; max-width: 220px !important; object-fit: contain !important; border-radius: 10px !important; }
+  .book-cover .cover-logo-box .logo-placeholder { width: 110px !important; height: 110px !important; border-radius: 55px !important; font-size: 52px !important; background: #D4AF37 !important; color: #0E5A3C !important; }
+  .book-cover .cover-brand { font-size: 13px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; color: #D4AF37; text-align: right; }
+  .book-cover .cover-team { margin-top: 120px; font-size: 26px; font-weight: 800; color: #b7e4c7; }
+  .book-cover .cover-title { margin-top: 8px; font-size: 76px; font-weight: 900; line-height: 1.02; letter-spacing: 0.5px; text-transform: uppercase; }
+  .book-cover .cover-rule { border: none; border-top: 5px solid #D4AF37; width: 150px; margin: 30px 0; }
+  .book-cover .cover-sub { font-size: 19px; line-height: 1.5; color: #e6f2ea; max-width: 500px; }
+  .book-cover .cover-meta { position: absolute; left: 52px; right: 52px; bottom: 48px; display: flex; justify-content: space-between; font-size: 15px; font-weight: 700; color: #d9eadf; }
+  /* Indice */
+  .book-index-title { font-size: 34px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px; color: #111; }
+  .book-index-row { display: flex; align-items: baseline; gap: 12px; padding: 9px 2px; border-bottom: 1px solid #e2e2e2; }
+  .book-index-num { width: 34px; flex-shrink: 0; font-size: 15px; font-weight: 900; color: #0E5A3C; }
+  .book-index-name { flex: 1; font-size: 16.5px; font-weight: 700; color: #111; }
+  .book-index-meta { font-size: 12.5px; color: #777; font-weight: 600; }
+  .book-index-page { width: 44px; flex-shrink: 0; text-align: right; font-size: 15px; font-weight: 800; color: #111; }
+  @media print { body { padding: 0; } .close-bar { display: none; } }
+`;
+
+function schemePageHtml(
+  header: PdfHeader,
+  scheme: SchemePdfData,
+  opts: { kicker: string; pageLabel?: string }
+): string {
+  const notesText = (scheme.notes ?? "").trim();
+  const ratio = SCHEME_RATIO[scheme.fieldType] ?? 1.55;
+  // Budget verticale: intestazione+titolo ~190px, legenda 30, note minime
+  // 4 righe (~140px con titolo), piede 44. Il diagramma prende il resto,
+  // mai oltre la larghezza utile (646px): sempre intero, mai tagliato.
+  const notesLines = notesText
+    ? Math.min(10, Math.max(4, notesText.split("\n").reduce((n, p) => n + Math.max(1, Math.ceil(p.length / 88)), 0)))
+    : 5;
+  const notesBodyPx = notesLines * 27 + 6;
+  const pitchMaxH = 1040 - 30 - 44 - 86 - 104 - 30 - 14 - (32 + notesBodyPx);
+  const pitchW = Math.max(300, Math.min(646, Math.floor(pitchMaxH / ratio)));
+  const badges = [
+    scheme.formation && scheme.formation !== "—" ? `<span class="scheme-badge scheme-badge-form">${escHtml(scheme.formation)}</span>` : "",
+    `<span class="scheme-badge">${SCHEME_FIELD_LABEL[scheme.fieldType] ?? "Campo"}</span>`,
+    scheme.category ? `<span class="scheme-badge">${escHtml(scheme.category)}</span>` : "",
+  ].join("");
+  return `
+  <div class="scheme-page">
+    <div class="scheme-head">
+      <div class="scheme-head-left">
+        <div class="scheme-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
+        <div>
+          <div class="scheme-team">${escHtml(header.teamName || "MisterProLab")}</div>
+          <div class="scheme-kicker">${escHtml(opts.kicker)}</div>
+        </div>
+      </div>
+      <div class="header-brand">
+        <img src="https://app.misterprolab.it/logo.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
+      </div>
+    </div>
+    <hr class="scheme-gold-rule" />
+    <div class="scheme-title">${escHtml(scheme.name || "Schema tattico")}</div>
+    <div class="scheme-meta">${badges}</div>
+    <div class="scheme-pitch">${buildSchemePitchSvg(scheme, pitchW)}</div>
+    <div class="scheme-legend">
+      <span><span class="lg-arrow">━━▶</span> Freccia</span>
+      <span><span class="lg-line">┅┅┅</span> Linea</span>
+      <span>⚽ Pallone</span>
+    </div>
+    <div class="scheme-notes-title">Note</div>
+    <div class="scheme-notes-body" style="height:${notesBodyPx}px">${notesText ? escHtml(notesText).replace(/\n/g, "<br/>") : ""}</div>
+    <div class="scheme-foot"><span>${escHtml(opts.kicker)} · <span class="brand">MisterProLab</span> CoachBoard</span><span>${escHtml(opts.pageLabel ?? "")}</span></div>
+  </div>`;
+}
+
+export function buildSchemePdfHtml(header: PdfHeader, scheme: SchemePdfData): string {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escHtml(scheme.name || "Schema tattico")}</title><style>${BASE_CSS}${SCHEME_PAGE_CSS}${accentCss(header)}</style></head><body data-pdf-pages="1">
+    ${schemePageHtml(header, scheme, { kicker: "Campo Tattico" })}
+  </body></html>`;
+}
+
+export function exportSchemePdf(header: PdfHeader, scheme: SchemePdfData) {
+  _printHtml(buildSchemePdfHtml(header, scheme), scheme.name || "Schema tattico");
+}
+
+export interface SchemiBookOptions {
+  dateLabel: string;      // già formattata in italiano, es. "13 dicembre 2026"
+  coachName?: string;
+}
+
+const INDEX_ROWS_PER_PAGE = 20;
+
+export function buildSchemiBookPdfHtml(header: PdfHeader, schemes: SchemePdfData[], opts: SchemiBookOptions): string {
+  const indexPages = Math.max(1, Math.ceil(schemes.length / INDEX_ROWS_PER_PAGE));
+  const firstSchemePage = 1 + indexPages + 1; // copertina + indice/i + primo schema
+  const totalPages = firstSchemePage + schemes.length - 1;
+
+  const cover = `
+  <div class="scheme-page book-cover">
+    <div class="cover-top">
+      <div class="cover-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
+      <div class="cover-brand">MisterProLab<br/>CoachBoard</div>
+    </div>
+    <div class="cover-team">${escHtml(header.teamName || "MisterProLab")}</div>
+    <div class="cover-title">Libro<br/>schemi</div>
+    <hr class="cover-rule" />
+    <div class="cover-sub">Le situazioni del Campo Tattico raccolte in un unico quaderno: uno schema per pagina, con le note del mister.</div>
+    <div class="cover-meta">
+      <span>${schemes.length} ${schemes.length === 1 ? "schema" : "schemi"}${opts.coachName ? ` · Mister ${escHtml(opts.coachName)}` : ""}</span>
+      <span>${escHtml(opts.dateLabel)}</span>
+    </div>
+  </div>`;
+
+  const indexHtml = Array.from({ length: indexPages }, (_, pi) => {
+    const rows = schemes
+      .slice(pi * INDEX_ROWS_PER_PAGE, (pi + 1) * INDEX_ROWS_PER_PAGE)
+      .map((sc, j) => {
+        const i = pi * INDEX_ROWS_PER_PAGE + j;
+        const meta = [sc.formation && sc.formation !== "—" ? sc.formation : "", sc.category ?? ""].filter(Boolean).join(" · ");
+        return `<div class="book-index-row">
+          <span class="book-index-num">${i + 1}</span>
+          <span class="book-index-name">${escHtml(sc.name || "Schema tattico")}</span>
+          <span class="book-index-meta">${escHtml(meta)}</span>
+          <span class="book-index-page">${firstSchemePage + i}</span>
+        </div>`;
+      }).join("");
+    return `
+    <div class="scheme-page">
+      <div class="scheme-head">
+        <div class="scheme-head-left">
+          <div class="scheme-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
+          <div>
+            <div class="scheme-team">${escHtml(header.teamName || "MisterProLab")}</div>
+            <div class="scheme-kicker">Libro schemi</div>
+          </div>
+        </div>
+      </div>
+      <hr class="scheme-gold-rule" />
+      <div class="book-index-title">Indice</div>
+      <div style="margin-top:16px">${rows}</div>
+      <div class="scheme-foot"><span>Libro schemi · <span class="brand">MisterProLab</span> CoachBoard</span><span>Pagina ${2 + pi} di ${totalPages}</span></div>
+    </div>`;
+  }).join("");
+
+  const schemePages = schemes.map((sc, i) =>
+    schemePageHtml(header, sc, {
+      kicker: "Libro schemi",
+      pageLabel: `Pagina ${firstSchemePage + i} di ${totalPages}`,
+    })
+  ).join("");
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Libro schemi ${escHtml(header.teamName || "")}</title><style>${BASE_CSS}${SCHEME_PAGE_CSS}${accentCss(header)}</style></head><body data-pdf-pages="${totalPages}">
+    ${cover}${indexHtml}${schemePages}
+  </body></html>`;
+}
+
+export function exportSchemiBookPdf(header: PdfHeader, schemes: SchemePdfData[], opts: SchemiBookOptions) {
+  _printHtml(buildSchemiBookPdfHtml(header, schemes, opts), `Libro schemi ${header.teamName || "MisterProLab"}`);
+}
+
+// ─── Campo tattico (legacy: SVG già pronto dal chiamante) ─────────────────────
 export interface TacticalPdfData {
   boardName?: string;
   svgContent: string; // SVG string del campo
@@ -1019,7 +1340,7 @@ function _showIOSViewer(html: string) {
   // horizontally (labels included); the user can still pinch-zoom.
   const fitFrame = () => {
     try {
-      const docW = html.includes('id="fitpage"') ? FIT_W : 794;
+      const docW = html.includes('id="fitpage"') || html.includes("data-pdf-pages") ? FIT_W : 794;
       const avail = frame.clientWidth || window.innerWidth || docW;
       const s = Math.min(1, avail / docW);
       const d = frame.contentDocument;
@@ -1115,7 +1436,8 @@ async function _generatePdfBlobWeb(html: string, filename: string, scale = 2): P
   const css = Array.from(parsed.querySelectorAll("style")).map(s => s.textContent ?? "").join("\n")
     .replace(/(^|[}\s])body\s*\{/g, "$1.cb-pdf-root {");
   const isFit = !!parsed.querySelector("#fitpage");
-  let width = isFit ? FIT_W : 794;
+  const isPages = !!parsed.querySelector("[data-pdf-pages]") || parsed.body.hasAttribute("data-pdf-pages");
+  let width = isFit || isPages ? FIT_W : 794;
 
   const host = document.createElement("div");
   // Keep the render on-screen (invisible) — far off-screen positioning
@@ -1141,7 +1463,7 @@ async function _generatePdfBlobWeb(html: string, filename: string, scale = 2): P
     const html2pdf = (await import("html2pdf.js")).default;
     const blob: Blob = await html2pdf().set({
       filename,
-      margin: isFit ? [10, 10, 10, 10] : [8, 8, 8, 8],
+      margin: isFit || isPages ? [10, 10, 10, 10] : [8, 8, 8, 8],
       image: { type: "jpeg", quality: 0.98 },
       html2canvas: { scale, useCORS: true, logging: false, width, windowWidth: width, x: 0, y: 0, scrollX: 0, scrollY: 0 },
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
