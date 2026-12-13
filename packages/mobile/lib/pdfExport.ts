@@ -57,6 +57,10 @@ function accentCss(header: PdfHeader): string {
   .scheme-badge-form { background: ${accentText}15; color: ${accentText}; border-color: ${accentText}40; }
   .scheme-foot .brand { color: ${accentText}; }
   .book-index-num { color: ${accentText}; }
+  ${header.accentColor && /^#[0-9a-fA-F]{6}$/.test(header.accentColor) ? `
+  /* Copertina Libro schemi: colore squadra solo come accento sottile */
+  .book-cover { border-top-color: ${accent}; }
+  .book-cover .cover-rule { border-top-color: ${accent}; }` : ""}
   `;
 }
 
@@ -1117,18 +1121,21 @@ const SCHEME_PAGE_CSS = `
   .scheme-notes-body { border: 1.5px solid #111; padding: 2px 10px; font-size: 14.5px; line-height: 27px; color: #111; overflow: hidden; background: repeating-linear-gradient(to bottom, transparent 0, transparent 26px, #c9c9c9 26px, #c9c9c9 27px); }
   .scheme-foot { position: absolute; left: 36px; right: 36px; bottom: 16px; display: flex; justify-content: space-between; font-size: 10px; color: #888; }
   .scheme-foot .brand { color: #0E5A3C; font-weight: 800; }
-  /* Copertina Libro schemi */
-  .book-cover { background: linear-gradient(160deg, #0E5A3C 0%, #123524 55%, #0a2a1e 100%); color: #fff; padding: 56px 52px 48px; }
+  /* Copertina Libro schemi: minimal e neutra (bianco, stampabile).
+     Il colore squadra compare solo come filetto sottile (accentCss),
+     mai come fondo: non tutti i mister gradiscono il verde. */
+  .book-cover { background: #fff; color: #111; padding: 60px 56px 52px; border-top: 6px solid #111; }
   .book-cover .cover-top { display: flex; justify-content: space-between; align-items: flex-start; }
-  .book-cover .cover-logo-box { width: 220px; height: 110px; display: flex; align-items: center; justify-content: flex-start; }
-  .book-cover .cover-logo-box .logo-img { height: 110px !important; width: auto !important; max-width: 220px !important; object-fit: contain !important; border-radius: 10px !important; }
-  .book-cover .cover-logo-box .logo-placeholder { width: 110px !important; height: 110px !important; border-radius: 55px !important; font-size: 52px !important; background: #D4AF37 !important; color: #0E5A3C !important; }
-  .book-cover .cover-brand { font-size: 13px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; color: #D4AF37; text-align: right; }
-  .book-cover .cover-team { margin-top: 120px; font-size: 26px; font-weight: 800; color: #b7e4c7; }
-  .book-cover .cover-title { margin-top: 8px; font-size: 76px; font-weight: 900; line-height: 1.02; letter-spacing: 0.5px; text-transform: uppercase; }
-  .book-cover .cover-rule { border: none; border-top: 5px solid #D4AF37; width: 150px; margin: 30px 0; }
-  .book-cover .cover-sub { font-size: 19px; line-height: 1.5; color: #e6f2ea; max-width: 500px; }
-  .book-cover .cover-meta { position: absolute; left: 52px; right: 52px; bottom: 48px; display: flex; justify-content: space-between; font-size: 15px; font-weight: 700; color: #d9eadf; }
+  .book-cover .cover-logo-box { width: 200px; height: 96px; display: flex; align-items: center; justify-content: flex-start; }
+  .book-cover .cover-logo-box .logo-img { height: 96px !important; width: auto !important; max-width: 200px !important; object-fit: contain !important; }
+  .book-cover .cover-logo-box .logo-placeholder { width: 84px !important; height: 84px !important; border-radius: 42px !important; font-size: 40px !important; background: #f0f0f0 !important; color: #555 !important; border: 1.5px solid #d9d9d9; }
+  .book-cover .cover-brand { font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: #999; text-align: right; line-height: 1.7; }
+  .book-cover .cover-team { margin-top: 150px; font-size: 15px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; color: #777; }
+  .book-cover .cover-title { margin-top: 10px; font-size: 68px; font-weight: 900; line-height: 1.04; letter-spacing: 0.5px; text-transform: uppercase; color: #111; }
+  .book-cover .cover-rule { border: none; border-top: 4px solid #111; width: 72px; margin: 32px 0; }
+  .book-cover .cover-sub { font-size: 17px; line-height: 1.55; color: #555; max-width: 470px; }
+  .book-cover .cover-coach { margin-top: 26px; font-size: 16px; font-weight: 700; color: #111; }
+  .book-cover .cover-meta { position: absolute; left: 56px; right: 56px; bottom: 52px; display: flex; justify-content: space-between; border-top: 1px solid #e2e2e2; padding-top: 16px; font-size: 14px; font-weight: 600; color: #777; }
   /* Indice */
   .book-index-title { font-size: 34px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px; color: #111; }
   .book-index-row { display: flex; align-items: baseline; gap: 12px; padding: 9px 2px; border-bottom: 1px solid #e2e2e2; }
@@ -1221,8 +1228,9 @@ export function buildSchemiBookPdfHtml(header: PdfHeader, schemes: SchemePdfData
     <div class="cover-title">Libro<br/>schemi</div>
     <hr class="cover-rule" />
     <div class="cover-sub">Le situazioni del Campo Tattico raccolte in un unico quaderno: uno schema per pagina, con le note del mister.</div>
+    ${opts.coachName ? `<div class="cover-coach">Mister ${escHtml(opts.coachName)}</div>` : ""}
     <div class="cover-meta">
-      <span>${schemes.length} ${schemes.length === 1 ? "schema" : "schemi"}${opts.coachName ? ` · Mister ${escHtml(opts.coachName)}` : ""}</span>
+      <span>${schemes.length} ${schemes.length === 1 ? "schema" : "schemi"}</span>
       <span>${escHtml(opts.dateLabel)}</span>
     </div>
   </div>`;
