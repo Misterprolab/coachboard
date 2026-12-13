@@ -298,6 +298,16 @@ export default function LoginScreen() {
           </TouchableOpacity>
         </View>
 
+        {Platform.OS === "web" && (
+          <View style={styles.installHint}>
+            <Text style={styles.installTitle}>Usa CoachBoard come un'app</Text>
+            <Text style={styles.installText}>
+              iPhone (Safari): tocca Condividi, poi «Aggiungi alla schermata Home».{"\n"}
+              Android (Chrome): apri il menu ⋮, poi «Installa app» o «Aggiungi a schermata Home».
+            </Text>
+          </View>
+        )}
+
         <Text style={styles.footer}>MisterProLab — Allenare i dilettanti come professionisti</Text>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -592,6 +602,27 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     fontSize: 15,
     textAlign: "center",
+  },
+  installHint: {
+    width: "100%",
+    maxWidth: 460,
+    marginTop: 16,
+    backgroundColor: "#132a1a",
+    borderWidth: 1,
+    borderColor: "#1e4029",
+    borderRadius: 12,
+    padding: 14,
+  },
+  installTitle: {
+    color: "#e8f5e9",
+    fontSize: 13.5,
+    fontWeight: "700",
+    marginBottom: 5,
+  },
+  installText: {
+    color: "#9fc7a6",
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   footer: {
     color: "#4a5e4f",
