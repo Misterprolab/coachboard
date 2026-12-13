@@ -2645,7 +2645,8 @@ const app = new Hono()
     const etag = `"ex-${Bun.hash(payload).toString(16)}"`;
     c.header('ETag', etag);
     c.header('Cache-Control', 'private, no-cache');
-    if (c.req.header('if-none-match') === etag) return c.body(null, 304);
+    const inm = (c.req.header('if-none-match') ?? '').replace(/^W\//, '');
+    if (inm === etag) return c.body(null, 304);
     return c.body(payload, 200, { 'Content-Type': 'application/json; charset=utf-8' });
   })
   .post('/exercises', authMiddleware, async (c) => {
