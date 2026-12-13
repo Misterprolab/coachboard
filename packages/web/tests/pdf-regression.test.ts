@@ -359,4 +359,99 @@ describe("template export PDF", () => {
     expect(html).toContain("<svg>");
     expect(html).toContain("Schema corner");
   });
+
+  // ─── Schemi Campo Tattico: PDF singolo + Libro schemi ────────────────────
+  const demoScheme = (name: string, extra: any = {}) => ({
+    name,
+    formation: "4-3-3",
+    fieldType: "full",
+    category: "Costruzione",
+    notes: "Uscita dal basso: il mediano si abbassa tra i centrali.",
+    fieldW: 343,
+    fieldH: 343 * 1.55,
+    players: [
+      { x: 171, y: 484, label: "POR", color: "#1abc9c", team: "home" },
+      { x: 51, y: 404, label: "TD", color: "#3498db", team: "home" },
+      { x: 130, y: 404, label: "DC", color: "#3498db", team: "home" },
+      { x: 171, y: 266, label: "MCD", color: "#f1c40f", team: "home" },
+      { x: 171, y: 106, label: "PC", color: "#e74c3c", team: "home" },
+      { x: 171, y: 60, label: "", color: "#e74c3c", team: "away" },
+      { x: 140, y: 440, label: "⚽", color: "#ffffff", team: "ball" },
+    ],
+    lines: [
+      { x1: 140, y1: 440, x2: 165, y2: 285, type: "arrow" },
+      { x1: 51, y1: 404, x2: 60, y2: 200, type: "line" },
+    ],
+    fieldTexts: [{ x: 200, y: 300, text: "Terzo uomo" }],
+    ...extra,
+  });
+
+  test("Schema singolo: pagina A4 con diagramma fedele, note e legenda", async () => {
+    const html = await capture(() =>
+      pdf.exportSchemePdf(header as any, demoScheme("Uscita dal basso 4-3-3") as any)
+    );
+    expect(html).toContain('data-pdf-pages="1"');
+    expect(html).toContain("Uscita dal basso 4-3-3");
+    expect(html).toContain("Campo Tattico");
+    expect(html).toContain("4-3-3");
+    expect(html).toContain("Costruzione");
+    // Diagramma: pedine con etichetta, freccia rossa, linea tratteggiata, pallone, testo
+    expect(html).toContain(">POR<");
+    expect(html).toContain(">MCD<");
+    expect(html).toContain("#ff6b6b");
+    expect(html).toContain("stroke-dasharray");
+    expect(html).toContain("⚽");
+    expect(html).toContain("Terzo uomo");
+    // Note del mister + righe guida
+    expect(html).toContain("il mediano si abbassa tra i centrali");
+    expect(html).toContain("repeating-linear-gradient");
+    expect(html).toContain("MisterProLab");
+  });
+
+  test("Schema singolo: metà campo, note vuote con righe a mano, escaping", () => {
+    const html = pdf.buildSchemePdfHtml(header as any, demoScheme('Corner <b>"speciale"</b>', {
+      fieldType: "half", fieldH: 343 * 0.85, notes: null, category: null,
+    }) as any);
+    expect(html).toContain("Metà campo");
+    expect(html).toContain("Corner &lt;b&gt;&quot;speciale&quot;&lt;/b&gt;");
+    expect(html).not.toContain('<b>"speciale"</b>');
+    expect(html).toContain("scheme-notes-body");
+  });
+
+  test("Libro schemi: copertina, indice con numeri di pagina, uno schema per pagina", async () => {
+    const schemes = [
+      demoScheme("Uscita dal basso"),
+      demoScheme("Pressing alto", { fieldType: "threequarter", fieldH: 343 * 1.18, category: "Fase difensiva" }),
+      demoScheme("Corner offensivo", { fieldType: "half", fieldH: 343 * 0.85, notes: null }),
+    ];
+    const html = await capture(() =>
+      pdf.exportSchemiBookPdf(header as any, schemes as any, { dateLabel: "13 dicembre 2026", coachName: "Giacomo Rabà" })
+    );
+    // Copertina + indice + 3 schemi = 5 pagine
+    expect(html).toContain('data-pdf-pages="5"');
+    expect(html).toContain("book-cover");
+    expect(html).toContain("Libro");
+    expect(html).toContain("3 schemi");
+    expect(html).toContain("Mister Giacomo Rabà");
+    expect(html).toContain("13 dicembre 2026");
+    // Indice con pagine reali (schemi da pagina 3)
+    expect(html).toContain("Indice");
+    expect(html).toContain("book-index-row");
+    for (const n of ["Uscita dal basso", "Pressing alto", "Corner offensivo"]) expect(html).toContain(n);
+    expect(html).toContain("Pagina 3 di 5");
+    expect(html).toContain("Pagina 5 di 5");
+    // Interruzioni di pagina tra copertina/indice/schemi
+    expect(html).toContain("page-break-after: always");
+    const pageDivs = html.match(/class="scheme-page/g) ?? [];
+    expect(pageDivs.length).toBe(5);
+  });
+
+  test("Libro schemi: molti schemi → indice su più pagine, numeri coerenti", () => {
+    const schemes = Array.from({ length: 25 }, (_, i) => demoScheme(`Schema ${i + 1}`));
+    const html = pdf.buildSchemiBookPdfHtml(header as any, schemes as any, { dateLabel: "13 dicembre 2026" });
+    // Copertina + 2 indici (20+5) + 25 schemi = 28 pagine
+    expect(html).toContain('data-pdf-pages="28"');
+    expect(html).toContain("Pagina 28 di 28");
+    expect(html).toContain("Schema 25");
+  });
 });
