@@ -13,8 +13,11 @@ import { useI18n } from "../lib/i18n";
 import { getEmail } from "../lib/authStore";
 import {
   ArrowLeft, Trash, PencilSimple, Plus, FolderOpen,
-  Star,
+  Star, FilePdf, BookOpen, CheckSquare, Square,
 } from "phosphor-react-native";
+import { exportSchemePdf, exportSchemiBookPdf, type SchemePdfData } from "../lib/pdfExport";
+import { useProfile } from "../lib/profile";
+import { showToast } from "../lib/toastStore";
 import Svg, { Rect, Circle, Line as SvgLine, Path } from "react-native-svg";
 import { loadSchemes, saveScheme, deleteScheme, type TacticalScheme } from "../lib/tacticalSync";
 
@@ -33,6 +36,7 @@ interface TacticBoard {
   players: PlayerToken[]; lines: DrawnLine[]; savedAt: number;
   favorite?: boolean;
   category?: string;
+  notes?: string;
   isCustom?: boolean;
   fieldW?: number;
   fieldH?: number;
@@ -44,7 +48,7 @@ function schemeToBoard(sch: TacticalScheme): TacticBoard {
   return {
     id: sch.id, name: sch.name, formation: sch.formation, fieldType: sch.fieldType,
     players: sch.players, lines: sch.lines, fieldTexts: sch.fieldTexts,
-    savedAt: sch.savedAt, favorite: sch.favorite, category: sch.category,
+    savedAt: sch.savedAt, favorite: sch.favorite, category: sch.category, notes: sch.notes,
     fieldW: sch.fieldW, fieldH: sch.fieldH, pendingSync: sch.pendingSync,
   };
 }
@@ -52,7 +56,7 @@ function boardToScheme(b: TacticBoard): TacticalScheme {
   return {
     id: b.id, clientId: /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(b.id) ? null : b.id,
     name: b.name, formation: b.formation, fieldType: b.fieldType,
-    favorite: b.favorite, category: b.category,
+    favorite: b.favorite, category: b.category, notes: b.notes,
     players: b.players, lines: b.lines, fieldTexts: b.fieldTexts ?? [],
     fieldW: b.fieldW ?? 343, fieldH: b.fieldH ?? 343 * 1.55, savedAt: b.savedAt,
   };
@@ -235,7 +239,8 @@ export default function TacticalLibraryScreen() {
   const s = useMemo(() => mkStyles(c), [c]);
   const { t } = useI18n();
   const router = useRouter();
-  const { from } = useLocalSearchParams<{ from?: string }>();
+  const { from, select } = useLocalSearchParams<{ from?: string; select?: string }>();
+  const profile = useProfile();
   const goBack = () => {
     if (from === 'tactical') router.replace('/tactical' as any);
     else router.replace('/(tabs)' as any);
@@ -257,12 +262,26 @@ export default function TacticalLibraryScreen() {
   const [deleteTarget, setDeleteTarget] = useState<TacticBoard | null>(null);
 
   const [loading, setLoading] = useState(true);
+  // Selezione per il Libro schemi PDF
+  const [selectMode, setSelectMode] = useState(select === "1");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectionInit, setSelectionInit] = useState(false);
   useFocusEffect(
     useCallback(() => {
       let alive = true;
       setLoading(true);
       loadSchemes()
-        .then(schemes => { if (alive) setBoards(schemes.map(schemeToBoard)); })
+        .then(schemes => {
+          if (!alive) return;
+          const bs = schemes.map(schemeToBoard);
+          setBoards(bs);
+          if (select === "1") {
+            setSelectionInit(prev => {
+              if (!prev) setSelectedIds(new Set(bs.map(b => b.id)));
+              return true;
+            });
+          }
+        })
         .catch(() => loadAllBoards().then(b => { if (alive) setBoards(b); }))
         .finally(() => { if (alive) setLoading(false); });
       return () => { alive = false; };
@@ -327,6 +346,53 @@ export default function TacticalLibraryScreen() {
   };
 
   const newBoard = () => router.push({ pathname: "/tactical", params: { from: "tactical-library" } } as any);
+
+  // ── Export PDF schemi / Libro schemi ─────────────────────────────────────
+  const pdfHeader = () => {
+    const team = profile.activeTeam?.();
+    return {
+      teamName: team?.name || "MisterProLab",
+      logoUrl: team?.logoUri,
+      accentColor: team?.color ?? null,
+      title: t("Libro schemi", "Scheme book"),
+    };
+  };
+  const boardToPdfData = (b: TacticBoard): SchemePdfData => ({
+    name: b.name,
+    formation: b.formation,
+    fieldType: b.fieldType,
+    category: b.category ?? null,
+    notes: b.notes ?? null,
+    players: b.players.map(pl => ({ x: pl.x, y: pl.y, label: pl.label, color: pl.color, team: pl.team })),
+    lines: b.lines.map(l => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, type: l.type })),
+    fieldTexts: (b.fieldTexts ?? []).map(ft => ({ x: ft.x, y: ft.y, text: ft.text })),
+    fieldW: b.fieldW ?? 343,
+    fieldH: b.fieldH ?? (b.fieldW ?? 343) * (b.fieldType === "half" ? 0.85 : b.fieldType === "threequarter" ? 1.18 : 1.55),
+  });
+  const handleExportSingle = (board: TacticBoard) => exportSchemePdf(pdfHeader(), boardToPdfData(board));
+  const toggleSelected = (id: string) =>
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  const enterSelectMode = () => {
+    setSelectMode(true);
+    setSelectedIds(new Set(filteredBoards.map(b => b.id)));
+  };
+  const handleExportBook = () => {
+    const chosen = filteredBoards.filter(b => selectedIds.has(b.id));
+    if (chosen.length === 0) {
+      showToast(t("Seleziona almeno uno schema", "Select at least one scheme"));
+      return;
+    }
+    const coach = profile.displayName() ?? "";
+    exportSchemiBookPdf(pdfHeader(), chosen.map(boardToPdfData), {
+      dateLabel: new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
+      coachName: coach || undefined,
+    });
+    showToast(t(`Libro schemi: ${chosen.length} schemi in PDF`, `Scheme book: ${chosen.length} schemes in PDF`));
+  };
 
   const SCREEN_W = 375;
   const FW_REF = SCREEN_W - 32;
@@ -498,6 +564,17 @@ export default function TacticalLibraryScreen() {
             {t("Preferiti", "Favourites")} {favCount > 0 ? `(${favCount})` : ""}
           </Text>
         </TouchableOpacity>
+        <View style={{ flex: 1 }} />
+        <TouchableOpacity
+          style={[s.tab, selectMode && { backgroundColor: "#D4AF37", borderColor: "#D4AF37" }]}
+          onPress={() => (selectMode ? setSelectMode(false) : enterSelectMode())}
+          activeOpacity={0.8}
+        >
+          <BookOpen size={14} weight="fill" color={selectMode ? "#111" : "#D4AF37"} />
+          <Text style={[s.tabTxt, selectMode && { color: "#111" }]}>
+            {selectMode ? t("Chiudi selezione", "Close selection") : t("Libro schemi PDF", "Scheme book PDF")}
+          </Text>
+        </TouchableOpacity>
       </View>
 
       {/* ── List ───────────────────────────────────────────────────────── */}
@@ -551,9 +628,14 @@ export default function TacticalLibraryScreen() {
               <TouchableOpacity
                 key={board.id}
                 style={[s.card, isFav && s.cardFav]}
-                onPress={() => openBoard(board)}
+                onPress={() => (selectMode ? toggleSelected(board.id) : openBoard(board))}
                 activeOpacity={0.85}
               >
+                {selectMode && (
+                  selectedIds.has(board.id)
+                    ? <CheckSquare size={26} weight="fill" color={c.primary} />
+                    : <Square size={26} color={c.textMuted} />
+                )}
                 {/* Thumbnail */}
                 <View style={s.thumb}>
                   <BoardThumbnail board={board} originalW={board.fieldW ?? FW_REF} originalH={fh} />
@@ -616,6 +698,14 @@ export default function TacticalLibraryScreen() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={s.actionBtn}
+                    onPress={() => handleExportSingle(board)}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    accessibilityLabel={t("PDF di questo schema", "PDF of this scheme")}
+                  >
+                    <FilePdf color="#D4AF37" size={19} weight="fill" />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.actionBtn}
                     onPress={() => handleDelete(board)}
                     hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   >
@@ -635,6 +725,35 @@ export default function TacticalLibraryScreen() {
           </TouchableOpacity>
         )}
       </ScrollView>
+
+      {selectMode && (
+        <View style={s.selectBar}>
+          <TouchableOpacity
+            style={s.selectBarBtn}
+            onPress={() => setSelectedIds(new Set(filteredBoards.map(b => b.id)))}
+            activeOpacity={0.8}
+          >
+            <Text style={s.selectBarBtnTxt}>{t("Tutti", "All")}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={s.selectBarBtn}
+            onPress={() => setSelectedIds(new Set())}
+            activeOpacity={0.8}
+          >
+            <Text style={s.selectBarBtnTxt}>{t("Nessuno", "None")}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.selectBarMain, selectedIds.size === 0 && { opacity: 0.4 }]}
+            onPress={handleExportBook}
+            activeOpacity={0.85}
+          >
+            <BookOpen size={17} weight="fill" color="#111" />
+            <Text style={s.selectBarMainTxt}>
+              {t(`Crea Libro schemi (${selectedIds.size})`, `Create scheme book (${selectedIds.size})`)}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </SafeAreaView>
   );
 }
@@ -741,6 +860,22 @@ function mkStyles(c: ThemeColors) {
       borderStyle: "dashed",
     },
     addCtaTxt: { fontSize: 14, fontWeight: "700", color: c.primary },
+
+    selectBar: {
+      flexDirection: "row", alignItems: "center", gap: 8,
+      paddingHorizontal: 16, paddingVertical: 12,
+      borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.bgCard,
+    },
+    selectBarBtn: {
+      paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12,
+      borderWidth: 1, borderColor: c.border,
+    },
+    selectBarBtnTxt: { fontSize: 13, fontWeight: "700", color: c.text },
+    selectBarMain: {
+      flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+      backgroundColor: "#D4AF37", paddingVertical: 12, borderRadius: 12,
+    },
+    selectBarMainTxt: { fontSize: 14, fontWeight: "800", color: "#111" },
 
     // modals
     modalOverlay: {
