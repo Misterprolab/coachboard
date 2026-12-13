@@ -73,10 +73,10 @@ const STEPS: Step[] = [
     icon: (c) => <ChalkboardTeacher color={c.primary} size={54} weight="fill" />,
     titleIt: "Campo Tattico",
     titleEn: "Tactical Board",
-    bodyIt: "Disegna schemi e situazioni di gioco con frecce di passaggio e movimento: salva le tue lavagne e richiamale quando servono.",
+    bodyIt: "Disegna schemi e situazioni di gioco con frecce di passaggio e movimento: salva le tue lavagne, stampale in PDF o raccoglile nel tuo Libro schemi.",
     bodyEn: "Draw schemes and game situations with passing and movement arrows: save your boards and recall them whenever you need.",
-    bulletsIt: ["Frecce per passaggi, movimenti e tiri", "Schemi salvati sul server", "Esportazione in PDF o immagine"],
-    bulletsEn: ["Arrows for passes, runs and shots", "Schemes saved on the server", "PDF or image export"],
+    bulletsIt: ["Frecce per passaggi, movimenti e tiri", "Schemi salvati sul server, con note", "PDF singolo e Libro schemi stampabile"],
+    bulletsEn: ["Arrows for passes, runs and shots", "Schemes saved on the server, with notes", "Single PDF and printable scheme book"],
     pitch: true,
   },
   {
