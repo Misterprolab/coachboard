@@ -296,7 +296,7 @@ export default function HomeScreen() {
             <Clipboard color={c.accent} size={32} weight="fill" />
             <View style={{ marginLeft: 14 }}>
               <Text style={s.fieldTitle}>{t('Campo Tattico', 'Tactical Board')}</Text>
-              <Text style={s.fieldSub}>{t('Disegna schemi e movimenti', 'Draw formations and movements')}</Text>
+              <Text style={s.fieldSub}>{t('Disegna schemi e stampali nel Libro schemi', 'Draw schemes and print your scheme book')}</Text>
             </View>
           </View>
         </TouchableOpacity>
