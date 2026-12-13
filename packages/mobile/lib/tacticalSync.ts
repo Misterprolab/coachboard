@@ -29,6 +29,7 @@ export interface TacticalScheme {
   fieldType: FieldType;
   favorite?: boolean;
   category?: string;
+  notes?: string;
   players: SchemePlayer[];   // coordinate in pixel rispetto a fieldW/fieldH
   lines: SchemeLine[];
   fieldTexts: SchemeText[];
@@ -70,6 +71,7 @@ export function serverToScheme(sc: any): TacticalScheme {
     fieldType: (sc.fieldType ?? "full") as FieldType,
     favorite: !!sc.favorite,
     category: sc.category ?? undefined,
+    notes: data.notes ?? undefined,
     players: data.players ?? [],
     lines: data.lines ?? [],
     fieldTexts: data.fieldTexts ?? [],
@@ -89,6 +91,7 @@ function schemeToPayload(sch: TacticalScheme) {
     clientId: sch.clientId ?? sch.id,
     data: {
       players: sch.players, lines: sch.lines, fieldTexts: sch.fieldTexts,
+      notes: sch.notes ?? null,
       fieldW: sch.fieldW, fieldH: sch.fieldH,
     },
   };
@@ -106,7 +109,7 @@ async function cacheSchemes(schemes: TacticalScheme[]) {
     await AsyncStorage.setItem(localKey(), JSON.stringify(schemes.map(sch => ({
       id: sch.id, name: sch.name, formation: sch.formation, fieldType: sch.fieldType,
       players: sch.players, lines: sch.lines, fieldTexts: sch.fieldTexts,
-      favorite: !!sch.favorite, category: sch.category, savedAt: sch.savedAt,
+      favorite: !!sch.favorite, category: sch.category, notes: sch.notes, savedAt: sch.savedAt,
     }))));
   } catch {}
 }
@@ -184,7 +187,7 @@ async function loadSchemesFromCacheOnly(): Promise<TacticalScheme[]> {
     return {
       id: b.id, clientId: b.id, name: b.name, formation: b.formation ?? "4-3-3",
       fieldType: (b.fieldType ?? "full") as FieldType, favorite: !!b.favorite,
-      category: b.category, players: b.players ?? [], lines: b.lines ?? [],
+      category: b.category, notes: b.notes, players: b.players ?? [], lines: b.lines ?? [],
       fieldTexts: b.fieldTexts ?? [], fieldW: b.fieldW ?? dims.fieldW, fieldH: b.fieldH ?? dims.fieldH,
       savedAt: b.savedAt ?? Date.now(),
     } as TacticalScheme;
