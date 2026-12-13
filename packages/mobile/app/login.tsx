@@ -37,8 +37,8 @@ const FEATURES: Array<{ icon: React.ReactNode; title: string; text: string }> = 
   },
   {
     icon: <Crosshair color="#2ecc71" size={22} weight="fill" />,
-    title: "Campo tattico",
-    text: "Disegna schemi e movimenti con frecce, direttamente in app.",
+    title: "Campo tattico e Libro schemi",
+    text: "Disegna schemi e movimenti con frecce, stampali in PDF o raccoglili nel tuo Libro schemi da portare in campo.",
   },
   {
     icon: <SoccerBall color="#f1c40f" size={22} weight="fill" />,
