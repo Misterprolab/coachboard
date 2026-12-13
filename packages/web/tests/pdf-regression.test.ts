@@ -430,6 +430,9 @@ describe("template export PDF", () => {
     // Copertina + indice + 3 schemi = 5 pagine
     expect(html).toContain('data-pdf-pages="5"');
     expect(html).toContain("book-cover");
+    // Copertina minimal neutra: fondo bianco, niente verde a tutto campo
+    expect(html).toContain(".book-cover { background: #fff;");
+    expect(html).not.toContain("linear-gradient(160deg, #0E5A3C");
     expect(html).toContain("Libro");
     expect(html).toContain("3 schemi");
     expect(html).toContain("Mister Giacomo Rabà");
