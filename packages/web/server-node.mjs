@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { execSync, spawn } from 'child_process';
+import { gzipSync } from 'zlib';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -56,13 +57,27 @@ function startNodeFallback() {
     const ext = (filePath.split('.').pop() || '').toLowerCase();
     const types = { html:'text/html', js:'application/javascript', css:'text/css',
       png:'image/png', ico:'image/x-icon', json:'application/json', webmanifest:'application/manifest+json', svg:'image/svg+xml' };
+    const serve = (path, type, pathnameForCache) => {
+      const raw = readFileSync(path);
+      const cache = pathnameForCache.endsWith('.html') || pathnameForCache === '/'
+        ? 'no-cache'
+        : (/[.-][0-9a-f]{16,}\.[a-z0-9]+$/i.test(pathnameForCache)
+            ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
+      const headers = { 'Content-Type': type, 'Cache-Control': cache, 'Vary': 'Accept-Encoding' };
+      if ((req.headers['accept-encoding'] || '').includes('gzip') && /\.(js|css|html|json|svg|txt)$/i.test(path) && raw.length > 1024) {
+        const gz = gzipSync(raw);
+        headers['Content-Encoding'] = 'gzip'; headers['Content-Length'] = gz.length;
+        res.writeHead(200, headers); res.end(gz);
+      } else {
+        headers['Content-Length'] = raw.length;
+        res.writeHead(200, headers); res.end(raw);
+      }
+    };
     if (existsSync(filePath) && !filePath.endsWith('/')) {
-      res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' });
-      res.end(readFileSync(filePath));
+      serve(filePath, types[ext] || 'application/octet-stream', pathname);
     } else {
       if (existsSync(indexPath)) {
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        res.end(readFileSync(indexPath));
+        serve(indexPath, 'text/html', '/index.html');
       } else {
         res.writeHead(500); res.end('App not built');
       }
