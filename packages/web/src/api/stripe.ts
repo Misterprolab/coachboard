@@ -177,6 +177,8 @@ export function buildCheckoutParams(config: StripeConfig, user: CheckoutUser, cu
     customer: customerId,
     client_reference_id: user.id,
     locale: "it",
+    // Prezzo sempre in EUR: niente conversione/adaptive pricing in USD.
+    adaptive_pricing: { enabled: false },
     payment_method_collection: "always",
     // Stripe rifiuta allow_promotion_codes insieme a discounts, anche se false.
     ...(discounts ? { discounts } : { allow_promotion_codes: false }),
