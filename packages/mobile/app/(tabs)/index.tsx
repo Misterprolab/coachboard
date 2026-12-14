@@ -70,7 +70,6 @@ export default function HomeScreen() {
   const personalizeHintSeenAt = useProfile((s) => s.personalizeHintSeenAt);
   const markPersonalizeHintSeen = useProfile((s) => s.markPersonalizeHintSeen);
   const [hintLoaded, setHintLoaded] = useState(false);
-  useEffect(() => { const id = setTimeout(() => setHintLoaded(true), 600); return () => clearTimeout(id); }, []);
   const { width } = useWindowDimensions();
   const isWide = width >= 900;
   const s = useMemo(() => mkStyles(c), [c]);
@@ -82,7 +81,14 @@ export default function HomeScreen() {
   };
   const RESULT_COLORS: Record<string, string> = { W: c.primary, D: c.accent, L: c.danger };
 
-  useEffect(() => { profile.load(); }, []);
+  // Il suggerimento personalizzazione si valuta solo dopo il caricamento del
+  // profilo: prima personalizeHintSeenAt è null e la card lampeggerebbe in
+  // home per poi sparire appena il server risponde che era già stata vista.
+  useEffect(() => {
+    let alive = true;
+    profile.load().then(() => { if (alive) setHintLoaded(true); });
+    return () => { alive = false; };
+  }, []);
 
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: () => getSessions() });
   const players = useQuery({ queryKey: ["players"], queryFn: () => getPlayers() });
