@@ -166,19 +166,21 @@ export function buildCheckoutParams(config: StripeConfig, user: CheckoutUser, cu
       ? Math.floor(user.subscriptionExpiry / 1000)
       : undefined;
 
+  const discounts = offer === "aiac" && config.aiacCouponId
+    ? [{ coupon: config.aiacCouponId }]
+    : offer === "aiac" && config.aiacPromotionCodeId
+      ? [{ promotion_code: config.aiacPromotionCodeId }]
+      : undefined;
+
   return {
     mode: "subscription",
     customer: customerId,
     client_reference_id: user.id,
     locale: "it",
     payment_method_collection: "always",
-    allow_promotion_codes: false,
+    // Stripe rifiuta allow_promotion_codes insieme a discounts, anche se false.
+    ...(discounts ? { discounts } : { allow_promotion_codes: false }),
     line_items: [{ price: config.priceId, quantity: 1 }],
-    ...(offer === "aiac" && config.aiacCouponId
-      ? { discounts: [{ coupon: config.aiacCouponId }] }
-      : offer === "aiac" && config.aiacPromotionCodeId
-        ? { discounts: [{ promotion_code: config.aiacPromotionCodeId }] }
-        : {}),
     metadata: { coachboard_user_id: user.id, billing_offer: offer },
     subscription_data: {
       metadata: { coachboard_user_id: user.id, billing_offer: offer },
