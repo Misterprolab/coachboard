@@ -4,13 +4,14 @@
  * blocca le scritture); il rinnovo avviene contattando MisterProLab.
  */
 import React, { useMemo } from "react";
-import { View, Text, StyleSheet } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import { Warning, LockSimple } from "phosphor-react-native";
 import { useTheme } from "../lib/themeStore";
 import type { ThemeColors } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
-import { getSubscriptionExpiry, getSubscriptionStatus, isSubscriptionExpired, isStaffRole, getRole } from "../lib/authStore";
+import { getSubscriptionExpiry, getSubscriptionStatus, isSubscriptionExpired, isStaffRole, getRole, isBillingEnabled } from "../lib/authStore";
 import { formatTsIt, daysUntil } from "../lib/dateUtils";
+import { billingPriceLabel, openStripeBilling } from "../lib/billing";
 
 export function subscriptionInfo() {
   const status = getSubscriptionStatus();
@@ -44,10 +45,15 @@ export default function SubscriptionBanner() {
           <Text style={[s.title, { color: c.danger }]}>{t("Abbonamento scaduto — sola lettura", "Subscription expired — read-only")}</Text>
           <Text style={[s.sub, { color: c.textMuted }]}>
             {t(
-              `Puoi consultare tutti i tuoi dati, ma non salvarne di nuovi. Per rinnovare contatta MisterProLab (Instagram @misterprolab o il gruppo Telegram)${info.expiry ? ` · scaduto il ${formatTsIt(info.expiry)}` : ""}.`,
+              `Puoi consultare tutti i tuoi dati, ma non salvarne di nuovi. Rinnova con Stripe oppure contatta MisterProLab${info.expiry ? ` · scaduto il ${formatTsIt(info.expiry)}` : ""}.`,
               "You can view your data but not save changes. Contact MisterProLab to renew."
             )}
           </Text>
+          {isBillingEnabled() && (
+            <TouchableOpacity onPress={openStripeBilling} style={{ alignSelf: "flex-start", backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, marginTop: 10 }}>
+              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 13 }}>{t(`Rinnova ora · ${billingPriceLabel()}`, "Renew now")}</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
     );
@@ -64,10 +70,15 @@ export default function SubscriptionBanner() {
         </Text>
         <Text style={[s.sub, { color: c.textMuted }]}>
           {t(
-            `Scade il ${formatTsIt(info.expiry)}. Per continuare senza interruzioni contatta MisterProLab per rinnovare (Instagram @misterprolab o il gruppo Telegram).`,
+            `Scade il ${formatTsIt(info.expiry)}. Attiva ora il rinnovo automatico con Stripe: il primo addebito parte solo a fine prova.`,
             `Expires ${formatTsIt(info.expiry)}. Contact MisterProLab to renew.`
           )}
         </Text>
+        {isBillingEnabled() && (
+          <TouchableOpacity onPress={openStripeBilling} style={{ alignSelf: "flex-start", backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, marginTop: 10 }}>
+            <Text style={{ color: "#fff", fontWeight: "900", fontSize: 13 }}>{t(`Attiva ora · ${billingPriceLabel()}`, "Activate now")}</Text>
+          </TouchableOpacity>
+        )}
       </View>
     </View>
   );
