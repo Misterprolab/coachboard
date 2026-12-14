@@ -52,12 +52,17 @@ export function getStripeConfig(env: Record<string, string | undefined> = proces
   if (requestedMode && requestedMode !== "test" && requestedMode !== "live") problems.push("mode");
   if (requestedMode && mode && requestedMode !== mode) problems.push("mode_mismatch");
 
+  const rawCoupon = clean(env.STRIPE_AIAC_COUPON_ID).replace(/^['"]|['"]$/g, "");
+  const couponFromUrl = rawCoupon.match(/\/coupons\/([^/?#\s]+)/)?.[1] ?? rawCoupon;
+  const aiacCouponId = couponFromUrl && !couponFromUrl.startsWith("promo_") ? decodeURIComponent(couponFromUrl) : null;
+  const aiacPromotionCodeId = clean(env.STRIPE_AIAC_PROMOTION_CODE_ID) || (couponFromUrl.startsWith("promo_") ? couponFromUrl : null);
+  if (aiacCouponId && /\s/.test(aiacCouponId)) problems.push("aiac_coupon_id");
   return {
     enabled: problems.length === 0,
     secretKey,
     priceId,
-    aiacPromotionCodeId: clean(env.STRIPE_AIAC_PROMOTION_CODE_ID) || null,
-    aiacCouponId: clean(env.STRIPE_AIAC_COUPON_ID) || null,
+    aiacPromotionCodeId,
+    aiacCouponId,
     webhookSecret,
     appBaseUrl,
     portalConfigurationId: clean(env.STRIPE_PORTAL_CONFIGURATION_ID) || null,
@@ -86,11 +91,34 @@ export function encodeStripeParams(value: unknown, prefix = "", out = new URLSea
 export class StripeApiError extends Error {
   status: number;
   code: string | null;
-  constructor(message: string, status: number, code: string | null = null) {
+  param: string | null;
+  type: string | null;
+  requestId: string | null;
+  constructor(message: string, status: number, code: string | null = null, param: string | null = null, type: string | null = null, requestId: string | null = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.param = param;
+    this.type = type;
+    this.requestId = requestId;
   }
+  diagnostic() {
+    return { stripeStatus: this.status, stripeCode: this.code, stripeParam: this.param, stripeType: this.type, stripeMessage: this.message, stripeRequestId: this.requestId };
+  }
+}
+
+export function stripeDiagnostic(err: unknown) {
+  return err instanceof StripeApiError ? err.diagnostic() : { stripeMessage: err instanceof Error ? err.message : String(err) };
+}
+
+export function validateAiacCoupon(coupon: any): string[] {
+  const problems: string[] = [];
+  if (!coupon?.id) problems.push("coupon_not_found");
+  if (coupon?.valid === false) problems.push("coupon_not_valid");
+  if (coupon?.amount_off !== 1000) problems.push("coupon_amount_not_10_eur");
+  if (String(coupon?.currency ?? "").toLowerCase() !== "eur") problems.push("coupon_currency_not_eur");
+  if (coupon?.duration !== "once") problems.push("coupon_duration_not_once");
+  return problems;
 }
 
 export async function stripeRequest(
@@ -116,7 +144,7 @@ export async function stripeRequest(
   const data: any = await res.json().catch(() => ({}));
   if (!res.ok) {
     const message = data?.error?.message ?? "Stripe non ha completato la richiesta";
-    throw new StripeApiError(message, res.status, data?.error?.code ?? null);
+    throw new StripeApiError(message, res.status, data?.error?.code ?? null, data?.error?.param ?? null, data?.error?.type ?? null, res.headers.get("request-id"));
   }
   return data;
 }
@@ -227,7 +255,10 @@ export function subscriptionPatch(subscription: any, now = Date.now()): Subscrip
   const periodEnd = secondsToMs(subscription?.current_period_end ?? itemPeriodEnd);
   const trialEnd = secondsToMs(subscription?.trial_end);
   const endedAt = secondsToMs(subscription?.ended_at ?? subscription?.canceled_at);
-  const cancelAtPeriodEnd = subscription?.cancel_at_period_end === true;
+  const cancelAt = secondsToMs(subscription?.cancel_at);
+  // Flexible billing (nuove API): disdetta = cancel_at valorizzato,
+  // cancel_at_period_end può restare false.
+  const cancelAtPeriodEnd = subscription?.cancel_at_period_end === true || (!!cancelAt && cancelAt > now);
 
   if (rawStatus === "trialing") {
     return {
