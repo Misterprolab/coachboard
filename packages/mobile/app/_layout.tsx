@@ -42,9 +42,12 @@ const hostname = applicationId ? `${applicationId}-mobile` : "localhost";
 // Verifica server-side: subscription scaduta e/o cambio password obbligatorio
 async function checkSubscriptionServer(): Promise<{ expired: boolean; mustChange: boolean }> {
   try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
     const res = await fetch("/api/auth/me", {
       headers: { Authorization: `Bearer ${localStorage.getItem("cb_auth_token")}`, "Content-Type": "application/json" },
-    });
+      signal: ctrl.signal,
+    }).finally(() => clearTimeout(timer));
     if (res.status === 401 || res.status === 403) return { expired: true, mustChange: false }; // token non valido → tratta come expired
     if (!res.ok) return { expired: false, mustChange: false }; // errore di rete → non fare nulla
     const data = await res.json();
@@ -58,6 +61,8 @@ async function checkSubscriptionServer(): Promise<{ expired: boolean; mustChange
         subscriptionExpiry: data.subscriptionExpiry ?? null,
         subscriptionStatus: data.subscriptionStatus ?? "trial",
         mustChangePassword: mustChange,
+        billingEnabled: data.billingEnabled === true,
+        billingOffer: data.billingOffer ?? "standard",
       });
     }
     return { expired: data.subscriptionExpired === true, mustChange };
@@ -119,16 +124,15 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Ad ogni navigazione: check server-side (scadenza per i coach, cambio password per tutti)
+    // Check server-side in background: NON bloccare il render in attesa della
+    // rete (cold start = schermata bianca). L'app si vede subito, scadenza e
+    // cambio password si applicano appena la risposta arriva.
     if (loggedIn) {
+      setChecked(true);
       checkSubscriptionServer().then(({ expired, mustChange }) => {
-        if (!isStaffRole(getRole()) && expired) {
-          setExpired(true);
-        }
-        if (mustChange && !inChangePasswordPage) {
-          router.replace("/change-password" as any);
-        }
-        setChecked(true);
+        if (!isStaffRole(getRole()) && expired) setExpired(true);
+        else setExpired(false);
+        if (mustChange && !inChangePasswordPage) router.replace("/change-password" as any);
       });
       return;
     }
@@ -136,7 +140,11 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     setChecked(true);
   }, [segments]);
 
-  if (!checked) return null;
+  if (!checked) return (
+    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#f4f6f8" }}>
+      <ActivityIndicator color="#1a8a4a" size="large" />
+    </View>
+  );
   if (expired && !expiredDismissed && isLoggedIn() && segments[0] !== "login") {
     return <SubscriptionExpiredScreen onContinue={() => setExpiredDismissed(true)} />;
   }
