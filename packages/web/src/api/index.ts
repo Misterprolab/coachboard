@@ -8,6 +8,7 @@ import { SignJWT, jwtVerify } from 'jose';
 import {
   buildCheckoutParams,
   getStripeConfig,
+  stripeConfigDiagnostic,
   stripeRequest,
   stripeDiagnostic,
   subscriptionPatch,
@@ -1237,6 +1238,11 @@ const app = new Hono()
     ops.push(db.delete(exercises).where(and(eq(exercises.userId, userId), eq(exercises.isCustom, true))));
     await db.batch(ops as any);
     return c.json({ success: true }, 200);
+  })
+
+  // Diagnostica billing solo staff: problemi di configurazione, nessun segreto.
+  .get('/admin/billing-diagnostic', authMiddleware, staffMiddleware, async (c) => {
+    return c.json(stripeConfigDiagnostic(), 200);
   })
 
   // ─── ADMIN: INVITE CODES (admin + superadmin) ─────────────────────────────
