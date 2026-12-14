@@ -69,7 +69,8 @@ describe("checkout CoachBoard", () => {
     expect(params.mode).toBe("subscription");
     expect(params.line_items[0].price).toBe("price_annual");
     expect(params.discounts[0].coupon).toBe("coupon_aiac");
-    expect(params.allow_promotion_codes).toBe(false);
+    // Stripe rifiuta allow_promotion_codes insieme a discounts, anche se false.
+    expect(params.allow_promotion_codes).toBeUndefined();
     expect(params.subscription_data.trial_end).toBe(Math.floor(expiry / 1000));
     expect(params.client_reference_id).toBe("user-1");
   });
@@ -85,6 +86,7 @@ describe("checkout CoachBoard", () => {
       stripeCustomerId: "cus_2",
     }, "cus_2");
     expect(params.discounts).toBeUndefined();
+    expect(params.allow_promotion_codes).toBe(false);
     expect(params.subscription_data.trial_end).toBeUndefined();
   });
 
