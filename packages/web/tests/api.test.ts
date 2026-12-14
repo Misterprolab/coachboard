@@ -1193,3 +1193,40 @@ describe("tema e personalizzazione squadra", () => {
     expect(p.data.teamColor).toBeNull();
   });
 });
+
+// ─── STRIPE BILLING: feature flag e offerta AIAC ─────────────────────────────
+describe("Stripe Billing", () => {
+  test("billing disattivato: checkout 503 senza bloccare l'app", async () => {
+    const r = await req("POST", "/billing/checkout", {}, coachToken);
+    expect(r.status).toBe(503);
+    expect(r.data.code).toBe("billing_disabled");
+    const me = await req("GET", "/auth/me", undefined, coachToken);
+    expect(me.status).toBe(200);
+    expect(me.data.billingEnabled).toBe(false);
+  });
+
+  test("codice invito AIAC propaga l'offerta al nuovo coach", async () => {
+    const codes = await req("POST", "/admin/invite-codes", { count: 1, offer: "aiac" }, superToken);
+    expect(codes.status).toBe(201);
+    expect(codes.data.offer).toBe("aiac");
+    const reg = await req("POST", "/auth/register", {
+      email: "aiac@test.it",
+      password: "aiac-password-1",
+      inviteCode: codes.data.codes[0],
+    });
+    expect(reg.status).toBe(201);
+    const me = await req("GET", "/auth/me", undefined, reg.data.token);
+    expect(me.data.billingOffer).toBe("aiac");
+    expect(me.data.hasStripeSubscription).toBe(false);
+  });
+
+  test("offerta invito non valida → 400", async () => {
+    const r = await req("POST", "/admin/invite-codes", { count: 1, offer: "sconto-libero" }, superToken);
+    expect(r.status).toBe(400);
+  });
+
+  test("webhook con billing disattivato → 503", async () => {
+    const r = await req("POST", "/billing/webhook", { id: "evt_test", type: "invoice.paid" });
+    expect(r.status).toBe(503);
+  });
+});
