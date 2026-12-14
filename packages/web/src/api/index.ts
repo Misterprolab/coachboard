@@ -71,7 +71,7 @@ type AuthEnv = { Variables: { userId: string; userRole: string; subscriptionExpi
 
 // ─── Ruoli ────────────────────────────────────────────────────────────────────
 // coach      → utente normale
-// admin      → gestisce codici invito, abbonamenti ed eliminazione dei soli coach (mai altri admin/superadmin)
+// admin      → gestisce codici invito e abbonamenti dei coach (mai altri admin/superadmin)
 // superadmin → proprietario: pieni poteri, gestisce anche gli admin
 const STAFF_ROLES = ['admin', 'superadmin'];
 const isStaffRole = (r: string | null | undefined) => !!r && STAFF_ROLES.includes(r);
@@ -800,7 +800,7 @@ const app = new Hono()
   // ─── AUTH ──────────────────────────────────────────────────────────────────
   .post('/auth/login', async (c) => {
     const { email, password } = await c.req.json();
-    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return c.json({ error: 'Email e password richiesti' }, 400);
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return c.json({ error: 'Email o username e password obbligatori' }, 400);
     const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
     if (!user) return c.json({ error: 'Credenziali non valide' }, 401);
     const valid = await Bun.password.verify(password, user.passwordHash);
@@ -841,8 +841,8 @@ const app = new Hono()
   })
   .post('/auth/register', async (c) => {
     const { email, password, inviteCode } = await c.req.json();
-    if (typeof email !== 'string' || typeof password !== 'string' || typeof inviteCode !== 'string' || !email || !password || !inviteCode) return c.json({ error: 'Tutti i campi sono obbligatori' }, 400);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return c.json({ error: 'Email non valida' }, 400);
+    if (typeof email !== 'string' || typeof password !== 'string' || typeof inviteCode !== 'string' || !email || !password || !inviteCode) return c.json({ error: 'Email, password e codice invito obbligatori' }, 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return c.json({ error: "Inserisci un'email valida, es. nome@email.it" }, 400);
     if (password.length < 8) return c.json({ error: 'Password minimo 8 caratteri' }, 400);
     // Check invite code
     const [invite] = await db.select().from(inviteCodes).where(eq(inviteCodes.code, inviteCode.trim()));
@@ -1412,21 +1412,13 @@ const app = new Hono()
     await db.update(users).set({ role: 'admin', subscriptionStatus: 'active', subscriptionExpiry: null, blocked: false }).where(eq(users.id, target.id));
     return c.json({ success: true, email: target.email, role: 'admin' }, 200);
   })
-  // Eliminazione sempre manuale e mirata: la scadenza dell'abbonamento non
-  // cancella mai un coach, che resta sospeso/scaduto con i dati per il rinnovo.
-  // Admin: solo coach. Superadmin: coach e admin. Nessuno elimina se stesso
-  // o un superadmin.
-  .delete('/admin/users/:id', authMiddleware, staffMiddleware, async (c) => {
+  .delete('/admin/users/:id', authMiddleware, superadminMiddleware, async (c) => {
     const id = c.req.param('id');
     const requesterId = c.get('userId');
-    const requesterRole = c.get('userRole');
     if (id === requesterId) return c.json({ error: 'Non puoi eliminare te stesso' }, 400);
     const target = await loadTargetUser(id);
     if (!target) return c.json({ error: 'Utente non trovato' }, 404);
     if (target.role === 'superadmin') return c.json({ error: 'Il super admin non può essere eliminato' }, 403);
-    if (!canManageTarget(requesterRole, target.role)) {
-      return c.json({ error: 'Un admin può eliminare solo account coach' }, 403);
-    }
 
     try {
       // 1. Nullifica invite_codes.used_by (FK senza cascade)
