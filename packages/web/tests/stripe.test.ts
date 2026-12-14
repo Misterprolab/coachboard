@@ -12,7 +12,7 @@ const baseEnv = {
   STRIPE_MODE: "test",
   STRIPE_SECRET_KEY: "sk_test_example",
   STRIPE_PRICE_ID: "price_annual",
-  STRIPE_AIAC_PROMOTION_CODE_ID: "promo_aiac",
+  STRIPE_AIAC_COUPON_ID: "coupon_aiac",
   STRIPE_WEBHOOK_SECRET: "whsec_example",
   APP_BASE_URL: "https://app.misterprolab.it",
 };
@@ -51,7 +51,7 @@ describe("checkout CoachBoard", () => {
     }, "cus_1", now);
     expect(params.mode).toBe("subscription");
     expect(params.line_items[0].price).toBe("price_annual");
-    expect(params.discounts[0].promotion_code).toBe("promo_aiac");
+    expect(params.discounts[0].coupon).toBe("coupon_aiac");
     expect(params.allow_promotion_codes).toBe(false);
     expect(params.subscription_data.trial_end).toBe(Math.floor(expiry / 1000));
     expect(params.client_reference_id).toBe("user-1");
