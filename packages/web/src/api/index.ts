@@ -1,10 +1,18 @@
 import { Hono } from 'hono';
 import { cors } from "hono/cors";
 import { db } from './database';
-import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates } from './database/schema';
+import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates, stripeEvents } from './database/schema';
 import { eq, inArray, and, isNull, or } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
+import {
+  buildCheckoutParams,
+  getStripeConfig,
+  stripeRequest,
+  subscriptionPatch,
+  verifyStripeSignature,
+  StripeApiError,
+} from './stripe';
 
 // ─── Safe JSON parse (handles null, double-encoded strings) ───────────────────
 function safeParseJSON(val: any, fallback: any = []): any {
@@ -103,7 +111,7 @@ const authMiddleware = async (c: any, next: any) => {
   c.set('subscriptionExpired', subscriptionExpired);
   const method = c.req.method;
   const isWrite = method !== 'GET' && method !== 'HEAD';
-  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding')) {
+  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal')) {
     return c.json({
       error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
       subscriptionExpired: true,
@@ -656,10 +664,21 @@ async function runMigrations() {
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_id TEXT`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_custom_primary TEXT`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_custom_accent TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN theme_updated_at INTEGER`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN team_color TEXT`); } catch (_) {}
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN personalize_hint_seen_at INTEGER`); } catch (_) {}
   // Ruoli automatici dalla posizione: flag override manuale del mister
   try { await db.$client.execute(`ALTER TABLE match_lineup ADD COLUMN role_manual INTEGER DEFAULT 0`); } catch (_) {}
+  // ─── Stripe Billing (14 dic 2026): colonne additive, feature flag spento ───
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN stripe_customer_id TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN stripe_subscription_id TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN stripe_subscription_status TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN billing_offer TEXT NOT NULL DEFAULT 'standard'`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN billing_cancel_at_period_end INTEGER DEFAULT 0`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE invite_codes ADD COLUMN offer TEXT NOT NULL DEFAULT 'standard'`); } catch (_) {}
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS stripe_events (id TEXT PRIMARY KEY, type TEXT NOT NULL, received_at INTEGER NOT NULL, processed_at INTEGER)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_stripe_customer ON users(stripe_customer_id)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_stripe_subscription ON users(stripe_subscription_id)`); } catch (_) {}
   // ─── Performance (13 dic 2026): indici sulle chiavi di ricerca ───
   // Senza indici ogni schermata legge le tabelle intere di tutti i mister:
   // test di carico locale (1.000 mister simulati) ~35 req/s senza, ~470 con.
@@ -727,6 +746,39 @@ async function getOnboardingState(userId: string) {
   };
 }
 
+
+// ─── STRIPE BILLING ──────────────────────────────────────────────────────────
+// Checkout ospitato da Stripe: CoachBoard non vede né salva dati carta.
+// L'attivazione avviene SOLO da webhook firmato, mai dal ritorno sul sito.
+async function syncStripeSubscription(subscription: any) {
+  if (!subscription?.id) throw new Error('Abbonamento Stripe senza id');
+  const metadataUserId = subscription.metadata?.coachboard_user_id;
+  const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
+  let user: any = null;
+  if (metadataUserId) [user] = await db.select().from(users).where(eq(users.id, metadataUserId));
+  if (!user) [user] = await db.select().from(users).where(eq(users.stripeSubscriptionId, subscription.id));
+  if (!user && customerId) [user] = await db.select().from(users).where(eq(users.stripeCustomerId, customerId));
+  if (!user) throw new Error('Utente CoachBoard non trovato per abbonamento Stripe');
+  if (user.stripeCustomerId && customerId && user.stripeCustomerId !== customerId) {
+    throw new Error('Cliente Stripe non coerente con utente CoachBoard');
+  }
+  if (isStaffRole(user.role)) return user;
+  const patch = subscriptionPatch(subscription);
+  await db.update(users).set({
+    ...patch,
+    stripeCustomerId: customerId ?? user.stripeCustomerId,
+    stripeSubscriptionId: subscription.id,
+  }).where(eq(users.id, user.id));
+  return user;
+}
+
+function billingUnavailable(c: any) {
+  return c.json({
+    error: 'Pagamenti online non ancora attivi. Contatta MisterProLab per attivare o rinnovare CoachBoard.',
+    code: 'billing_disabled',
+  }, 503);
+}
+
 const app = new Hono()
   .basePath('api')
   .use(cors({ origin: (origin) => origin ?? "*", credentials: true, exposeHeaders: ["set-auth-token"] }))
@@ -779,6 +831,9 @@ const app = new Hono()
       subscriptionStatus: subStatus,
       subscriptionExpiry: subExpiry,
       subscriptionExpired,
+      billingEnabled: getStripeConfig().enabled,
+      billingOffer: (user as any).billingOffer ?? 'standard',
+      hasStripeSubscription: !!(user as any).stripeSubscriptionId,
     }, 200);
   })
   .post('/auth/register', async (c) => {
@@ -817,6 +872,11 @@ const app = new Hono()
       subscriptionExpiry: trialExpiry,
     };
     await db.insert(users).values(user);
+    try {
+      await db.update(users)
+        .set({ billingOffer: (invite as any).offer === 'aiac' ? 'aiac' : 'standard' })
+        .where(eq(users.id, userId));
+    } catch (_) { /* migrazione Stripe non ancora applicata: offerta standard */ }
     // Mark invite as used
     await db.update(inviteCodes).set({ usedBy: userId, usedAt: now }).where(eq(inviteCodes.code, inviteCode.trim()));
     const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
@@ -830,6 +890,10 @@ const app = new Hono()
       role: users.role,
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
+      billingOffer: users.billingOffer,
+      stripeSubscriptionId: users.stripeSubscriptionId,
+      stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+      billingCancelAtPeriodEnd: users.billingCancelAtPeriodEnd,
       blocked: users.blocked,
       mustChangePassword: users.mustChangePassword,
       onboardingCompletedAt: users.onboardingCompletedAt,
@@ -840,11 +904,139 @@ const app = new Hono()
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
     const subscriptionExpired = !isStaffRole(user.role) && !!user.subscriptionExpiry && now > user.subscriptionExpiry;
+    const { stripeSubscriptionId, ...publicUser } = user as any;
     return c.json({
-      ...user,
+      ...publicUser,
+      billingCancelAtPeriodEnd: !!user.billingCancelAtPeriodEnd,
+      billingEnabled: getStripeConfig().enabled,
+      hasStripeSubscription: !!stripeSubscriptionId,
       mustChangePassword: !!user.mustChangePassword,
       subscriptionExpired,
     }, 200);
+  })
+
+  // ─── BILLING STRIPE ────────────────────────────────────────────────────────
+  .post('/billing/checkout', authMiddleware, async (c) => {
+    const config = getStripeConfig();
+    if (!config.enabled) return billingUnavailable(c);
+    const userId = c.get('userId');
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    if (!user) return c.json({ error: 'Utente non trovato' }, 404);
+    if (isStaffRole(user.role)) return c.json({ error: 'Account staff: nessun abbonamento da acquistare' }, 400);
+    if (user.billingOffer === 'aiac' && !config.aiacPromotionCodeId) {
+      return c.json({ error: 'Promozione AIAC non ancora configurata. Contatta MisterProLab.', code: 'aiac_promo_missing' }, 503);
+    }
+    const activeStripeStatuses = ['active', 'trialing', 'past_due', 'unpaid', 'incomplete'];
+    if (user.stripeSubscriptionId && activeStripeStatuses.includes(user.stripeSubscriptionStatus ?? '')) {
+      return c.json({ error: 'Hai già un abbonamento Stripe: gestiscilo dal portale pagamenti.', code: 'use_portal' }, 409);
+    }
+    try {
+      let customerId = user.stripeCustomerId;
+      if (!customerId) {
+        const customer = await stripeRequest(config, 'POST', '/customers', {
+          email: user.email,
+          name: user.name ?? undefined,
+          metadata: { coachboard_user_id: user.id, billing_offer: user.billingOffer ?? 'standard' },
+        }, `coachboard-customer-${user.id}`);
+        customerId = customer.id;
+        await db.update(users).set({ stripeCustomerId: customerId }).where(eq(users.id, user.id));
+      }
+      const bucket = Math.floor(Date.now() / (30 * 60_000));
+      const session = await stripeRequest(
+        config,
+        'POST',
+        '/checkout/sessions',
+        buildCheckoutParams(config, user as any, customerId),
+        `coachboard-checkout-${user.id}-${bucket}-${user.billingOffer ?? 'standard'}`,
+      );
+      if (!session.url) return c.json({ error: 'Stripe non ha restituito il link di pagamento' }, 502);
+      return c.json({ url: session.url, mode: config.mode, offer: user.billingOffer ?? 'standard' }, 200);
+    } catch (err) {
+      console.error('[CoachBoard Stripe] Checkout fallito:', err instanceof Error ? err.message : err);
+      return c.json({ error: 'Non riesco ad aprire il pagamento Stripe. Riprova tra qualche minuto.', code: 'stripe_error' }, 502);
+    }
+  })
+  .post('/billing/portal', authMiddleware, async (c) => {
+    const config = getStripeConfig();
+    if (!config.enabled) return billingUnavailable(c);
+    const [user] = await db.select().from(users).where(eq(users.id, c.get('userId')));
+    if (!user) return c.json({ error: 'Utente non trovato' }, 404);
+    if (!user.stripeCustomerId) {
+      return c.json({ error: 'Nessun pagamento Stripe collegato a questo account.', code: 'no_stripe_customer' }, 409);
+    }
+    try {
+      const session = await stripeRequest(config, 'POST', '/billing_portal/sessions', {
+        customer: user.stripeCustomerId,
+        return_url: `${config.appBaseUrl}/?billing=portal-return`,
+        ...(config.portalConfigurationId ? { configuration: config.portalConfigurationId } : {}),
+      });
+      return c.json({ url: session.url, mode: config.mode }, 200);
+    } catch (err) {
+      console.error('[CoachBoard Stripe] Portale fallito:', err instanceof Error ? err.message : err);
+      return c.json({ error: 'Non riesco ad aprire il portale pagamenti. Riprova tra qualche minuto.', code: 'stripe_error' }, 502);
+    }
+  })
+  .post('/billing/webhook', async (c) => {
+    const config = getStripeConfig();
+    if (!config.enabled) return c.json({ error: 'Billing disabled' }, 503);
+    const payload = await c.req.text();
+    const valid = await verifyStripeSignature(payload, c.req.header('stripe-signature') ?? null, config.webhookSecret);
+    if (!valid) return c.json({ error: 'Firma webhook non valida' }, 400);
+    let event: any;
+    try { event = JSON.parse(payload); } catch { return c.json({ error: 'Evento non valido' }, 400); }
+    if (!event?.id || !event?.type) return c.json({ error: 'Evento incompleto' }, 400);
+
+    const [existing] = await db.select().from(stripeEvents).where(eq(stripeEvents.id, event.id));
+    if (existing?.processedAt) return c.json({ received: true, duplicate: true }, 200);
+    if (!existing) {
+      await db.insert(stripeEvents).values({
+        id: event.id,
+        type: event.type,
+        receivedAt: Date.now(),
+        processedAt: null,
+      });
+    }
+
+    try {
+      const object = event.data?.object ?? {};
+      if (event.type === 'checkout.session.completed') {
+        const userId = object.client_reference_id ?? object.metadata?.coachboard_user_id;
+        const customerId = typeof object.customer === 'string' ? object.customer : object.customer?.id;
+        const subscriptionId = typeof object.subscription === 'string' ? object.subscription : object.subscription?.id;
+        if (!userId || !subscriptionId) throw new Error('Checkout senza utente o abbonamento');
+        const [user] = await db.select().from(users).where(eq(users.id, userId));
+        if (!user) throw new Error('Utente checkout non trovato');
+        if (user.stripeCustomerId && customerId && user.stripeCustomerId !== customerId) {
+          throw new Error('Cliente checkout non coerente');
+        }
+        await db.update(users).set({
+          stripeCustomerId: customerId ?? user.stripeCustomerId,
+          stripeSubscriptionId: subscriptionId,
+        }).where(eq(users.id, user.id));
+        const subscription = await stripeRequest(config, 'GET', `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+        await syncStripeSubscription(subscription);
+      } else if ([
+        'customer.subscription.created',
+        'customer.subscription.updated',
+        'customer.subscription.deleted',
+      ].includes(event.type)) {
+        await syncStripeSubscription(object);
+      } else if (event.type === 'invoice.paid' || event.type === 'invoice.payment_failed') {
+        const subscriptionId = typeof object.subscription === 'string'
+          ? object.subscription
+          : object.parent?.subscription_details?.subscription ?? object.subscription?.id;
+        if (subscriptionId) {
+          const subscription = await stripeRequest(config, 'GET', `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+          await syncStripeSubscription(subscription);
+        }
+      }
+      await db.update(stripeEvents).set({ processedAt: Date.now() }).where(eq(stripeEvents.id, event.id));
+      return c.json({ received: true }, 200);
+    } catch (err) {
+      // 500 = Stripe riproverà. L'evento resta non processato e idempotente.
+      console.error('[CoachBoard Stripe] Webhook non processato:', event.type, err instanceof Error ? err.message : err);
+      return c.json({ error: 'Webhook da riprovare' }, 500);
+    }
   })
   // ─── ONBOARDING "Inizia da qui, Mister" ────────────────────────────────────
   // Stato persistito sul record utente: una volta completata (o nascosta
@@ -946,7 +1138,7 @@ const app = new Hono()
       name: users.name, teamName: users.teamName, logoUrl: users.logoUrl,
       defaultMatchDuration: users.defaultMatchDuration,
       themeId: users.themeId, themeCustomPrimary: users.themeCustomPrimary,
-      themeCustomAccent: users.themeCustomAccent, teamColor: users.teamColor,
+      themeCustomAccent: users.themeCustomAccent, themeUpdatedAt: users.themeUpdatedAt, teamColor: users.teamColor,
       personalizeHintSeenAt: users.personalizeHintSeenAt,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'not found' }, 404);
@@ -957,6 +1149,7 @@ const app = new Hono()
       themeId: user.themeId ?? null,
       themeCustomPrimary: user.themeCustomPrimary ?? null,
       themeCustomAccent: user.themeCustomAccent ?? null,
+      themeUpdatedAt: user.themeUpdatedAt ?? null,
       teamColor: user.teamColor ?? null,
       personalizeHintSeenAt: user.personalizeHintSeenAt ?? null,
     }, 200);
@@ -978,6 +1171,7 @@ const app = new Hono()
     }
     if ('themeCustomPrimary' in body) { const v = body.themeCustomPrimary; if (v !== null && !HEX_RE.test(v)) return c.json({ error: 'Colore primario non valido' }, 400); patch.themeCustomPrimary = v; }
     if ('themeCustomAccent' in body) { const v = body.themeCustomAccent; if (v !== null && !HEX_RE.test(v)) return c.json({ error: 'Colore accento non valido' }, 400); patch.themeCustomAccent = v; }
+    if ('themeUpdatedAt' in body) { const v = body.themeUpdatedAt; if (v !== null && (!Number.isInteger(v) || v < 0)) return c.json({ error: 'Timestamp tema non valido' }, 400); patch.themeUpdatedAt = v; }
     if ('teamColor' in body) { const v = body.teamColor; if (v !== null && !HEX_RE.test(v)) return c.json({ error: 'Colore squadra non valido' }, 400); patch.teamColor = v; }
     if ('personalizeHintSeen' in body && body.personalizeHintSeen === true) {
       const [cur] = await db.select({ personalizeHintSeenAt: users.personalizeHintSeenAt }).from(users).where(eq(users.id, userId));
@@ -1020,6 +1214,8 @@ const app = new Hono()
     const userId = c.get('userId');
     const body = await c.req.json().catch(() => ({} as any));
     const count = Math.min(50, Math.max(1, Number(body?.count ?? 1) || 1));
+    const offer = body?.offer === undefined ? 'standard' : body.offer;
+    if (!['standard', 'aiac'].includes(offer)) return c.json({ error: 'Offerta codice non valida (standard|aiac)' }, 400);
     const codes: string[] = [];
     for (let i = 0; i < count; i++) {
       let code = randomUUID().split('-')[0].toUpperCase(); // e.g. A3F2B8C1
@@ -1029,10 +1225,12 @@ const app = new Hono()
         if (!dupe) break;
         code = randomUUID().split('-')[0].toUpperCase();
       }
-      await db.insert(inviteCodes).values({ id: randomUUID(), code, createdBy: userId, usedBy: null, usedAt: null, createdAt: Date.now() });
+      const inviteId = randomUUID();
+      await db.insert(inviteCodes).values({ id: inviteId, code, createdBy: userId, usedBy: null, usedAt: null, createdAt: Date.now() });
+      try { await db.update(inviteCodes).set({ offer }).where(eq(inviteCodes.id, inviteId)); } catch (_) {}
       codes.push(code);
     }
-    return c.json({ code: codes[0], codes }, 201);
+    return c.json({ code: codes[0], codes, offer }, 201);
   })
   .get('/admin/invite-codes', authMiddleware, staffMiddleware, async (c) => {
     // Tutti i codici (gestione condivisa tra admin e superadmin), più recenti prima
@@ -1057,6 +1255,10 @@ const app = new Hono()
       createdAt: users.createdAt,
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
+      billingOffer: users.billingOffer,
+      stripeSubscriptionId: users.stripeSubscriptionId,
+      stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+      billingCancelAtPeriodEnd: users.billingCancelAtPeriodEnd,
       blocked: users.blocked,
       mustChangePassword: users.mustChangePassword,
     }).from(users);
@@ -1104,9 +1306,13 @@ const app = new Hono()
         patch.subscriptionExpiry = null;
       }
     }
+    if ('billingOffer' in body) {
+      if (!['standard', 'aiac'].includes(body.billingOffer)) return c.json({ error: 'Offerta non valida (standard|aiac)' }, 400);
+      patch.billingOffer = body.billingOffer;
+    }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessun dato' }, 400);
     await db.update(users).set(patch).where(eq(users.id, id));
-    return c.json({ success: true, subscriptionStatus: patch.subscriptionStatus ?? target.subscriptionStatus, subscriptionExpiry: patch.subscriptionExpiry ?? target.subscriptionExpiry }, 200);
+    return c.json({ success: true, subscriptionStatus: patch.subscriptionStatus ?? target.subscriptionStatus, subscriptionExpiry: patch.subscriptionExpiry ?? target.subscriptionExpiry, billingOffer: patch.billingOffer ?? (target as any).billingOffer ?? 'standard' }, 200);
   })
   .put('/admin/users/:id/block', authMiddleware, staffMiddleware, async (c) => {
     const id = c.req.param('id');
