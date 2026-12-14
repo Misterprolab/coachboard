@@ -16,6 +16,13 @@ export const users = sqliteTable("users", {
   // Licenza
   subscriptionStatus: text("subscription_status").notNull().default("trial"), // trial | active | expired
   subscriptionExpiry: integer("subscription_expiry"), // Unix ms timestamp
+  // Stripe Billing: ID tecnici, mai dati carta. billingOffer viene dal codice
+  // invito (standard | aiac) e decide la promozione applicata dal server.
+  stripeCustomerId: text("stripe_customer_id"),
+  stripeSubscriptionId: text("stripe_subscription_id"),
+  stripeSubscriptionStatus: text("stripe_subscription_status"),
+  billingOffer: text("billing_offer").notNull().default("standard"),
+  billingCancelAtPeriodEnd: integer("billing_cancel_at_period_end", { mode: "boolean" }).default(false),
   defaultMatchDuration: integer("default_match_duration"), // minuti (es. 80 U19, 90 senior); null = 90
   // Onboarding "Inizia da qui, Mister": stato persistito lato server (Unix ms).
   // completedAt valorizzato = guida finita per sempre; dismissedAt = nascosta
@@ -33,6 +40,7 @@ export const users = sqliteTable("users", {
   themeId: text("theme_id"),
   themeCustomPrimary: text("theme_custom_primary"),
   themeCustomAccent: text("theme_custom_accent"),
+  themeUpdatedAt: integer("theme_updated_at"),
   teamColor: text("team_color"),
   personalizeHintSeenAt: integer("personalize_hint_seen_at"),
 });
@@ -45,6 +53,15 @@ export const inviteCodes = sqliteTable("invite_codes", {
   usedBy: text("used_by").references(() => users.id),
   usedAt: integer("used_at"),
   createdAt: integer("created_at").notNull(),
+  offer: text("offer").notNull().default("standard"), // standard | aiac
+});
+
+// Eventi webhook Stripe già ricevuti: idempotenza contro i retry di Stripe.
+export const stripeEvents = sqliteTable("stripe_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  receivedAt: integer("received_at").notNull(),
+  processedAt: integer("processed_at"),
 });
 
 // Players / Rosa
