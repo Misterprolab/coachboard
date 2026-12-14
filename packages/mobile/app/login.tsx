@@ -69,7 +69,15 @@ export default function LoginScreen() {
   const handleSubmit = async () => {
     setError(null);
     if (!email.trim() || !password.trim()) {
-      setError("Username/email e password obbligatori");
+      setError(mode === "register" ? "Email e password obbligatorie" : "Email o username e password obbligatori");
+      return;
+    }
+    if (mode === "register" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError("Inserisci un'email valida, es. nome@email.it");
+      return;
+    }
+    if (mode === "register" && password.length < 8) {
+      setError("Password minimo 8 caratteri");
       return;
     }
     if (mode === "register" && !inviteCode.trim()) {
@@ -227,17 +235,21 @@ export default function LoginScreen() {
           </View>
 
           <View style={styles.fields}>
-            <Text style={styles.label}>Username o Email</Text>
+            <Text style={styles.label}>{mode === "register" ? "Email" : "Email o username"}</Text>
             <TextInput
               style={styles.input}
               value={email}
               onChangeText={setEmail}
-              placeholder="username o email"
+              placeholder={mode === "register" ? "nome@email.it" : "email o username"}
               placeholderTextColor="#4a5e4f"
               autoCapitalize="none"
-              keyboardType="default"
-              autoComplete="username"
+              keyboardType={mode === "register" ? "email-address" : "default"}
+              autoComplete={mode === "register" ? "email" : "username"}
+              textContentType={mode === "register" ? "emailAddress" : "username"}
             />
+            {mode === "login" && (
+              <Text style={styles.hint}>Account già esistenti: puoi accedere anche con il tuo username.</Text>
+            )}
 
             <Text style={styles.label}>Password</Text>
             <TextInput
