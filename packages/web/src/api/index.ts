@@ -923,7 +923,7 @@ const app = new Hono()
     const [user] = await db.select().from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     if (isStaffRole(user.role)) return c.json({ error: 'Account staff: nessun abbonamento da acquistare' }, 400);
-    if (user.billingOffer === 'aiac' && !config.aiacPromotionCodeId) {
+    if (user.billingOffer === 'aiac' && !config.aiacCouponId && !config.aiacPromotionCodeId) {
       return c.json({ error: 'Promozione AIAC non ancora configurata. Contatta MisterProLab.', code: 'aiac_promo_missing' }, 503);
     }
     const activeStripeStatuses = ['active', 'trialing', 'past_due', 'unpaid', 'incomplete'];
