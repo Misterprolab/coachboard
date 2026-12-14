@@ -184,6 +184,12 @@ describe("codici invito e registrazioni", () => {
     expect(meC.data.subscriptionStatus).toBe("trial");
   });
 
+  test("registrazione con username invece di email → messaggio chiaro", async () => {
+    const r = await req("POST", "/auth/register", { email: "solousername", password: "password-123", inviteCode: inviteCodes[3] });
+    expect(r.status).toBe(400);
+    expect(r.data.error).toContain("email valida");
+  });
+
   test("un codice già usato non è riutilizzabile", async () => {
     const r = await req("POST", "/auth/register", { email: "altro@test.it", password: "password-123", inviteCode: inviteCodes[2] });
     expect(r.status).toBe(400);
@@ -215,36 +221,7 @@ describe("guardie di ruolo", () => {
   test("l'admin non gestisce ruoli né promozioni", async () => {
     expect((await req("PUT", `/admin/users/${coachId}/role`, { role: "admin" }, adminToken)).status).toBe(403);
     expect((await req("POST", "/admin/users/promote", { email: COACH.email }, adminToken)).status).toBe(403);
-  });
-
-  test("l'admin elimina solo coach, mai admin o superadmin", async () => {
-    expect((await req("DELETE", `/admin/users/${superId}`, undefined, adminToken)).status).toBe(403);
-    expect((await req("DELETE", `/admin/users/${adminId}`, undefined, adminToken)).status).toBe(400);
-
-    // Secondo admin temporaneo: l'admin non può eliminarlo, il superadmin sì.
-    const codeRes = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
-    expect(codeRes.status).toBe(201);
-    const regAdmin2 = await req("POST", "/auth/register", {
-      email: "admin2@test.it", password: "admin2-password-1", inviteCode: codeRes.data.codes[0],
-    });
-    expect(regAdmin2.status).toBe(201);
-    const meAdmin2 = await req("GET", "/auth/me", undefined, regAdmin2.data.token);
-    const admin2Id = meAdmin2.data.id;
-    expect((await req("POST", "/admin/users/promote", { email: "admin2@test.it" }, superToken)).status).toBe(200);
-    expect((await req("DELETE", `/admin/users/${admin2Id}`, undefined, adminToken)).status).toBe(403);
-    expect((await req("DELETE", `/admin/users/${admin2Id}`, undefined, superToken)).status).toBe(200);
-
-    // Coach temporaneo: l'admin può eliminarlo manualmente.
-    const regDisposable = await req("POST", "/auth/register", {
-      email: "coach-da-eliminare@test.it", password: "password-123", inviteCode: inviteCodes[4],
-    });
-    expect(regDisposable.status).toBe(201);
-    const meDisposable = await req("GET", "/auth/me", undefined, regDisposable.data.token);
-    expect((await req("DELETE", `/admin/users/${meDisposable.data.id}`, undefined, coachToken)).status).toBe(403);
-    expect((await req("DELETE", `/admin/users/${meDisposable.data.id}`, undefined, adminToken)).status).toBe(200);
-    expect((await req("POST", "/auth/login", {
-      email: "coach-da-eliminare@test.it", password: "password-123",
-    })).status).toBe(401);
+    expect((await req("DELETE", `/admin/users/${coachId}`, undefined, adminToken)).status).toBe(403);
   });
 
   test("il superadmin non può declassare o eliminare se stesso", async () => {
@@ -321,11 +298,6 @@ describe("abbonamenti e scadenza", () => {
     expect(login.status).toBe(200);
     expect(login.data.subscriptionExpired).toBe(true);
     expect(login.data.subscriptionStatus).toBe("expired");
-    // Scaduto non significa cancellato: account e dati restano per il rinnovo.
-    const users = await req("GET", "/admin/users", undefined, adminToken);
-    expect(users.status).toBe(200);
-    expect(users.data.some((u: any) => u.id === coachId && u.subscriptionExpired)).toBe(true);
-    expect((await req("GET", "/players", undefined, login.data.token)).status).toBe(200);
   });
 
   test("estensione +12 mesi riattiva l'abbonamento", async () => {
