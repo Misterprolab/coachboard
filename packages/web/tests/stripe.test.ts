@@ -3,7 +3,10 @@ import {
   buildCheckoutParams,
   encodeStripeParams,
   getStripeConfig,
+  stripeDiagnostic,
+  StripeApiError,
   subscriptionPatch,
+  validateAiacCoupon,
   verifyStripeSignature,
 } from "../src/api/stripe";
 
@@ -27,6 +30,20 @@ describe("configurazione Stripe", () => {
     const config = getStripeConfig({ ...baseEnv, STRIPE_MODE: "live" });
     expect(config.enabled).toBe(false);
     expect(config.problems).toContain("mode_mismatch");
+  });
+
+  test("normalizza coupon URL/promo e rifiuta nome con spazi", () => {
+    expect(getStripeConfig({ ...baseEnv, STRIPE_AIAC_COUPON_ID: "https://dashboard.stripe.com/test/coupons/abc123" }).aiacCouponId).toBe("abc123");
+    const promo = getStripeConfig({ ...baseEnv, STRIPE_AIAC_COUPON_ID: "promo_123" });
+    expect(promo.aiacCouponId).toBeNull(); expect(promo.aiacPromotionCodeId).toBe("promo_123");
+    expect(getStripeConfig({ ...baseEnv, STRIPE_AIAC_COUPON_ID: "Sconto AIAC primo anno" }).problems).toContain("aiac_coupon_id");
+  });
+
+  test("valida coupon AIAC 10 EUR una tantum e diagnostica Stripe", () => {
+    expect(validateAiacCoupon({ id: "c1", valid: true, amount_off: 1000, currency: "eur", duration: "once" })).toEqual([]);
+    expect(validateAiacCoupon({ id: "c1", valid: true, amount_off: 500, currency: "usd", duration: "forever" })).toContain("coupon_amount_not_10_eur");
+    const d = stripeDiagnostic(new StripeApiError("No such coupon", 404, "resource_missing", "discounts[0][coupon]", "invalid_request_error", "req_1"));
+    expect(d.stripeCode).toBe("resource_missing"); expect(d.stripeParam).toContain("coupon");
   });
 
   test("accetta configurazione test completa", () => {
@@ -86,6 +103,12 @@ describe("stati abbonamento", () => {
     });
     expect(patch.subscriptionStatus).toBe("active");
     expect(patch.subscriptionExpiry).toBe(2_000_000_000_000);
+    expect(patch.billingCancelAtPeriodEnd).toBe(true);
+  });
+
+  test("flexible billing: cancel_at futuro = disdetta a fine periodo", () => {
+    const now = 1_700_000_000_000;
+    const patch = subscriptionPatch({ status: "trialing", cancel_at_period_end: false, cancel_at: 1_800_000_000, trial_end: 1_800_000_000 }, now);
     expect(patch.billingCancelAtPeriodEnd).toBe(true);
   });
 
