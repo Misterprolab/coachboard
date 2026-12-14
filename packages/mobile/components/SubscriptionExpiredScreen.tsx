@@ -4,7 +4,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { LockSimple, CalendarX, ArrowCounterClockwise } from "phosphor-react-native";
 import { useTheme } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
-import { getSubscriptionExpiry, getSubscriptionStatus, clearAuth } from "../lib/authStore";
+import { getSubscriptionExpiry, getSubscriptionStatus, clearAuth, isBillingEnabled } from "../lib/authStore";
+import { billingPriceLabel, openStripeBilling } from "../lib/billing";
 import { useRouter } from "expo-router";
 
 function formatDate(ts: number | null): string {
@@ -109,6 +110,19 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
           </Text>
         </View>
 
+        {isBillingEnabled() && (
+          <TouchableOpacity
+            onPress={openStripeBilling}
+            style={{ backgroundColor: c.primary, borderRadius: 12, paddingVertical: 15, paddingHorizontal: 26, marginBottom: 12, minHeight: 52, justifyContent: "center", width: "100%", alignItems: "center" }}
+          >
+            <Text style={{ color: "#fff", fontSize: 16, fontWeight: "900" }}>
+              {t(`Attiva CoachBoard · ${billingPriceLabel()}`, "Activate CoachBoard")}
+            </Text>
+            <Text style={{ color: "#fff", fontSize: 12, marginTop: 3 }}>
+              {t("Pagamento sicuro con Stripe · disdici quando vuoi", "Secure payment with Stripe · cancel anytime")}
+            </Text>
+          </TouchableOpacity>
+        )}
         {onContinue && (
           <TouchableOpacity
             onPress={onContinue}
