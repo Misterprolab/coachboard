@@ -32,7 +32,8 @@ export async function openStripeBilling(): Promise<void> {
 }
 
 export function billingPriceLabel(): string {
+  // Spazi unificatori: cifra e simbolo € non devono mai separarsi a capo.
   return getBillingOffer() === "aiac"
-    ? "Primo anno AIAC 9,99 €, poi 19,99 €/anno"
-    : "19,99 €/anno";
+    ? "Primo anno AIAC 9,99\u00a0€ · poi 19,99\u00a0€/anno"
+    : "19,99\u00a0€/anno";
 }
