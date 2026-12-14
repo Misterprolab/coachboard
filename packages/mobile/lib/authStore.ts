@@ -11,6 +11,8 @@ const SUB_EXPIRED_KEY = "cb_sub_expired";
 const SUB_EXPIRY_KEY = "cb_sub_expiry";
 const SUB_STATUS_KEY = "cb_sub_status";
 const MUST_CHANGE_KEY = "cb_must_change_password";
+const BILLING_ENABLED_KEY = "cb_billing_enabled";
+const BILLING_OFFER_KEY = "cb_billing_offer";
 
 export function getToken(): string | null {
   if (Platform.OS !== "web") return null;
@@ -39,7 +41,7 @@ export function setAuth(
   token: string,
   role: string,
   email: string,
-  opts?: { subscriptionExpired?: boolean; subscriptionExpiry?: number | null; subscriptionStatus?: string; mustChangePassword?: boolean }
+  opts?: { subscriptionExpired?: boolean; subscriptionExpiry?: number | null; subscriptionStatus?: string; mustChangePassword?: boolean; billingEnabled?: boolean; billingOffer?: string }
 ) {
   if (Platform.OS !== "web") return;
   try {
@@ -49,6 +51,8 @@ export function setAuth(
     localStorage.setItem(MUST_CHANGE_KEY, opts?.mustChangePassword ? "1" : "0");
     localStorage.setItem(SUB_EXPIRED_KEY, opts?.subscriptionExpired ? "1" : "0");
     localStorage.setItem(SUB_STATUS_KEY, opts?.subscriptionStatus ?? "trial");
+    localStorage.setItem(BILLING_ENABLED_KEY, opts?.billingEnabled ? "1" : "0");
+    localStorage.setItem(BILLING_OFFER_KEY, opts?.billingOffer === "aiac" ? "aiac" : "standard");
     if (opts?.subscriptionExpiry != null) {
       localStorage.setItem(SUB_EXPIRY_KEY, String(opts.subscriptionExpiry));
     } else {
@@ -75,6 +79,16 @@ export function getSubscriptionStatus(): string {
   try { return localStorage.getItem(SUB_STATUS_KEY) ?? "trial"; } catch { return "trial"; }
 }
 
+export function isBillingEnabled(): boolean {
+  if (Platform.OS !== "web") return false;
+  try { return localStorage.getItem(BILLING_ENABLED_KEY) === "1"; } catch { return false; }
+}
+
+export function getBillingOffer(): string {
+  if (Platform.OS !== "web") return "standard";
+  try { return localStorage.getItem(BILLING_OFFER_KEY) ?? "standard"; } catch { return "standard"; }
+}
+
 export function mustChangePassword(): boolean {
   if (Platform.OS !== "web") return false;
   try { return localStorage.getItem(MUST_CHANGE_KEY) === "1"; } catch { return false; }
@@ -95,6 +109,8 @@ export function clearAuth() {
     localStorage.removeItem(SUB_EXPIRY_KEY);
     localStorage.removeItem(SUB_STATUS_KEY);
     localStorage.removeItem(MUST_CHANGE_KEY);
+    localStorage.removeItem(BILLING_ENABLED_KEY);
+    localStorage.removeItem(BILLING_OFFER_KEY);
   } catch {}
 }
 
