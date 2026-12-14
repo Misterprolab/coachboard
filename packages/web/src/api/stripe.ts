@@ -26,7 +26,12 @@ export interface StripeConfig {
 }
 
 function clean(value: string | undefined): string {
-  return (value ?? "").trim();
+  // Render/iPhone possono incollare valori tra virgolette: normalizzali.
+  let out = (value ?? "").replace(/^\uFEFF/, "").trim();
+  while (out.length >= 2 && ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith("'") && out.endsWith("'")))) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
 }
 
 export function getStripeConfig(env: Record<string, string | undefined> = process.env): StripeConfig {
@@ -68,6 +73,34 @@ export function getStripeConfig(env: Record<string, string | undefined> = proces
     portalConfigurationId: clean(env.STRIPE_PORTAL_CONFIGURATION_ID) || null,
     mode,
     problems,
+  };
+}
+
+/**
+ * Diagnostica sicura per admin: solo esiti e categorie di prefisso,
+ * mai valori o frammenti di chiavi/segreti.
+ */
+export function stripeConfigDiagnostic(env: Record<string, string | undefined> = process.env) {
+  const config = getStripeConfig(env);
+  const secretKey = clean(env.STRIPE_SECRET_KEY);
+  const priceId = clean(env.STRIPE_PRICE_ID);
+  const webhookSecret = clean(env.STRIPE_WEBHOOK_SECRET);
+  const kind = (value: string, prefixes: string[]) =>
+    !value ? "missing" : prefixes.find((prefix) => value.startsWith(prefix)) ?? "invalid";
+  return {
+    enabled: config.enabled,
+    mode: config.mode,
+    requestedMode: clean(env.STRIPE_MODE).toLowerCase() || null,
+    problems: config.problems,
+    checks: {
+      billingEnabledFlag: clean(env.STRIPE_BILLING_ENABLED).toLowerCase() === "true",
+      secretKeyKind: kind(secretKey, ["rk_live_", "sk_live_", "rk_test_", "sk_test_"]),
+      priceIdKind: kind(priceId, ["price_", "prod_"]),
+      webhookSecretKind: kind(webhookSecret, ["whsec_", "we_"]),
+      aiacCouponConfigured: !!(config.aiacCouponId || config.aiacPromotionCodeId),
+      portalConfigured: !!config.portalConfigurationId,
+      appBaseUrlValid: !config.problems.includes("app_base_url"),
+    },
   };
 }
 
