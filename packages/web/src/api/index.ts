@@ -9,7 +9,9 @@ import {
   buildCheckoutParams,
   getStripeConfig,
   stripeRequest,
+  stripeDiagnostic,
   subscriptionPatch,
+  validateAiacCoupon,
   verifyStripeSignature,
   StripeApiError,
 } from './stripe';
@@ -111,7 +113,7 @@ const authMiddleware = async (c: any, next: any) => {
   c.set('subscriptionExpired', subscriptionExpired);
   const method = c.req.method;
   const isWrite = method !== 'GET' && method !== 'HEAD';
-  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal')) {
+  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal') && !c.req.path.endsWith('/billing/sync')) {
     return c.json({
       error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
       subscriptionExpired: true,
@@ -931,6 +933,14 @@ const app = new Hono()
       return c.json({ error: 'Hai già un abbonamento Stripe: gestiscilo dal portale pagamenti.', code: 'use_portal' }, 409);
     }
     try {
+      if (user.billingOffer === 'aiac' && config.aiacCouponId) {
+        const coupon = await stripeRequest(config, 'GET', `/coupons/${encodeURIComponent(config.aiacCouponId)}`);
+        const couponProblems = validateAiacCoupon(coupon);
+        if (couponProblems.length) {
+          console.error('[CoachBoard Stripe] Coupon AIAC non valido:', couponProblems.join(','));
+          return c.json({ error: 'Coupon AIAC Stripe non valido. Contatta MisterProLab.', code: 'aiac_coupon_invalid', ...(config.mode === 'test' ? { diagnostic: { couponProblems } } : {}) }, 503);
+        }
+      }
       let customerId = user.stripeCustomerId;
       if (!customerId) {
         const customer = await stripeRequest(config, 'POST', '/customers', {
@@ -952,8 +962,9 @@ const app = new Hono()
       if (!session.url) return c.json({ error: 'Stripe non ha restituito il link di pagamento' }, 502);
       return c.json({ url: session.url, mode: config.mode, offer: user.billingOffer ?? 'standard' }, 200);
     } catch (err) {
-      console.error('[CoachBoard Stripe] Checkout fallito:', err instanceof Error ? err.message : err);
-      return c.json({ error: 'Non riesco ad aprire il pagamento Stripe. Riprova tra qualche minuto.', code: 'stripe_error' }, 502);
+      console.error('[CoachBoard Stripe] Checkout fallito:', JSON.stringify(stripeDiagnostic(err)));
+      const code = user.billingOffer === 'aiac' ? 'aiac_checkout_error' : 'stripe_error';
+      return c.json({ error: 'Non riesco ad aprire il pagamento Stripe. Riprova tra qualche minuto.', code, ...(config.mode === 'test' ? { diagnostic: stripeDiagnostic(err) } : {}) }, 502);
     }
   })
   .post('/billing/portal', authMiddleware, async (c) => {
@@ -972,8 +983,23 @@ const app = new Hono()
       });
       return c.json({ url: session.url, mode: config.mode }, 200);
     } catch (err) {
-      console.error('[CoachBoard Stripe] Portale fallito:', err instanceof Error ? err.message : err);
-      return c.json({ error: 'Non riesco ad aprire il portale pagamenti. Riprova tra qualche minuto.', code: 'stripe_error' }, 502);
+      console.error('[CoachBoard Stripe] Portale fallito:', JSON.stringify(stripeDiagnostic(err)));
+      return c.json({ error: 'Non riesco ad aprire il portale pagamenti. Riprova tra qualche minuto.', code: 'stripe_error', ...(config.mode === 'test' ? { diagnostic: stripeDiagnostic(err) } : {}) }, 502);
+    }
+  })
+  .post('/billing/sync', authMiddleware, async (c) => {
+    const config = getStripeConfig();
+    if (!config.enabled) return billingUnavailable(c);
+    const [user] = await db.select().from(users).where(eq(users.id, c.get('userId')));
+    if (!user?.stripeSubscriptionId) return c.json({ synced: false, code: 'no_stripe_subscription' }, 200);
+    try {
+      const subscription = await stripeRequest(config, 'GET', `/subscriptions/${encodeURIComponent(user.stripeSubscriptionId)}`);
+      await syncStripeSubscription(subscription);
+      const patch = subscriptionPatch(subscription);
+      return c.json({ synced: true, stripeSubscriptionStatus: patch.stripeSubscriptionStatus, billingCancelAtPeriodEnd: patch.billingCancelAtPeriodEnd, subscriptionExpiry: patch.subscriptionExpiry }, 200);
+    } catch (err) {
+      console.error('[CoachBoard Stripe] Sync fallita:', JSON.stringify(stripeDiagnostic(err)));
+      return c.json({ synced: false, code: 'stripe_error', ...(config.mode === 'test' ? { diagnostic: stripeDiagnostic(err) } : {}) }, 502);
     }
   })
   .post('/billing/webhook', async (c) => {
@@ -1020,7 +1046,11 @@ const app = new Hono()
         'customer.subscription.updated',
         'customer.subscription.deleted',
       ].includes(event.type)) {
-        await syncStripeSubscription(object);
+        // Payload webhook renderizzato nella versione API della destinazione:
+        // rileggiamo l'abbonamento fresco (cancel_at flexible billing incluso).
+        let fresh = object;
+        try { fresh = await stripeRequest(config, 'GET', `/subscriptions/${encodeURIComponent(object.id)}`); } catch (_) { /* usa payload */ }
+        await syncStripeSubscription(fresh);
       } else if (event.type === 'invoice.paid' || event.type === 'invoice.payment_failed') {
         const subscriptionId = typeof object.subscription === 'string'
           ? object.subscription
