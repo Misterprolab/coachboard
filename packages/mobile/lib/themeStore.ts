@@ -171,10 +171,21 @@ function isLight(hex: string): boolean {
 
 // ── Store ────────────────────────────────────────────────────────────────────
 
+export interface ThemeChoice { themeId: ThemeId; customPrimary: string; customAccent: string; updatedAt: number }
+
+// Vince la scelta più recente; a parità (o timestamp assenti) vince il locale,
+// così un salvataggio server in ritardo non fa "cambiare tema da solo" l'app.
+export function chooseTheme(local: ThemeChoice | null, server: ThemeChoice | null): ThemeChoice | null {
+  if (!local) return server;
+  if (!server) return local;
+  return server.updatedAt > local.updatedAt ? server : local;
+}
+
 interface ThemeStore {
   themeId: ThemeId;
   customPrimary: string;
   customAccent: string;
+  updatedAt: number;
   colors: ThemeColors;
 
   setTheme: (id: ThemeId) => void;
@@ -204,78 +215,77 @@ function resolveColors(id: ThemeId, customPrimary: string, customAccent: string)
 // Il verde MisterProLab resta disponibile come scelta esplicita.
 export const DEFAULT_THEME_ID: ThemeId = 'light';
 
-async function serverPersistTheme(themeId: ThemeId, customPrimary: string, customAccent: string) {
+async function serverPersistTheme(choice: ThemeChoice) {
   try {
     const { apiPut } = await import('./authStore');
-    await apiPut('/profile', { themeId, themeCustomPrimary: customPrimary, themeCustomAccent: customAccent });
+    await apiPut('/profile', { themeId: choice.themeId, themeCustomPrimary: choice.customPrimary, themeCustomAccent: choice.customAccent, themeUpdatedAt: choice.updatedAt });
   } catch (_) {}
 }
 
+function readLocalThemeSync(): ThemeChoice | null {
+  try {
+    const raw = localStorage.getItem(themeStorageKey());
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d.themeId) return null;
+    return { themeId: d.themeId, customPrimary: d.customPrimary ?? '#e63946', customAccent: d.customAccent ?? '#f1c40f', updatedAt: d.updatedAt ?? 0 };
+  } catch { return null; }
+}
+
+// Tema locale applicato già al primo render: niente flash Chiaro→tema scelto.
+const initialLocalTheme = readLocalThemeSync();
+
 export const useTheme = create<ThemeStore>((set, get) => ({
-  themeId: DEFAULT_THEME_ID,
-  customPrimary: '#e63946',
-  customAccent: '#f1c40f',
-  colors: PRESET_LIGHT,
+  themeId: initialLocalTheme?.themeId ?? DEFAULT_THEME_ID,
+  customPrimary: initialLocalTheme?.customPrimary ?? '#e63946',
+  customAccent: initialLocalTheme?.customAccent ?? '#f1c40f',
+  updatedAt: initialLocalTheme?.updatedAt ?? 0,
+  colors: initialLocalTheme ? resolveColors(initialLocalTheme.themeId, initialLocalTheme.customPrimary, initialLocalTheme.customAccent) : PRESET_LIGHT,
 
   setTheme: (id) => {
     const { customPrimary, customAccent } = get();
-    set({ themeId: id, colors: resolveColors(id, customPrimary, customAccent) });
+    set({ themeId: id, updatedAt: Date.now(), colors: resolveColors(id, customPrimary, customAccent) });
     get()._persist();
   },
 
   setCustomColors: (primary, accent) => {
-    set({ customPrimary: primary, customAccent: accent, colors: buildCustomTheme(primary, accent) });
+    set({ customPrimary: primary, customAccent: accent, updatedAt: Date.now(), colors: buildCustomTheme(primary, accent) });
     get()._persist();
   },
 
   load: async () => {
     try {
-      // 1) Il server è la fonte di verità (tema uguale su tutti i dispositivi)
-      let serverTheme: { themeId: ThemeId; customPrimary: string; customAccent: string } | null = null;
+      // 1) Locale subito (già applicato al primo render su web)
+      let local: ThemeChoice | null = readLocalThemeSync();
+      if (!local) {
+        try {
+          const raw = await AsyncStorage.getItem(themeStorageKey());
+          if (raw) { const d = JSON.parse(raw); if (d.themeId) local = { themeId: d.themeId, customPrimary: d.customPrimary ?? '#e63946', customAccent: d.customAccent ?? '#f1c40f', updatedAt: d.updatedAt ?? 0 }; }
+        } catch (_) {}
+      }
+      if (local) set({ themeId: local.themeId, customPrimary: local.customPrimary, customAccent: local.customAccent, updatedAt: local.updatedAt, colors: resolveColors(local.themeId, local.customPrimary, local.customAccent) });
+      // 2) Server: vince solo se più recente del locale
+      let server: ThemeChoice | null = null;
       try {
         const { apiGet } = await import('./authStore');
         const p = await apiGet('/profile');
-        if (p && p.themeId) {
-          serverTheme = {
-            themeId: p.themeId as ThemeId,
-            customPrimary: p.themeCustomPrimary ?? '#e63946',
-            customAccent: p.themeCustomAccent ?? '#f1c40f',
-          };
-        }
+        if (p && p.themeId) server = { themeId: p.themeId as ThemeId, customPrimary: p.themeCustomPrimary ?? '#e63946', customAccent: p.themeCustomAccent ?? '#f1c40f', updatedAt: p.themeUpdatedAt ?? 0 };
       } catch (_) {}
-      if (serverTheme) {
-        set({ themeId: serverTheme.themeId, customPrimary: serverTheme.customPrimary, customAccent: serverTheme.customAccent, colors: resolveColors(serverTheme.themeId, serverTheme.customPrimary, serverTheme.customAccent) });
-        try {
-          await AsyncStorage.setItem(themeStorageKey(), JSON.stringify(serverTheme));
-        } catch (_) {}
-        return;
-      }
-      // 2) Migrazione: scelta esplicita già presente in locale → si conserva
-      //    e viene promossa sul server (chi usava il bianco resta sul bianco).
-      const key = themeStorageKey();
-      const raw = await AsyncStorage.getItem(key);
-      if (raw) {
-        const data = JSON.parse(raw);
-        if (data.themeId) {
-          const id: ThemeId = data.themeId;
-          const cp = data.customPrimary ?? '#e63946';
-          const ca = data.customAccent ?? '#f1c40f';
-          set({ themeId: id, customPrimary: cp, customAccent: ca, colors: resolveColors(id, cp, ca) });
-          serverPersistTheme(id, cp, ca);
-          return;
-        }
-      }
-      // 3) Mai scelto → default Chiaro
-      set({ themeId: DEFAULT_THEME_ID, customPrimary: '#e63946', customAccent: '#f1c40f', colors: PRESET_LIGHT });
+      const winner = chooseTheme(local, server);
+      if (!winner) { set({ themeId: DEFAULT_THEME_ID, customPrimary: '#e63946', customAccent: '#f1c40f', updatedAt: 0, colors: PRESET_LIGHT }); return; }
+      set({ themeId: winner.themeId, customPrimary: winner.customPrimary, customAccent: winner.customAccent, updatedAt: winner.updatedAt, colors: resolveColors(winner.themeId, winner.customPrimary, winner.customAccent) });
+      try { await AsyncStorage.setItem(themeStorageKey(), JSON.stringify(winner)); } catch (_) {}
+      if (winner === local && local && (!server || server.themeId !== local.themeId || server.updatedAt < local.updatedAt)) serverPersistTheme(local);
     } catch (_) {}
   },
 
   _persist: async () => {
     try {
       const key = themeStorageKey();
-      const { themeId, customPrimary, customAccent } = get();
-      await AsyncStorage.setItem(key, JSON.stringify({ themeId, customPrimary, customAccent }));
-      serverPersistTheme(themeId, customPrimary, customAccent);
+      const { themeId, customPrimary, customAccent, updatedAt } = get();
+      const choice: ThemeChoice = { themeId, customPrimary, customAccent, updatedAt };
+      await AsyncStorage.setItem(key, JSON.stringify(choice));
+      serverPersistTheme(choice);
     } catch (_) {}
   },
 }));
