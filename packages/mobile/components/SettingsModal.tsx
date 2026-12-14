@@ -787,8 +787,9 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
           </Text>
         )}
         {!sub.isStaff && isBillingEnabled() && (
-          <TouchableOpacity style={[s.saveBtn, { marginTop: 14 }]} onPress={openStripeBilling}>
-            <Text style={s.saveBtnText}>{t(`Abbonamento e pagamenti · ${billingPriceLabel()}`, 'Subscription and payments')}</Text>
+          <TouchableOpacity style={s.billingBtn} onPress={openStripeBilling} activeOpacity={0.85}>
+            <Text style={s.billingBtnTitle}>{t('Abbonamento e pagamenti', 'Subscription and payments')}</Text>
+            <Text style={s.billingBtnPrice}>{billingPriceLabel()}</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -972,7 +973,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       <Text style={s.hint}>
         {isSuperAdmin
           ? t('Sei il Super Admin: puoi gestire utenti, licenze, blocchi e ruoli admin.', 'You are the Super Admin: manage users, licenses, blocks and admin roles.')
-          : t('Gestisci licenze, blocchi ed eliminazione dei soli account coach.', 'Manage licenses, blocks and deletion for coach accounts only.')}
+          : t('Gestisci licenze e blocchi degli account coach.', 'Manage coach licenses and blocks.')}
       </Text>
       {expiringSoon.length > 0 && (
         <View style={{ backgroundColor: '#f39c1222', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#f39c12' }}>
@@ -1075,7 +1076,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
                 {actionBtn(t('Reset password', 'Reset password'), '#2980b9', () => resetPassword(u), busy)}
                 {isSuperAdmin && u.role === 'coach' && actionBtn(t('Promuovi Admin', 'Make Admin'), '#9b59b6', () => changeRole(u, 'admin'), busy)}
                 {isSuperAdmin && u.role === 'admin' && actionBtn(t('Declassa Coach', 'Demote to Coach'), '#9b59b6', () => changeRole(u, 'coach'), busy)}
-                {manageable && (
+                {isSuperAdmin && (
                   <TouchableOpacity onPress={() => confirmDeleteUser(u)} disabled={deletingUserId === u.id}
                     style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8, opacity: deletingUserId === u.id ? 0.5 : 1 }}>
                     <Trash color="#e74c3c" size={16} weight="bold" />
@@ -1286,6 +1287,13 @@ function mkStyles(c: ThemeColors) {
     saveBtn: { marginTop: 28, backgroundColor: c.primary, borderRadius: 14, paddingVertical: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
     saveBtnDisabled: { opacity: 0.4 },
     saveBtnText: { color: c.bg, fontWeight: '700', fontSize: 16 },
+    billingBtn: {
+      marginTop: 14, backgroundColor: c.primary, borderRadius: 14,
+      paddingHorizontal: 20, paddingVertical: 14,
+      alignItems: 'center', justifyContent: 'center',
+    },
+    billingBtnTitle: { color: c.bg, fontWeight: '800', fontSize: 16, lineHeight: 20, textAlign: 'center' },
+    billingBtnPrice: { color: c.bg, fontWeight: '700', fontSize: 13.5, lineHeight: 18, textAlign: 'center', marginTop: 3, opacity: 0.92 },
     emptyText: { color: c.textMuted, textAlign: 'center', marginTop: 30, fontSize: 14 },
 
     teamRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.bgCard, borderRadius: 14, padding: 12, marginBottom: 10, borderWidth: 1, borderColor: c.border },
