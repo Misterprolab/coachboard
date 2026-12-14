@@ -113,12 +113,16 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
         {isBillingEnabled() && (
           <TouchableOpacity
             onPress={openStripeBilling}
-            style={{ backgroundColor: c.primary, borderRadius: 12, paddingVertical: 15, paddingHorizontal: 26, marginBottom: 12, minHeight: 52, justifyContent: "center", width: "100%", alignItems: "center" }}
+            activeOpacity={0.85}
+            style={{ backgroundColor: c.primary, borderRadius: 14, paddingVertical: 15, paddingHorizontal: 20, marginBottom: 12, justifyContent: "center", width: "100%", alignItems: "center" }}
           >
-            <Text style={{ color: "#fff", fontSize: 16, fontWeight: "900" }}>
-              {t(`Attiva CoachBoard · ${billingPriceLabel()}`, "Activate CoachBoard")}
+            <Text style={{ color: c.bg, fontSize: 16, lineHeight: 20, fontWeight: "900", textAlign: "center" }}>
+              {t("Attiva CoachBoard", "Activate CoachBoard")}
             </Text>
-            <Text style={{ color: "#fff", fontSize: 12, marginTop: 3 }}>
+            <Text style={{ color: c.bg, fontSize: 13.5, lineHeight: 18, fontWeight: "700", textAlign: "center", marginTop: 3, opacity: 0.92 }}>
+              {billingPriceLabel()}
+            </Text>
+            <Text style={{ color: c.bg, fontSize: 12, lineHeight: 16, textAlign: "center", marginTop: 3, opacity: 0.85 }}>
               {t("Pagamento sicuro con Stripe · disdici quando vuoi", "Secure payment with Stripe · cancel anytime")}
             </Text>
           </TouchableOpacity>
@@ -126,9 +130,9 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
         {onContinue && (
           <TouchableOpacity
             onPress={onContinue}
-            style={{ backgroundColor: c.primary, borderRadius: 12, paddingVertical: 14, paddingHorizontal: 26, marginBottom: 14, minHeight: 50, justifyContent: "center" }}
+            style={{ backgroundColor: c.primary, borderRadius: 12, paddingVertical: 14, paddingHorizontal: 20, marginBottom: 14, minHeight: 50, justifyContent: "center", alignItems: "center", width: "100%" }}
           >
-            <Text style={{ color: "#fff", fontSize: 15, fontWeight: "800" }}>{t("Continua in sola lettura", "Continue read-only")}</Text>
+            <Text style={{ color: c.bg, fontSize: 15, lineHeight: 19, fontWeight: "800", textAlign: "center" }}>{t("Continua in sola lettura", "Continue read-only")}</Text>
           </TouchableOpacity>
         )}
         <TouchableOpacity style={s.logoutBtn} onPress={handleLogout}>
