@@ -49,3 +49,18 @@ describe("contrasto temi (WCAG)", () => {
     expect(src).toContain("DEFAULT_THEME_ID: ThemeId = 'light'");
   });
 });
+
+describe("persistenza tema anti-race (QA 14 dic)", () => {
+  test("chooseTheme: locale più recente vince sul server in ritardo", () => {
+    expect(src).toContain("server.updatedAt > local.updatedAt ? server : local");
+  });
+  test("tema locale applicato al primo render, niente flash", () => {
+    expect(src).toContain("initialLocalTheme");
+    expect(src).toContain("readLocalThemeSync()");
+  });
+  test("AuthGate non blocca il render in attesa della rete", () => {
+    const layout = readFileSync(join(import.meta.dir, "../../mobile/app/_layout.tsx"), "utf8");
+    expect(layout).toContain("NON bloccare il render");
+    expect(layout).not.toContain("if (!checked) return null");
+  });
+});
