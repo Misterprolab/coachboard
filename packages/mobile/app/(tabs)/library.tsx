@@ -10,7 +10,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { categoryColors, categoryLabels, intensityColors, intensityLabels } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { QueryError } from "../../components/QueryError";
-import { MagnifyingGlass, Plus, Star, Trash, X, Football, PencilSimple } from "phosphor-react-native";
+import { MagnifyingGlass, Plus, Star, Trash, X, SoccerBall, PencilSimple } from "phosphor-react-native";
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { getExercises, createExercise as dbCreateExercise, updateExercise as dbUpdateExercise, deleteExercise as dbDeleteExercise, setExerciseFavorite } from "../../lib/db/queries";
@@ -341,7 +341,7 @@ export default function LibraryScreen() {
                     router.push({ pathname: "/tactical", params: { mode: "illustrate", from: "library" } } as any);
                   }}
                 >
-                  <Football color={c.primary} size={18} />
+                  <SoccerBall color={c.primary} size={18} />
                   <Text style={{ color: c.primary, fontWeight: "700", fontSize: 14 }}>{t("Apri Campo Tattico", "Open Tactical Field")}</Text>
                 </TouchableOpacity>
               )}
