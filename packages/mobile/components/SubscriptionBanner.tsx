@@ -26,6 +26,13 @@ function mkStyles(c: ThemeColors) {
     banner: { flexDirection: "row", gap: 11, borderWidth: 1, borderRadius: 14, padding: 14, marginBottom: 16, alignItems: "flex-start" },
     title: { fontSize: 14, fontWeight: "900" },
     sub: { fontSize: 12.5, lineHeight: 17, marginTop: 2 },
+    billingBtn: {
+      alignSelf: "stretch", backgroundColor: c.primary, borderRadius: 12,
+      paddingHorizontal: 16, paddingVertical: 12, marginTop: 12,
+      alignItems: "center", justifyContent: "center",
+    },
+    billingBtnTitle: { color: c.bg, fontWeight: "900", fontSize: 14, lineHeight: 18, textAlign: "center" },
+    billingBtnPrice: { color: c.bg, fontWeight: "700", fontSize: 12.5, lineHeight: 17, textAlign: "center", marginTop: 2, opacity: 0.92 },
   });
 }
 
@@ -50,8 +57,9 @@ export default function SubscriptionBanner() {
             )}
           </Text>
           {isBillingEnabled() && (
-            <TouchableOpacity onPress={openStripeBilling} style={{ alignSelf: "flex-start", backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, marginTop: 10 }}>
-              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 13 }}>{t(`Rinnova ora · ${billingPriceLabel()}`, "Renew now")}</Text>
+            <TouchableOpacity onPress={openStripeBilling} style={s.billingBtn} activeOpacity={0.85}>
+              <Text style={s.billingBtnTitle}>{t("Rinnova ora", "Renew now")}</Text>
+              <Text style={s.billingBtnPrice}>{billingPriceLabel()}</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -75,8 +83,9 @@ export default function SubscriptionBanner() {
           )}
         </Text>
         {isBillingEnabled() && (
-          <TouchableOpacity onPress={openStripeBilling} style={{ alignSelf: "flex-start", backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, marginTop: 10 }}>
-            <Text style={{ color: "#fff", fontWeight: "900", fontSize: 13 }}>{t(`Attiva ora · ${billingPriceLabel()}`, "Activate now")}</Text>
+          <TouchableOpacity onPress={openStripeBilling} style={s.billingBtn} activeOpacity={0.85}>
+            <Text style={s.billingBtnTitle}>{t("Attiva ora", "Activate now")}</Text>
+            <Text style={s.billingBtnPrice}>{billingPriceLabel()}</Text>
           </TouchableOpacity>
         )}
       </View>
