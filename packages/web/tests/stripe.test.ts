@@ -3,6 +3,7 @@ import {
   buildCheckoutParams,
   encodeStripeParams,
   getStripeConfig,
+  stripeConfigDiagnostic,
   stripeDiagnostic,
   StripeApiError,
   subscriptionPatch,
@@ -44,6 +45,18 @@ describe("configurazione Stripe", () => {
     expect(validateAiacCoupon({ id: "c1", valid: true, amount_off: 500, currency: "usd", duration: "forever" })).toContain("coupon_amount_not_10_eur");
     const d = stripeDiagnostic(new StripeApiError("No such coupon", 404, "resource_missing", "discounts[0][coupon]", "invalid_request_error", "req_1"));
     expect(d.stripeCode).toBe("resource_missing"); expect(d.stripeParam).toContain("coupon");
+  });
+
+  test("diagnostica admin senza segreti e normalizza virgolette", () => {
+    const d = stripeConfigDiagnostic({ ...baseEnv, STRIPE_BILLING_ENABLED: '"true"', STRIPE_SECRET_KEY: '"sk_test_super_secret_value"' });
+    expect(d.enabled).toBe(true);
+    expect(d.checks.secretKeyKind).toBe("sk_test_");
+    expect(JSON.stringify(d)).not.toContain("super_secret");
+    const bad = stripeConfigDiagnostic({ ...baseEnv, STRIPE_PRICE_ID: "prod_123", STRIPE_WEBHOOK_SECRET: "we_123" });
+    expect(bad.problems).toContain("price_id");
+    expect(bad.problems).toContain("webhook_secret");
+    expect(bad.checks.priceIdKind).toBe("prod_");
+    expect(bad.checks.webhookSecretKind).toBe("we_");
   });
 
   test("accetta configurazione test completa", () => {
