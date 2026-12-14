@@ -158,6 +158,10 @@ export default function OnboardingChecklist({
 
   if (!loaded || gone) return null;
   if (hiddenForever && !celebrating) return null;
+  // Passi già tutti fatti secondo il server: mai mostrare la guida, anche se
+  // le liste locali (rosa/sedute/partite) non sono ancora arrivate e i
+  // conteggi locali risultano temporaneamente a zero (lampeggio in home).
+  if (serverState?.allDone && !celebrating) return null;
   if (allDone && initialAllDoneRef.current && !celebrating) return null;
 
   const go = async (step: typeof steps[number]) => {
