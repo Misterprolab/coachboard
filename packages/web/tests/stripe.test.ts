@@ -1,0 +1,124 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildCheckoutParams,
+  encodeStripeParams,
+  getStripeConfig,
+  subscriptionPatch,
+  verifyStripeSignature,
+} from "../src/api/stripe";
+
+const baseEnv = {
+  STRIPE_BILLING_ENABLED: "true",
+  STRIPE_MODE: "test",
+  STRIPE_SECRET_KEY: "sk_test_example",
+  STRIPE_PRICE_ID: "price_annual",
+  STRIPE_AIAC_PROMOTION_CODE_ID: "promo_aiac",
+  STRIPE_WEBHOOK_SECRET: "whsec_example",
+  APP_BASE_URL: "https://app.misterprolab.it",
+};
+
+describe("configurazione Stripe", () => {
+  test("disattivata di default e con chiavi mancanti", () => {
+    expect(getStripeConfig({}).enabled).toBe(false);
+    expect(getStripeConfig({ STRIPE_BILLING_ENABLED: "true" }).enabled).toBe(false);
+  });
+
+  test("rifiuta mismatch test/live", () => {
+    const config = getStripeConfig({ ...baseEnv, STRIPE_MODE: "live" });
+    expect(config.enabled).toBe(false);
+    expect(config.problems).toContain("mode_mismatch");
+  });
+
+  test("accetta configurazione test completa", () => {
+    const config = getStripeConfig(baseEnv);
+    expect(config.enabled).toBe(true);
+    expect(config.mode).toBe("test");
+  });
+});
+
+describe("checkout CoachBoard", () => {
+  test("AIAC: promozione server-side e primo addebito a fine trial", () => {
+    const config = getStripeConfig(baseEnv);
+    const now = Date.UTC(2026, 11, 14);
+    const expiry = now + 15 * 24 * 60 * 60 * 1000;
+    const params: any = buildCheckoutParams(config, {
+      id: "user-1",
+      email: "coach@test.it",
+      subscriptionStatus: "trial",
+      subscriptionExpiry: expiry,
+      billingOffer: "aiac",
+      stripeCustomerId: "cus_1",
+    }, "cus_1", now);
+    expect(params.mode).toBe("subscription");
+    expect(params.line_items[0].price).toBe("price_annual");
+    expect(params.discounts[0].promotion_code).toBe("promo_aiac");
+    expect(params.allow_promotion_codes).toBe(false);
+    expect(params.subscription_data.trial_end).toBe(Math.floor(expiry / 1000));
+    expect(params.client_reference_id).toBe("user-1");
+  });
+
+  test("standard scaduto: nessuna promozione e nessun trial", () => {
+    const config = getStripeConfig(baseEnv);
+    const params: any = buildCheckoutParams(config, {
+      id: "user-2",
+      email: "coach2@test.it",
+      subscriptionStatus: "expired",
+      subscriptionExpiry: Date.now() - 1000,
+      billingOffer: "standard",
+      stripeCustomerId: "cus_2",
+    }, "cus_2");
+    expect(params.discounts).toBeUndefined();
+    expect(params.subscription_data.trial_end).toBeUndefined();
+  });
+
+  test("codifica form annidata Stripe", () => {
+    const encoded = encodeStripeParams({ line_items: [{ price: "price_1", quantity: 1 }] }).toString();
+    expect(decodeURIComponent(encoded)).toContain("line_items[0][price]=price_1");
+  });
+});
+
+describe("stati abbonamento", () => {
+  test("active usa current_period_end anche negli item", () => {
+    const patch = subscriptionPatch({
+      status: "active",
+      cancel_at_period_end: true,
+      items: { data: [{ current_period_end: 2_000_000_000 }] },
+    });
+    expect(patch.subscriptionStatus).toBe("active");
+    expect(patch.subscriptionExpiry).toBe(2_000_000_000_000);
+    expect(patch.billingCancelAtPeriodEnd).toBe(true);
+  });
+
+  test("past_due mantiene accesso fino a fine periodo pagato", () => {
+    const now = 1_700_000_000_000;
+    const patch = subscriptionPatch({ status: "past_due", current_period_end: 1_800_000_000 }, now);
+    expect(patch.subscriptionStatus).toBe("active");
+    expect(patch.stripeSubscriptionStatus).toBe("past_due");
+  });
+
+  test("canceled e incomplete non concedono accesso", () => {
+    expect(subscriptionPatch({ status: "canceled", ended_at: 1_700_000_000 }).subscriptionStatus).toBe("expired");
+    expect(subscriptionPatch({ status: "incomplete" }).subscriptionStatus).toBe("expired");
+  });
+});
+
+describe("firma webhook", () => {
+  test("accetta firma valida e rifiuta payload alterato", async () => {
+    const payload = JSON.stringify({ id: "evt_1", type: "invoice.paid" });
+    const timestamp = 1_800_000_000;
+    const secret = "whsec_test";
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const digest = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${timestamp}.${payload}`));
+    const signature = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    const header = `t=${timestamp},v1=${signature}`;
+    expect(await verifyStripeSignature(payload, header, secret, timestamp)).toBe(true);
+    expect(await verifyStripeSignature(`${payload} `, header, secret, timestamp)).toBe(false);
+    expect(await verifyStripeSignature(payload, header, secret, timestamp + 301)).toBe(false);
+  });
+});
