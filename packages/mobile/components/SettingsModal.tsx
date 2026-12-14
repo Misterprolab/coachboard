@@ -972,7 +972,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       <Text style={s.hint}>
         {isSuperAdmin
           ? t('Sei il Super Admin: puoi gestire utenti, licenze, blocchi e ruoli admin.', 'You are the Super Admin: manage users, licenses, blocks and admin roles.')
-          : t('Gestisci licenze e blocchi degli account coach.', 'Manage coach licenses and blocks.')}
+          : t('Gestisci licenze, blocchi ed eliminazione dei soli account coach.', 'Manage licenses, blocks and deletion for coach accounts only.')}
       </Text>
       {expiringSoon.length > 0 && (
         <View style={{ backgroundColor: '#f39c1222', borderRadius: 12, padding: 12, marginBottom: 14, borderWidth: 1, borderColor: '#f39c12' }}>
@@ -1075,7 +1075,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
                 {actionBtn(t('Reset password', 'Reset password'), '#2980b9', () => resetPassword(u), busy)}
                 {isSuperAdmin && u.role === 'coach' && actionBtn(t('Promuovi Admin', 'Make Admin'), '#9b59b6', () => changeRole(u, 'admin'), busy)}
                 {isSuperAdmin && u.role === 'admin' && actionBtn(t('Declassa Coach', 'Demote to Coach'), '#9b59b6', () => changeRole(u, 'coach'), busy)}
-                {isSuperAdmin && (
+                {manageable && (
                   <TouchableOpacity onPress={() => confirmDeleteUser(u)} disabled={deletingUserId === u.id}
                     style={{ backgroundColor: '#e74c3c18', borderRadius: 8, padding: 8, opacity: deletingUserId === u.id ? 0.5 : 1 }}>
                     <Trash color="#e74c3c" size={16} weight="bold" />
