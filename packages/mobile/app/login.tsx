@@ -101,6 +101,8 @@ export default function LoginScreen() {
         subscriptionExpiry: data.subscriptionExpiry ?? null,
         subscriptionStatus: data.subscriptionStatus ?? "trial",
         mustChangePassword: data.mustChangePassword ?? false,
+        billingEnabled: data.billingEnabled === true,
+        billingOffer: data.billingOffer ?? "standard",
       });
       qc.clear();
       await loadTheme();
