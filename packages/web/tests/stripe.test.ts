@@ -69,6 +69,7 @@ describe("checkout CoachBoard", () => {
     expect(params.mode).toBe("subscription");
     expect(params.line_items[0].price).toBe("price_annual");
     expect(params.discounts[0].coupon).toBe("coupon_aiac");
+    expect(params.adaptive_pricing).toEqual({ enabled: false });
     // Stripe rifiuta allow_promotion_codes insieme a discounts, anche se false.
     expect(params.allow_promotion_codes).toBeUndefined();
     expect(params.subscription_data.trial_end).toBe(Math.floor(expiry / 1000));
@@ -86,13 +87,18 @@ describe("checkout CoachBoard", () => {
       stripeCustomerId: "cus_2",
     }, "cus_2");
     expect(params.discounts).toBeUndefined();
+    expect(params.adaptive_pricing).toEqual({ enabled: false });
     expect(params.allow_promotion_codes).toBe(false);
     expect(params.subscription_data.trial_end).toBeUndefined();
   });
 
   test("codifica form annidata Stripe", () => {
-    const encoded = encodeStripeParams({ line_items: [{ price: "price_1", quantity: 1 }] }).toString();
+    const encoded = encodeStripeParams({
+      line_items: [{ price: "price_1", quantity: 1 }],
+      adaptive_pricing: { enabled: false },
+    }).toString();
     expect(decodeURIComponent(encoded)).toContain("line_items[0][price]=price_1");
+    expect(decodeURIComponent(encoded)).toContain("adaptive_pricing[enabled]=false");
   });
 });
 
