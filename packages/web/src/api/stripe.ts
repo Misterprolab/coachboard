@@ -17,6 +17,7 @@ export interface StripeConfig {
   secretKey: string;
   priceId: string;
   aiacPromotionCodeId: string | null;
+  aiacCouponId: string | null;
   webhookSecret: string;
   appBaseUrl: string;
   portalConfigurationId: string | null;
@@ -56,6 +57,7 @@ export function getStripeConfig(env: Record<string, string | undefined> = proces
     secretKey,
     priceId,
     aiacPromotionCodeId: clean(env.STRIPE_AIAC_PROMOTION_CODE_ID) || null,
+    aiacCouponId: clean(env.STRIPE_AIAC_COUPON_ID) || null,
     webhookSecret,
     appBaseUrl,
     portalConfigurationId: clean(env.STRIPE_PORTAL_CONFIGURATION_ID) || null,
@@ -144,9 +146,11 @@ export function buildCheckoutParams(config: StripeConfig, user: CheckoutUser, cu
     payment_method_collection: "always",
     allow_promotion_codes: false,
     line_items: [{ price: config.priceId, quantity: 1 }],
-    ...(offer === "aiac" && config.aiacPromotionCodeId
-      ? { discounts: [{ promotion_code: config.aiacPromotionCodeId }] }
-      : {}),
+    ...(offer === "aiac" && config.aiacCouponId
+      ? { discounts: [{ coupon: config.aiacCouponId }] }
+      : offer === "aiac" && config.aiacPromotionCodeId
+        ? { discounts: [{ promotion_code: config.aiacPromotionCodeId }] }
+        : {}),
     metadata: { coachboard_user_id: user.id, billing_offer: offer },
     subscription_data: {
       metadata: { coachboard_user_id: user.id, billing_offer: offer },
