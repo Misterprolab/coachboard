@@ -10,7 +10,8 @@ import { useTheme, PRESET_GREEN, PRESET_DARK, PRESET_LIGHT } from '../lib/themeS
 import type { ThemeColors, ThemeId } from '../lib/themeStore';
 import { useI18n } from '../lib/i18n';
 import { useProfile, TeamProfile } from '../lib/profile';
-import { clearAuth, getEmail, getRole, authHeaders, isStaffRole, isSuperAdminRole } from '../lib/authStore';
+import { clearAuth, getEmail, getRole, authHeaders, isStaffRole, isSuperAdminRole, isBillingEnabled } from '../lib/authStore';
+import { billingPriceLabel, openStripeBilling } from '../lib/billing';
 import { resetSeason } from '../lib/db/queries.web';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -101,6 +102,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
   // Invite codes state
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
+  const [inviteOffer, setInviteOffer] = useState<'standard' | 'aiac'>('standard');
   const [promoteEmail, setPromoteEmail] = useState('');
   const [promoting, setPromoting] = useState(false);
   const [actionUserId, setActionUserId] = useState<string | null>(null);
@@ -189,7 +191,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       const res = await fetch('/api/admin/invite-codes', {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ count }),
+        body: JSON.stringify({ count, offer: inviteOffer }),
       });
       const data = await res.json();
       if (res.ok) {
@@ -780,9 +782,14 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         {!sub.isStaff && (sub.expired || (sub.daysLeft != null && sub.daysLeft <= 7)) && (
           <Text style={{ color: c.textMuted, fontSize: 12.5, lineHeight: 18, marginTop: 6 }}>
             {sub.expired
-              ? t('Puoi consultare i tuoi dati in sola lettura. Per rinnovare contatta MisterProLab (Instagram @misterprolab o il gruppo Telegram).', 'Read-only access. Contact MisterProLab to renew.')
-              : t('Per continuare senza interruzioni, contatta MisterProLab per rinnovare (Instagram @misterprolab o il gruppo Telegram).', 'Contact MisterProLab to renew.')}
+              ? t('Puoi consultare i tuoi dati in sola lettura. Rinnova con Stripe oppure contatta MisterProLab.', 'Read-only access. Renew with Stripe or contact MisterProLab.')
+              : t('Per continuare senza interruzioni, attiva il rinnovo automatico con Stripe.', 'Activate automatic renewal with Stripe.')}
           </Text>
+        )}
+        {!sub.isStaff && isBillingEnabled() && (
+          <TouchableOpacity style={[s.saveBtn, { marginTop: 14 }]} onPress={openStripeBilling}>
+            <Text style={s.saveBtnText}>{t(`Abbonamento e pagamenti · ${billingPriceLabel()}`, 'Subscription and payments')}</Text>
+          </TouchableOpacity>
         )}
       </View>
 
@@ -864,6 +871,25 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       <Text style={{ color: c.textDim, fontSize: 12, marginTop: 10 }}>
         {t('Codici disponibili', 'Available codes')}: <Text style={{ color: c.primary, fontWeight: '800' }}>{available.length}</Text>
       </Text>
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 14 }}>
+        {([
+          { value: 'standard', label: t('Standard · 19,99 €/anno', 'Standard') },
+          { value: 'aiac', label: t('AIAC · primo anno 9,99 €', 'AIAC first year') },
+        ] as const).map((option) => (
+          <TouchableOpacity
+            key={option.value}
+            onPress={() => setInviteOffer(option.value)}
+            style={{
+              flex: 1, minHeight: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center',
+              borderWidth: 1, borderColor: inviteOffer === option.value ? c.primary : c.border,
+              backgroundColor: inviteOffer === option.value ? c.primary + '22' : c.bgCard,
+              paddingHorizontal: 8,
+            }}
+          >
+            <Text style={{ color: inviteOffer === option.value ? c.primary : c.textMuted, fontSize: 12.5, fontWeight: '800', textAlign: 'center' }}>{option.label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
       <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
         {[1, 5, 10].map(n => (
           <TouchableOpacity key={n} style={[s.saveBtn, { flex: 1, marginTop: 0 }]} onPress={() => generateInviteCode(n)} disabled={generatingCode}>
@@ -899,7 +925,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
               <View style={{ flex: 1 }}>
                 <Text style={{ color: code.usedBy ? c.textDim : c.text, fontWeight: '700', fontFamily: 'monospace' }}>{code.code}</Text>
                 <Text style={{ color: code.usedBy ? '#e74c3c' : c.primary, fontSize: 11 }}>
-                  {code.usedBy ? `${t('Usato da', 'Used by')} ${emailById[code.usedBy] ?? ''}` : t('Disponibile', 'Available')}
+                  {code.usedBy ? `${t('Usato da', 'Used by')} ${emailById[code.usedBy] ?? ''}` : t('Disponibile', 'Available')} · {code.offer === 'aiac' ? 'AIAC 9,99 €' : 'Standard'}
                 </Text>
               </View>
               {!code.usedBy && (
