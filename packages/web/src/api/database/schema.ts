@@ -56,6 +56,29 @@ export const inviteCodes = sqliteTable("invite_codes", {
   offer: text("offer").notNull().default("standard"), // standard | aiac
 });
 
+// Token di recupero password: nel DB solo l'hash SHA-256, mai il token vero.
+// Scadenza breve, uso singolo; i token precedenti vengono invalidati a ogni
+// nuova richiesta e dopo un reset riuscito.
+export const passwordResetTokens = sqliteTable("password_reset_tokens", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: integer("created_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  usedAt: integer("used_at"),
+});
+
+// Esiti invio email (benvenuto/recupero/prova): solo tipo, esito e id Resend.
+// Mai destinatario, contenuto o chiave: serve a verificare che l'invio parta.
+export const emailEvents = sqliteTable("email_events", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(), // welcome | password_reset | password_changed | test
+  status: text("status").notNull(), // sent | failed | not_configured
+  providerId: text("provider_id"),
+  error: text("error"),
+  createdAt: integer("created_at").notNull(),
+});
+
 // Eventi webhook Stripe già ricevuti: idempotenza contro i retry di Stripe.
 export const stripeEvents = sqliteTable("stripe_events", {
   id: text("id").primaryKey(),
