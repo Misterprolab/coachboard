@@ -6,7 +6,9 @@ import { migrations } from "./db/migrations";
 let initialized = false;
 
 export function useDbInit() {
-  const [ready, setReady] = useState(initialized);
+  // Su web non c'è SQLite da inizializzare: ready da subito, niente spinner
+  // (e niente ritardo nel mount dello Slot del Root Layout).
+  const [ready, setReady] = useState(initialized || Platform.OS === "web");
 
   useEffect(() => {
     if (initialized) { setReady(true); return; }
