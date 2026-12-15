@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Modal, View, Text, TextInput, TouchableOpacity,
-  ScrollView, StyleSheet, Image, Alert, Platform, Linking, Clipboard,
+  ScrollView, StyleSheet, Image, Platform, Linking, Clipboard,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown, Sparkle } from 'phosphor-react-native';
@@ -17,6 +17,7 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import Constants from 'expo-constants';
 import { showToast } from "../lib/toastStore";
+import { showAlert } from "../lib/alert";
 import { DateField } from "./DateTimeFields";
 import { formatTsIt, daysUntil } from "../lib/dateUtils";
 import { subscriptionInfo } from "./SubscriptionBanner";
@@ -76,7 +77,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       setResetDone(true);
     } catch (e) {
       setShowResetConfirm(false);
-      Alert.alert('Errore', 'Impossibile reimpostare la stagione.');
+      showAlert('Errore', 'Impossibile reimpostare la stagione.');
     } finally {
       setResetLoading(false);
     }
@@ -144,9 +145,9 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         loadUsers();
         showToast(t('Salvato ✓', 'Saved ✓'));
       } else {
-        Alert.alert('Errore', 'Salvataggio fallito');
+        showAlert('Errore', 'Salvataggio fallito');
       }
-    } catch { Alert.alert('Errore', 'Errore di rete'); }
+    } catch { showAlert('Errore', 'Errore di rete'); }
     finally { setSavingLicense(false); }
   };
 
@@ -168,21 +169,17 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         } else {
           const err = await res.json().catch(() => ({}));
           const errMsg = err.error || 'Eliminazione fallita';
-          if (Platform.OS === 'web') { window.alert(errMsg); } else { Alert.alert('Errore', errMsg); }
+          showAlert('Errore', errMsg);
         }
       } catch {
-        if (Platform.OS === 'web') { window.alert('Errore di rete'); } else { Alert.alert('Errore', 'Errore di rete'); }
+        showAlert('Errore', 'Errore di rete');
       } finally { setDeletingUserId(null); }
     };
 
-    if (Platform.OS === 'web') {
-      if (window.confirm(msg)) doDelete();
-    } else {
-      Alert.alert(t('Elimina utente', 'Delete user'), msg, [
-        { text: t('Annulla', 'Cancel'), style: 'cancel' },
-        { text: t('Elimina', 'Delete'), style: 'destructive', onPress: doDelete },
-      ]);
-    }
+    showAlert(t('Elimina utente', 'Delete user'), msg, [
+      { text: t('Annulla', 'Cancel'), style: 'cancel' },
+      { text: t('Elimina', 'Delete'), style: 'destructive', onPress: doDelete },
+    ]);
   };
 
   const generateInviteCode = async (count = 1) => {
@@ -199,9 +196,9 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         setGeneratedCode(data.code);
         loadInviteCodes();
       } else {
-        Alert.alert('Errore', data.error ?? 'Impossibile generare il codice');
+        showAlert('Errore', data.error ?? 'Impossibile generare il codice');
       }
-    } catch { Alert.alert('Errore', 'Errore di rete'); }
+    } catch { showAlert('Errore', 'Errore di rete'); }
     finally { setGeneratingCode(false); }
   };
 
@@ -209,17 +206,17 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
     try {
       const res = await fetch(`/api/admin/invite-codes/${code.id}`, { method: 'DELETE', headers: authHeaders() });
       if (res.ok) loadInviteCodes();
-      else { const e = await res.json().catch(() => ({})); Alert.alert('Errore', e.error ?? 'Revoca fallita'); }
-    } catch { Alert.alert('Errore', 'Errore di rete'); }
+      else { const e = await res.json().catch(() => ({})); showAlert('Errore', e.error ?? 'Revoca fallita'); }
+    } catch { showAlert('Errore', 'Errore di rete'); }
   };
 
   const userAction = async (u: any, action: () => Promise<Response>, okMsg?: string) => {
     setActionUserId(u.id);
     try {
       const res = await action();
-      if (res.ok) { loadUsers(); if (okMsg) Alert.alert('Fatto', okMsg); }
-      else { const e = await res.json().catch(() => ({})); Alert.alert('Errore', e.error ?? 'Operazione fallita'); }
-    } catch { Alert.alert('Errore', 'Errore di rete'); }
+      if (res.ok) { loadUsers(); if (okMsg) showAlert('Fatto', okMsg); }
+      else { const e = await res.json().catch(() => ({})); showAlert('Errore', e.error ?? 'Operazione fallita'); }
+    } catch { showAlert('Errore', 'Errore di rete'); }
     finally { setActionUserId(null); }
   };
 
@@ -251,19 +248,15 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
           setTempCopied(false);
           loadUsers();
         } else {
-          Alert.alert('Errore', data.error ?? t('Reset fallito', 'Reset failed'));
+          showAlert('Errore', data.error ?? t('Reset fallito', 'Reset failed'));
         }
-      } catch { Alert.alert('Errore', t('Errore di rete', 'Network error')); }
+      } catch { showAlert('Errore', t('Errore di rete', 'Network error')); }
       finally { setActionUserId(null); }
     };
-    if (Platform.OS === 'web') {
-      if (window.confirm(msg)) doReset();
-    } else {
-      Alert.alert(t('Reset password', 'Reset password'), msg, [
-        { text: t('Annulla', 'Cancel'), style: 'cancel' },
-        { text: t('Reimposta', 'Reset'), style: 'destructive', onPress: doReset },
-      ]);
-    }
+    showAlert(t('Reset password', 'Reset password'), msg, [
+      { text: t('Annulla', 'Cancel'), style: 'cancel' },
+      { text: t('Reimposta', 'Reset'), style: 'destructive', onPress: doReset },
+    ]);
   };
 
   const changeRole = (u: any, role: 'admin' | 'coach') => userAction(u, () => fetch(`/api/admin/users/${u.id}/role`, {
@@ -279,9 +272,9 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         method: 'POST', headers: authHeaders(), body: JSON.stringify({ email }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok) { setPromoteEmail(''); loadUsers(); Alert.alert('Fatto', `${email} è ora admin.`); }
-      else Alert.alert('Errore', data.error ?? 'Promozione fallita');
-    } catch { Alert.alert('Errore', 'Errore di rete'); }
+      if (res.ok) { setPromoteEmail(''); loadUsers(); showAlert('Fatto', `${email} è ora admin.`); }
+      else showAlert('Errore', data.error ?? 'Promozione fallita');
+    } catch { showAlert('Errore', 'Errore di rete'); }
     finally { setPromoting(false); }
   };
 
@@ -333,7 +326,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
     setSection('team');
   };
   const confirmDeleteTeam = (id: string) => {
-    Alert.alert(t('Elimina squadra', 'Delete team'), t('Sei sicuro?', 'Are you sure?'), [
+    showAlert(t('Elimina squadra', 'Delete team'), t('Sei sicuro?', 'Are you sure?'), [
       { text: t('Annulla', 'Cancel'), style: 'cancel' },
       { text: t('Elimina', 'Delete'), style: 'destructive', onPress: () => removeTeam(id) },
     ]);
