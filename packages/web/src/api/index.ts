@@ -689,6 +689,40 @@ const ROLE_ALIASES: Record<string, string> = {
   cen: 'centrocampista', centrocampista: 'centrocampista', cc: 'centrocampista', med: 'centrocampista', mezzala: 'centrocampista', regista: 'centrocampista', mid: 'centrocampista',
   att: 'attaccante', attaccante: 'attaccante', pc: 'attaccante', ala: 'attaccante', punta: 'attaccante', fwd: 'attaccante', st: 'attaccante',
 };
+// ─── Nome/cognome strutturati (profilo mister + giocatori) ──────────────────
+// Convenzione storica: "Nome Cognome" (cognome composto = tutto dopo il nome).
+// Con firstName/lastName separati l'ordine di visualizzazione si inverte in
+// autonomia (singolo o tutta la rosa) senza perdere qual è il cognome.
+type NameOrder = 'first-last' | 'last-first';
+function splitFullName(full: string | null | undefined): { firstName: string; lastName: string } {
+  const parts = String(full ?? '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { firstName: '', lastName: '' };
+  if (parts.length === 1) return { firstName: parts[0], lastName: '' };
+  return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
+}
+function composeDisplayName(firstName: string, lastName: string, order: NameOrder): string {
+  const f = firstName.trim(), l = lastName.trim();
+  if (!f) return l;
+  if (!l) return f;
+  return order === 'last-first' ? `${l} ${f}` : `${f} ${l}`;
+}
+function validNameOrder(v: any): NameOrder | null {
+  return v === 'first-last' || v === 'last-first' ? v : null;
+}
+// Giocatore con nome strutturato sempre presente in risposta: i vecchi record
+// senza first/last vengono interpretati dalla stringa storica "Nome Cognome".
+function serializePlayer<T extends Record<string, any>>(p: T): T & { firstName: string; lastName: string; nameOrder: NameOrder; surname: string } {
+  const order: NameOrder = validNameOrder(p.nameOrder) ?? 'first-last';
+  let firstName = typeof p.firstName === 'string' ? p.firstName : '';
+  let lastName = typeof p.lastName === 'string' ? p.lastName : '';
+  if (!firstName && !lastName) {
+    const split = splitFullName(p.name);
+    // Se l'ordine salvato è cognome-nome, la stringa storica va letta al contrario.
+    if (order === 'last-first' && split.lastName) { firstName = split.lastName; lastName = split.firstName; }
+    else { firstName = split.firstName; lastName = split.lastName; }
+  }
+  return { ...p, firstName, lastName, nameOrder: order, surname: lastName || firstName, name: composeDisplayName(firstName, lastName, order) || p.name };
+}
 function normalizeNameKey(n: string): string {
   return n.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
 }
@@ -828,6 +862,13 @@ async function runMigrations() {
   try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_email_events_created ON email_events(created_at)`); } catch (_) {}
   // Aggiunta email ai vecchi account username (15 dic 2026)
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS email_verification_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, new_email TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)`); } catch (_) {}
+  // Nome/cognome strutturati profilo + giocatori, inversione autonoma (15 dic 2026)
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN first_name TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN last_name TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN nickname TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE players ADD COLUMN first_name TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE players ADD COLUMN last_name TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE players ADD COLUMN name_order TEXT NOT NULL DEFAULT 'first-last'`); } catch (_) {}
   try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_email_verification_user ON email_verification_tokens(user_id)`); } catch (_) {}
   // ─── Performance (13 dic 2026): indici sulle chiavi di ricerca ───
   // Senza indici ogni schermata legge le tabelle intere di tutti i mister:
@@ -1742,15 +1783,23 @@ const app = new Hono()
     const userId = c.get('userId');
     const [user] = await db.select({
       id: users.id, email: users.email, role: users.role,
-      name: users.name, teamName: users.teamName, logoUrl: users.logoUrl,
+      name: users.name, firstName: users.firstName, lastName: users.lastName, nickname: users.nickname,
+      teamName: users.teamName, logoUrl: users.logoUrl,
       defaultMatchDuration: users.defaultMatchDuration,
       themeId: users.themeId, themeCustomPrimary: users.themeCustomPrimary,
       themeCustomAccent: users.themeCustomAccent, themeUpdatedAt: users.themeUpdatedAt, teamColor: users.teamColor,
       personalizeHintSeenAt: users.personalizeHintSeenAt,
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'not found' }, 404);
+    // Vecchi profili con solo `name`: lo leggiamo come "Nome Cognome" così i
+    // campi Nome/Cognome in Impostazioni sono già compilati e invertibili.
+    const legacy = (!user.firstName && !user.lastName && !user.nickname) ? splitFullName(user.name) : null;
     return c.json({
-      name: user.name ?? '', teamName: user.teamName ?? '', logoUrl: user.logoUrl ?? null,
+      name: user.name ?? '',
+      firstName: user.firstName ?? legacy?.firstName ?? '',
+      lastName: user.lastName ?? legacy?.lastName ?? '',
+      nickname: user.nickname ?? '',
+      teamName: user.teamName ?? '', logoUrl: user.logoUrl ?? null,
       defaultMatchDuration: user.defaultMatchDuration ?? null,
       // Tema: null = mai scelto → il client applica il default "light" (Chiaro)
       themeId: user.themeId ?? null,
@@ -1767,6 +1816,24 @@ const app = new Hono()
     if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const patch: Record<string, any> = {};
     if ('name' in body) { const v = optStr(body.name, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome troppo lungo' }, 400); patch.name = v; }
+    // Nome/cognome/soprannome strutturati: `name` visualizzato resta sincronizzato.
+    if ('firstName' in body || 'lastName' in body || 'nickname' in body) {
+      const [cur] = await db.select({ name: users.name, firstName: users.firstName, lastName: users.lastName, nickname: users.nickname }).from(users).where(eq(users.id, userId));
+      const legacy = (!cur?.firstName && !cur?.lastName && !cur?.nickname) ? splitFullName(cur?.name) : null;
+      const read = (key: string, fallback: string) => {
+        if (!(key in body)) return fallback;
+        const v = optStr(body[key], MAX_SHORT);
+        return v === undefined ? undefined : (v ?? '');
+      };
+      const firstName = read('firstName', cur?.firstName ?? legacy?.firstName ?? '');
+      const lastName = read('lastName', cur?.lastName ?? legacy?.lastName ?? '');
+      const nickname = read('nickname', cur?.nickname ?? '');
+      if (firstName === undefined || lastName === undefined || nickname === undefined) return c.json({ error: 'Nome troppo lungo' }, 400);
+      patch.firstName = firstName || null;
+      patch.lastName = lastName || null;
+      patch.nickname = nickname || null;
+      patch.name = nickname.trim() || composeDisplayName(firstName, lastName, 'first-last') || null;
+    }
     if ('teamName' in body) { const v = optStr(body.teamName, MAX_SHORT); if (v === undefined) return c.json({ error: 'Nome squadra troppo lungo' }, 400); patch.teamName = v; }
     if ('logoUrl' in body) { const v = optStr(body.logoUrl, MAX_IMAGE); if (v === undefined) return c.json({ error: 'Logo troppo grande' }, 400); patch.logoUrl = v; }
     if ('defaultMatchDuration' in body) { const v = optInt(body.defaultMatchDuration, 30, 130); if (v === undefined) return c.json({ error: 'La durata gara predefinita deve essere tra 30 e 130 minuti' }, 400); patch.defaultMatchDuration = v; }
@@ -3695,13 +3762,62 @@ const app = new Hono()
   .get('/players', authMiddleware, async (c) => {
     const userId = c.get('userId');
     const all = await db.select().from(players).where(eq(players.userId, userId));
-    return c.json(all, 200);
+    return c.json(all.map(serializePlayer), 200);
+  })
+  // Inversione nome/cognome in autonomia: singolo giocatore (playerIds con
+  // un id) o tutta la rosa (all:true / nessun id). Toggle dell'ordine di
+  // visualizzazione; nome e cognome veri restano separati e intatti.
+  .post('/players/swap-names', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => ({}));
+    const mode = body?.mode === 'reinterpret' ? 'reinterpret' : 'toggle';
+    const ids: string[] | null = Array.isArray(body?.playerIds)
+      ? body.playerIds.filter((x: any) => typeof x === 'string').slice(0, 500)
+      : null;
+    if (ids && ids.length === 0) return c.json({ error: 'Nessun giocatore selezionato' }, 400);
+    const roster = await db.select().from(players).where(eq(players.userId, userId));
+    const targets = ids ? roster.filter(pl => ids.includes(pl.id)) : roster;
+    if (targets.length === 0) return c.json({ error: 'Giocatore non trovato' }, 404);
+    const updated: any[] = [];
+    const ops: any[] = [];
+    for (const pl of targets) {
+      const cur = serializePlayer(pl);
+      if (!cur.firstName || !cur.lastName) continue; // nome singolo: niente da invertire
+      // toggle: cambia solo l'ordine mostrato, cognome vero intatto.
+      // reinterpret: la rosa era stata salvata "Cognome Nome" come testo
+      // libero, quindi i campi vanno scambiati e l'ordine resta Cognome
+      // Nome: la scritta non cambia, ma Comandi/PDF mostrano il cognome.
+      const patch = mode === 'reinterpret'
+        ? {
+            firstName: cur.lastName, lastName: cur.firstName, nameOrder: 'last-first' as NameOrder,
+            name: composeDisplayName(cur.lastName, cur.firstName, 'last-first'),
+          }
+        : (() => {
+            const nextOrder: NameOrder = cur.nameOrder === 'last-first' ? 'first-last' : 'last-first';
+            return {
+              firstName: cur.firstName, lastName: cur.lastName, nameOrder: nextOrder,
+              name: composeDisplayName(cur.firstName, cur.lastName, nextOrder),
+            };
+          })();
+      ops.push(db.update(players).set(patch).where(and(eq(players.id, pl.id), eq(players.userId, userId))));
+      updated.push(serializePlayer({ ...pl, ...patch }));
+    }
+    if (ops.length > 0) await db.batch(ops as any);
+    return c.json({ success: true, updated: updated.length, skipped: targets.length - updated.length, players: updated }, 200);
   })
   .post('/players', authMiddleware, async (c) => {
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const userId = c.get('userId');
-    const name = reqStr(body.name, MAX_SHORT);
+    const nameOrder: NameOrder = validNameOrder(body.nameOrder) ?? 'first-last';
+    if ('nameOrder' in body && !validNameOrder(body.nameOrder)) return c.json({ error: 'Ordine nome non valido' }, 400);
+    const firstNameIn = optStr(body.firstName, MAX_SHORT);
+    const lastNameIn = optStr(body.lastName, MAX_SHORT);
+    if (firstNameIn === undefined || lastNameIn === undefined) return c.json({ error: 'Nome troppo lungo' }, 400);
+    const split = (firstNameIn || lastNameIn)
+      ? { firstName: (firstNameIn ?? '').trim(), lastName: (lastNameIn ?? '').trim() }
+      : splitFullName(reqStr(body.name, MAX_SHORT) ?? '');
+    const name = composeDisplayName(split.firstName, split.lastName, nameOrder);
     if (!name) return c.json({ error: 'Il nome del giocatore è obbligatorio (massimo 100 caratteri)' }, 400);
     const role = reqStr(body.role, 50);
     if (!role) return c.json({ error: 'Il ruolo del giocatore è obbligatorio' }, 400);
@@ -3723,7 +3839,8 @@ const app = new Hono()
       dateOfBirth = body.dateOfBirth;
     }
     const player = {
-      id: randomUUID(), userId, name, number, role, subRole, secondaryRole, secondarySubRole,
+      id: randomUUID(), userId, name, firstName: split.firstName || null, lastName: split.lastName || null, nameOrder,
+      number, role, subRole, secondaryRole, secondarySubRole,
       dateOfBirth, foot, photoUrl, notes, createdAt: Date.now(),
     };
     await db.insert(players).values(player);
@@ -3734,7 +3851,7 @@ const app = new Hono()
       const other = dup.find(d => d.id !== player.id);
       if (other) numberWarning = `Attenzione: il numero ${number} è già assegnato a ${other.name} in rosa.`;
     }
-    return c.json({ ...player, numberWarning }, 201);
+    return c.json({ ...serializePlayer(player), numberWarning }, 201);
   })
   .put('/players/:id', authMiddleware, async (c) => {
     const id = c.req.param('id');
@@ -3744,7 +3861,31 @@ const app = new Hono()
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== 'object') return c.json({ error: 'Richiesta non valida' }, 400);
     const patch: Record<string, any> = {};
-    if ('name' in body) { const v = reqStr(body.name, MAX_SHORT); if (!v) return c.json({ error: 'Il nome del giocatore è obbligatorio (massimo 100 caratteri)' }, 400); patch.name = v; }
+    if ('nameOrder' in body && !validNameOrder(body.nameOrder)) return c.json({ error: 'Ordine nome non valido' }, 400);
+    if ('firstName' in body || 'lastName' in body || 'nameOrder' in body || 'name' in body) {
+      const cur = serializePlayer(existing);
+      let firstName = cur.firstName, lastName = cur.lastName;
+      const order: NameOrder = validNameOrder(body.nameOrder) ?? cur.nameOrder;
+      if ('firstName' in body || 'lastName' in body) {
+        const f = optStr(body.firstName, MAX_SHORT), l = optStr(body.lastName, MAX_SHORT);
+        if (f === undefined || l === undefined) return c.json({ error: 'Nome troppo lungo' }, 400);
+        if ('firstName' in body) firstName = (f ?? '').trim();
+        if ('lastName' in body) lastName = (l ?? '').trim();
+      } else if ('name' in body) {
+        const v = reqStr(body.name, MAX_SHORT);
+        if (!v) return c.json({ error: 'Il nome del giocatore è obbligatorio (massimo 100 caratteri)' }, 400);
+        // Stringa libera letta nell'ordine corrente del giocatore.
+        const sp = splitFullName(v);
+        if (order === 'last-first' && sp.lastName) { firstName = sp.lastName; lastName = sp.firstName; }
+        else { firstName = sp.firstName; lastName = sp.lastName; }
+      }
+      const display = composeDisplayName(firstName, lastName, order);
+      if (!display) return c.json({ error: 'Il nome del giocatore è obbligatorio (massimo 100 caratteri)' }, 400);
+      patch.firstName = firstName || null;
+      patch.lastName = lastName || null;
+      patch.nameOrder = order;
+      patch.name = display;
+    }
     if ('role' in body) { const v = reqStr(body.role, 50); if (!v) return c.json({ error: 'Il ruolo del giocatore è obbligatorio' }, 400); patch.role = v; }
     if ('number' in body) { const v = optInt(body.number, 1, 99); if (v === undefined) return c.json({ error: 'Il numero di maglia deve essere tra 1 e 99' }, 400); patch.number = v; }
     if ('subRole' in body) { const v = optStr(body.subRole, 30); if (v === undefined) return c.json({ error: 'Sottoruolo non valido' }, 400); patch.subRole = v; }
@@ -4291,7 +4432,7 @@ const app = new Hono()
 
     let playerDetails: any[] = [];
     if (allPlayerIds.length > 0) {
-      playerDetails = await db.select().from(players).where(inArray(players.id, allPlayerIds));
+      playerDetails = (await db.select().from(players).where(inArray(players.id, allPlayerIds))).map(serializePlayer);
     }
 
     return c.json({
@@ -5004,7 +5145,13 @@ const app = new Hono()
       const key = normalizeNameKey(name);
       if (existingNames.has(key) || seen.has(key)) { skipped.push(name); continue; }
       seen.add(key);
-      toInsert.push({ id: randomUUID(), userId, name, number, role, subRole: null, secondaryRole: null, secondarySubRole: null, dateOfBirth: null, foot: null, photoUrl: null, notes: null, createdAt: Date.now() });
+      // Import: gli elenchi rosa sono "Cognome Nome" (es. "10 Rossi Mario
+      // ATT", come negli esempi in app): cognome = tutto tranne l'ultima
+      // parola, così Comandi/PDF mostrano subito il cognome vero.
+      const parts = name.trim().split(/\s+/).filter(Boolean);
+      const impFirst = parts.length > 1 ? parts[parts.length - 1] : parts[0] ?? '';
+      const impLast = parts.length > 1 ? parts.slice(0, -1).join(' ') : '';
+      toInsert.push({ id: randomUUID(), userId, name, firstName: impFirst || null, lastName: impLast || null, nameOrder: 'last-first', number, role, subRole: null, secondaryRole: null, secondarySubRole: null, dateOfBirth: null, foot: null, photoUrl: null, notes: null, createdAt: Date.now() });
     }
     if (toInsert.length > 0) await db.insert(players).values(toInsert);
     return c.json({ success: true, imported: toInsert.length, skipped }, 201);
