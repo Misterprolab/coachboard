@@ -41,7 +41,7 @@ interface ProfileStore {
   markPersonalizeHintSeen: () => void;
   activeTeamColor: () => string;
 
-  setCoach: (c: Partial<CoachProfile>) => void;
+  setCoach: (c: Partial<CoachProfile>) => Promise<boolean>;
   addTeam: (t: TeamProfile) => void;
   updateTeam: (id: string, t: Partial<TeamProfile>) => void;
   removeTeam: (id: string) => void;
@@ -51,7 +51,7 @@ interface ProfileStore {
   activeTeam: () => TeamProfile | null;
 
   load: () => Promise<void>;
-  save: () => Promise<void>;
+  save: () => Promise<boolean>;
 }
 
 const BASE_KEY = 'misterprolab_profile_v2';
@@ -68,7 +68,13 @@ function toApiProfile(coach: CoachProfile, teams: TeamProfile[], activeTeamId: s
   const name = coach.nickname?.trim() || [coach.firstName, coach.lastName].filter(Boolean).join(' ');
   const activeTeam = teams.find(t => t.id === activeTeamId);
   const teamName = activeTeam?.name ?? (teams[0]?.name ?? '');
-  return { name, teamName, logoUrl: activeTeam?.logoUri ?? null, teamColor: activeTeam?.color ?? null };
+  return {
+    name,
+    firstName: coach.firstName?.trim() ?? '',
+    lastName: coach.lastName?.trim() ?? '',
+    nickname: coach.nickname?.trim() ?? '',
+    teamName, logoUrl: activeTeam?.logoUri ?? null, teamColor: activeTeam?.color ?? null,
+  };
 }
 
 async function webLoad() {
@@ -86,9 +92,24 @@ async function webLoad() {
     let teams: TeamProfile[] = local?.teams ?? [];
     let activeTeamId: string | null = local?.activeTeamId ?? null;
 
-    // If server has data AND no local data → populate from server
-    if (serverData?.name && !local) {
-      coach = { firstName: '', lastName: '', nickname: serverData.name };
+    // Server = fonte di verità per nome/cognome/soprannome strutturati:
+    // la modifica fatta su un dispositivo si vede ovunque.
+    const serverCoach: CoachProfile = {
+      firstName: serverData?.firstName ?? '',
+      lastName: serverData?.lastName ?? '',
+      nickname: serverData?.nickname ?? '',
+    };
+    if (serverCoach.firstName || serverCoach.lastName || serverCoach.nickname) {
+      coach = serverCoach;
+    } else if (coach.firstName || coach.lastName || coach.nickname) {
+      // Vecchio profilo salvato solo sul telefono: lo sincronizziamo sul
+      // server una volta, così non si perde cambiando dispositivo/email.
+      try {
+        const { apiPut } = await import('./authStore');
+        await apiPut('/profile', {
+          firstName: coach.firstName, lastName: coach.lastName, nickname: coach.nickname,
+        });
+      } catch {}
     }
     if (serverData?.teamName && teams.length === 0 && serverData.teamName !== '') {
       const t: TeamProfile = { id: 'default', name: serverData.teamName, season: '', logoUri: serverData.logoUrl ?? null, color: serverData.teamColor ?? null };
@@ -105,7 +126,7 @@ async function webLoad() {
   } catch { return null; }
 }
 
-async function webSave(coach: CoachProfile, teams: TeamProfile[], activeTeamId: string | null) {
+async function webSave(coach: CoachProfile, teams: TeamProfile[], activeTeamId: string | null): Promise<boolean> {
   try {
     const key = storageKey();
     localStorage.setItem(key, JSON.stringify({ coach, teams, activeTeamId }));
@@ -113,7 +134,8 @@ async function webSave(coach: CoachProfile, teams: TeamProfile[], activeTeamId: 
   try {
     const { apiPut } = await import('./authStore');
     await apiPut('/profile', toApiProfile(coach, teams, activeTeamId));
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 export const useProfile = create<ProfileStore>((set, get) => ({
@@ -138,7 +160,7 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     return t?.color ?? DEFAULT_TEAM_COLOR;
   },
 
-  setCoach: (c) => { set((s) => ({ coach: { ...s.coach, ...c } })); get().save(); },
+  setCoach: (c) => { set((s) => ({ coach: { ...s.coach, ...c } })); return get().save(); },
   addTeam: (t) => { set((s) => ({ teams: [...s.teams, t], activeTeamId: s.activeTeamId ?? t.id })); get().save(); },
   updateTeam: (id, t) => { set((s) => ({ teams: s.teams.map((tm) => (tm.id === id ? { ...tm, ...t } : tm)) })); get().save(); },
   removeTeam: (id) => {
@@ -184,11 +206,11 @@ export const useProfile = create<ProfileStore>((set, get) => ({
     try {
       if (Platform.OS === 'web') {
         const { coach, teams, activeTeamId } = get();
-        await webSave(coach, teams, activeTeamId);
-      } else {
-        const { coach, teams, activeTeamId } = get();
-        await AsyncStorage.setItem(BASE_KEY, JSON.stringify({ coach, teams, activeTeamId }));
+        return await webSave(coach, teams, activeTeamId);
       }
-    } catch (_) {}
+      const { coach, teams, activeTeamId } = get();
+      await AsyncStorage.setItem(BASE_KEY, JSON.stringify({ coach, teams, activeTeamId }));
+      return true;
+    } catch (_) { return false; }
   },
 }));
