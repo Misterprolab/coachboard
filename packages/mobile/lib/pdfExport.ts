@@ -4,7 +4,7 @@
  * is kept only as a last-resort fallback if PDF generation fails.
  */
 import { Platform } from "react-native";
-import { sortByJerseyNumber } from "./playerSort";
+import { comparePlayersBySurname, playerSurname, sortByJerseyNumber } from "./playerSort";
 
 export interface PdfHeader {
   teamName: string;
@@ -327,6 +327,9 @@ export interface MatchPdfData {
   formation: string;
   starters: Array<{
     name: string;
+    firstName?: string | null;
+    lastName?: string | null;
+    nameOrder?: string | null;
     number: number | string;
     role: string;
     posRole: string;
@@ -335,7 +338,7 @@ export interface MatchPdfData {
     posX?: number | null;
     posY?: number | null;
   }>;
-  bench: Array<{ name: string; number: number | string; role: string }>;
+  bench: Array<{ name: string; firstName?: string | null; lastName?: string | null; nameOrder?: string | null; number: number | string; role: string }>;
   captain?: string;
   viceCaptain?: string;
   cornerTakers?: string[];
@@ -395,7 +398,7 @@ function pitchSvg(starters: MatchPdfData["starters"], formation: string, W = 318
     const px = (pos.x / 100) * VW;
     const py = (pos.y / 100) * VH;
     const color = ROLE_COLORS[p.role] ?? "#888";
-    const surname = (p.name?.split(" ").pop() ?? "?").substring(0, 11);
+    const surname = (playerSurname(p) || "?").substring(0, 11);
     const role = (p.posRole ?? "").substring(0, 4);
     const labelW = Math.max(30, surname.length * 5.4 + 8);
     const labelX = Math.min(Math.max(px - labelW / 2, 2), VW - labelW - 2);
@@ -485,7 +488,7 @@ function matchNoteChunkHtml(lines: MatchNoteLine[], esc: (v: string) => string):
 }
 
 export function computeMatchLayout(match: MatchPdfData): MatchLayout {
-  const surnameOf = (n: string) => n?.split(" ").pop() ?? "?";
+  const surnameOf = (pl: any) => playerSurname(pl) || "?";
   const textLines = buildMatchNoteLines(match).length;
 
   const estFor = (t: (typeof MATCH_TIERS)[number]) => {
@@ -495,7 +498,7 @@ export function computeMatchLayout(match: MatchPdfData): MatchLayout {
     const textH = t.playerFontPx * 1.3 + 15;
     let benchH = 0;
     if (match.bench.length > 0) {
-      const chipWs = match.bench.map((p) => 36 + surnameOf(p.name).length * t.chipFontPx * 0.62);
+      const chipWs = match.bench.map((p) => 36 + surnameOf(p).length * t.chipFontPx * 0.62);
       let rows = 1; let acc = 0;
       for (const w of chipWs) {
         if (acc + w > rightW && acc > 0) { rows++; acc = 0; }
@@ -566,8 +569,9 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
   // Foglio partita: titolari e panchina in ordine di numero maglia crescente
   // (senza numero in fondo, pari numero → cognome). Il campo usa le coordinate
   // di ciascun giocatore, quindi l'ordinamento non sposta nessuno sul pitch.
-  const sortedStarters = sortByJerseyNumber(match.starters, (p) => p.number, (p) => p.name);
-  const sortedBench = sortByJerseyNumber(match.bench, (p) => p.number, (p) => p.name);
+  const canonical = (p: any) => [p.firstName, p.lastName].filter(Boolean).join(" ") || p.name;
+  const sortedStarters = sortByJerseyNumber(match.starters, (p) => p.number, canonical);
+  const sortedBench = sortByJerseyNumber(match.bench, (p) => p.number, canonical);
 
   const startersHtml = sortedStarters.map(p => `
     <div class="fp-player-row">
@@ -581,7 +585,7 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
   const benchHtml = sortedBench.map(p => `
     <div class="fp-bench-chip">
       <span class="bench-num">${esc(String(p.number))}</span>
-      <span>${esc(p.name?.split(" ").pop() ?? "?")}</span>
+      <span>${esc(playerSurname(p) || "?")}</span>
     </div>`).join("");
 
   const specRows = [
