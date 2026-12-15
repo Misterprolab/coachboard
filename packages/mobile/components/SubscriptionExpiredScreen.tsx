@@ -14,7 +14,7 @@ function formatDate(ts: number | null): string {
   return d.toLocaleDateString("it-IT", { day: "2-digit", month: "long", year: "numeric" });
 }
 
-export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?: () => void }) {
+export default function SubscriptionExpiredScreen({ onContinue, blocked = false }: { onContinue?: () => void; blocked?: boolean }) {
   const c = useTheme((s) => s.colors);
   const { t } = useI18n();
   const router = useRouter();
@@ -75,13 +75,20 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
         </View>
 
         <Text style={s.title}>
-          {isTrial
-            ? t("Trial scaduto", "Trial expired")
-            : t("Licenza scaduta", "License expired")}
+          {blocked
+            ? t("Account bloccato", "Account blocked")
+            : isTrial
+              ? t("Trial scaduto", "Trial expired")
+              : t("Licenza scaduta", "License expired")}
         </Text>
 
         <Text style={s.subtitle}>
-          {isTrial
+          {blocked
+            ? t(
+                "Questo account è stato bloccato dall'amministratore. Non è un problema di scadenza: contatta MisterProLab per riattivarlo. I tuoi dati sono al sicuro.",
+                "This account has been blocked by the administrator. This is not an expiry issue: contact MisterProLab to reactivate it. Your data is safe."
+              )
+            : isTrial
             ? t(
                 "Il tuo periodo di prova è terminato. Puoi continuare a consultare rosa, sedute e partite in sola lettura: i tuoi dati sono al sicuro. Per riprendere a salvare, contatta MisterProLab per attivare l'abbonamento.",
                 "Your trial period has ended. Your data is safe and will be restored upon renewal. Contact the administrator to activate your license."
@@ -92,7 +99,7 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
               )}
         </Text>
 
-        {expiry && (
+        {!blocked && expiry && (
           <View style={s.expiryRow}>
             <CalendarX color={c.danger} size={20} weight="fill" />
             <Text style={s.expiryLabel}>{t("Scaduta il", "Expired on")}</Text>
@@ -110,7 +117,7 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
           </Text>
         </View>
 
-        {isBillingEnabled() && (
+        {!blocked && isBillingEnabled() && (
           <TouchableOpacity
             onPress={openStripeBilling}
             activeOpacity={0.85}
@@ -127,7 +134,7 @@ export default function SubscriptionExpiredScreen({ onContinue }: { onContinue?:
             </Text>
           </TouchableOpacity>
         )}
-        {onContinue && (
+        {!blocked && onContinue && (
           <TouchableOpacity
             onPress={onContinue}
             style={{ backgroundColor: c.primary, borderRadius: 12, paddingVertical: 14, paddingHorizontal: 20, marginBottom: 14, minHeight: 50, justifyContent: "center", alignItems: "center", width: "100%" }}
