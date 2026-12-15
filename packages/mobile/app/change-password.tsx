@@ -4,7 +4,7 @@ import {
   StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView,
 } from "react-native";
 import { useRouter } from "expo-router";
-import { authHeaders, clearAuth, getEmail, mustChangePassword, setMustChangePassword } from "../lib/authStore";
+import { authHeaders, clearAuth, getBillingOffer, getEmail, getRole, getSubscriptionExpiry, getSubscriptionStatus, isBillingEnabled, isSubscriptionExpired, mustChangePassword, setAuth, setMustChangePassword } from "../lib/authStore";
 import { useTheme } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
 
@@ -50,6 +50,7 @@ export default function ChangePasswordScreen() {
         return;
       }
       setMustChangePassword(false);
+      if (data.token) setAuth(data.token, getRole() ?? "coach", getEmail() ?? "", { mustChangePassword:false, subscriptionExpired:isSubscriptionExpired(), subscriptionExpiry:getSubscriptionExpiry(), subscriptionStatus:getSubscriptionStatus(), billingEnabled:isBillingEnabled(), billingOffer:getBillingOffer() });
       if (Platform.OS === "web") {
         window.location.href = "/";
       } else {
