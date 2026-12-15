@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildCheckoutParams,
+  cancelStripeSubscription,
   encodeStripeParams,
   getStripeConfig,
+  isBlockingStripeSubscription,
+  isStripeResourceMissing,
+  isTerminalStripeSubscriptionStatus,
+  listCustomerStripeSubscriptions,
+  pickBlockingStripeSubscription,
   stripeConfigDiagnostic,
   stripeDiagnostic,
   StripeApiError,
@@ -164,5 +170,97 @@ describe("firma webhook", () => {
     expect(await verifyStripeSignature(payload, header, secret, timestamp)).toBe(true);
     expect(await verifyStripeSignature(`${payload} `, header, secret, timestamp)).toBe(false);
     expect(await verifyStripeSignature(payload, header, secret, timestamp + 301)).toBe(false);
+  });
+});
+
+describe("guard anti doppio checkout / cancellazione coach", () => {
+  test("terminali solo canceled e incomplete_expired; gli altri bloccano", () => {
+    expect(isTerminalStripeSubscriptionStatus("canceled")).toBe(true);
+    // incomplete_expired è terminale per Stripe: nessuna fattura futura,
+    // quindi non deve bloccare un nuovo checkout.
+    expect(isTerminalStripeSubscriptionStatus("incomplete_expired")).toBe(true);
+    for (const status of ["active", "trialing", "past_due", "unpaid", "paused", "incomplete"]) {
+      expect(isTerminalStripeSubscriptionStatus(status)).toBe(false);
+      expect(isBlockingStripeSubscription({ id: "sub_1", status })).toBe(true);
+    }
+    expect(isBlockingStripeSubscription({ id: "sub_1", status: "canceled" })).toBe(false);
+    expect(isBlockingStripeSubscription({ id: "sub_1", status: "incomplete_expired" })).toBe(false);
+    // Stato sconosciuto/futuro: bloccante per prudenza.
+    expect(isBlockingStripeSubscription({ id: "sub_1", status: "stato_futuro" })).toBe(true);
+    expect(isBlockingStripeSubscription({ status: "active" })).toBe(false);
+    expect(isBlockingStripeSubscription(null)).toBe(false);
+  });
+
+  test("pickBlocking: active vince su incomplete recente, terminali ignorati", () => {
+    const picked = pickBlockingStripeSubscription([
+      { id: "sub_new_incomplete", status: "incomplete" },
+      { id: "sub_old_canceled", status: "canceled" },
+      { id: "sub_active", status: "active" },
+    ]);
+    expect(picked.id).toBe("sub_active");
+    expect(pickBlockingStripeSubscription([
+      { id: "sub_1", status: "canceled" },
+      { id: "sub_2", status: "incomplete_expired" },
+    ])).toBeNull();
+    expect(pickBlockingStripeSubscription([])).toBeNull();
+  });
+
+  test("resource_missing riconosciuto da 404 o code, non da altri errori", () => {
+    expect(isStripeResourceMissing(new StripeApiError("No such subscription", 404, "resource_missing"))).toBe(true);
+    expect(isStripeResourceMissing(new StripeApiError("gone", 400, "resource_missing"))).toBe(true);
+    expect(isStripeResourceMissing(new StripeApiError("boom", 500, "api_error"))).toBe(false);
+    expect(isStripeResourceMissing(new Error("rete"))).toBe(false);
+  });
+
+  test("lista abbonamenti cliente: status=all e paginazione completa", async () => {
+    const config = getStripeConfig(baseEnv);
+    const urls: string[] = [];
+    const fakeFetch = (async (url: string) => {
+      urls.push(String(url));
+      const page2 = String(url).includes("starting_after=sub_100");
+      return new Response(JSON.stringify(page2
+        ? { data: [{ id: "sub_101", status: "active" }], has_more: false }
+        : { data: [{ id: "sub_100", status: "canceled" }], has_more: true }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const subs = await listCustomerStripeSubscriptions(config, "cus_1", fakeFetch);
+    expect(subs.map((s: any) => s.id)).toEqual(["sub_100", "sub_101"]);
+    expect(urls[0]).toContain("/subscriptions?");
+    expect(urls[0]).toContain("customer=cus_1");
+    expect(urls[0]).toContain("status=all");
+    expect(urls[1]).toContain("starting_after=sub_100");
+  });
+
+  test("lista abbonamenti: errore Stripe propagato, niente lista parziale", async () => {
+    const config = getStripeConfig(baseEnv);
+    const fakeFetch = (async () => new Response(
+      JSON.stringify({ error: { message: "boom", code: "api_error" } }),
+      { status: 500, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+    await expect(listCustomerStripeSubscriptions(config, "cus_1", fakeFetch)).rejects.toThrow("boom");
+  });
+
+  test("cancellazione: DELETE /subscriptions/:id con idempotenza stabile", async () => {
+    const config = getStripeConfig(baseEnv);
+    const calls: any[] = [];
+    const fakeFetch = (async (url: string, init: any) => {
+      calls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ id: "sub_1", status: "canceled" }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const result = await cancelStripeSubscription(config, "sub_1", fakeFetch);
+    expect(result.status).toBe("canceled");
+    expect(calls[0].init.method).toBe("DELETE");
+    expect(calls[0].url).toBe("https://api.stripe.com/v1/subscriptions/sub_1");
+    expect(calls[0].init.headers["Idempotency-Key"]).toBe("coachboard-cancel-sub_1");
+  });
+
+  test("cancellazione: risposta ancora non terminale = errore", async () => {
+    const config = getStripeConfig(baseEnv);
+    const fakeFetch = (async () => new Response(
+      JSON.stringify({ id: "sub_1", status: "active" }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+    await expect(cancelStripeSubscription(config, "sub_1", fakeFetch)).rejects.toThrow("non cancellato");
   });
 });
