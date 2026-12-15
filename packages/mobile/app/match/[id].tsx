@@ -652,6 +652,7 @@ function DraggableToken({ playerId, num, name, color, posRole, isCaptain, isVice
         moved.current = false;
         setDragging(false);
       },
+      onPanResponderTerminationRequest: () => false,
       onPanResponderTerminate: () => {
         if (longPressTimer.current) { clearTimeout(longPressTimer.current); longPressTimer.current = null; }
         // Always re-enable scroll on terminate (gesture stolen by system/other)
@@ -669,7 +670,7 @@ function DraggableToken({ playerId, num, name, color, posRole, isCaptain, isVice
   return (
     <Animated.View
       {...panResponder.panHandlers}
-      style={{ position: "absolute", left: pan.x, top: pan.y, width: TOKEN_W, height: TOKEN_H, alignItems: "center", zIndex: dragging ? 30 : 10, transform: [{ scale: dragging ? 1.15 : 1 }] }}
+      style={{ position: "absolute", left: pan.x, top: pan.y, touchAction: "none", width: TOKEN_W, height: TOKEN_H, alignItems: "center", zIndex: dragging ? 30 : 10, transform: [{ scale: dragging ? 1.15 : 1 }] } as any}
     >
       <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: color, borderWidth: dragging ? 3 : 2, borderColor: dragging ? "#D4AF37" : "#fff", alignItems: "center", justifyContent: "center", elevation: dragging ? 12 : 6, shadowColor: "#000", shadowOffset: { width: 0, height: dragging ? 6 : 2 }, shadowOpacity: dragging ? 0.6 : 0.4, shadowRadius: dragging ? 6 : 3 }}>
         <Text style={{ fontSize: 13, fontWeight: "900", color: "#000" }}>{num}</Text>
