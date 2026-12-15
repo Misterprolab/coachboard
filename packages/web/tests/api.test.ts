@@ -416,6 +416,149 @@ describe("email ufficiale Resend e recupero password", () => {
   });
 });
 
+describe("aggiunta email ai vecchi account username", () => {
+  const sentEmails: any[] = [];
+  const originalFetch = globalThis.fetch;
+  const LEGACY = { username: "vecchio-mister", password: "vecchia-password-1", email: "vecchio-mister@test.it" };
+  const legacyExpiry = Date.now() + 300 * 24 * 60 * 60 * 1000;
+  let legacyToken = "";
+
+  function installResendMock() {
+    process.env.RESEND_API_KEY = "re_test_mock_non_reale";
+    globalThis.fetch = (async (url: any, init: any) => {
+      expect(String(url)).toBe("https://api.resend.com/emails");
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sentEmails.push({ body, headers: init?.headers ?? {} });
+      return new Response(JSON.stringify({ id: `email-legacy-${sentEmails.length}` }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as any;
+  }
+
+  test("account username con dati e licenza: login segnala email mancante", async () => {
+    installResendMock();
+    const client = createClient({ url: `file:${dbPath}` });
+    const hash = await Bun.password.hash(LEGACY.password);
+    // Come i vecchi account veri: username nel campo email, username NULL.
+    await client.execute({
+      sql: `INSERT INTO users (id, email, username, password_hash, role, blocked, created_at, subscription_status, subscription_expiry)
+            VALUES (?, ?, NULL, ?, 'coach', 0, ?, 'active', ?)`,
+      args: ["legacy-user-1", LEGACY.username, hash, Date.now(), legacyExpiry],
+    });
+    await client.execute({
+      sql: `INSERT INTO players (id, user_id, name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+      args: ["legacy-player-1", "legacy-user-1", "Giocatore Storico", "centrocampista", Date.now()],
+    });
+    const login = await req("POST", "/auth/login", { email: LEGACY.username, password: LEGACY.password });
+    expect(login.status).toBe(200);
+    expect(login.data.hasEmail).toBe(false);
+    expect(login.data.username).toBe(LEGACY.username);
+    legacyToken = login.data.token;
+    const me = await req("GET", "/auth/me", undefined, legacyToken);
+    expect(me.data.id).toBe("legacy-user-1");
+    expect(me.data.hasEmail).toBe(false);
+    expect(me.data.pendingEmail).toBeNull();
+    expect(me.data.subscriptionExpiry).toBe(legacyExpiry);
+  });
+
+  test("richiesta verifica: password attuale obbligatoria, email occupata rifiutata", async () => {
+    const before = sentEmails.length;
+    const wrong = await req("POST", "/auth/email/request", { email: LEGACY.email, currentPassword: "sbagliata-123" }, legacyToken);
+    expect(wrong.status).toBe(401);
+    expect(wrong.data.code).toBe("WRONG_PASSWORD");
+    const taken = await req("POST", "/auth/email/request", { email: COACH.email, currentPassword: LEGACY.password }, legacyToken);
+    expect(taken.status).toBe(409);
+    const invalid = await req("POST", "/auth/email/request", { email: "non-una-email", currentPassword: LEGACY.password }, legacyToken);
+    expect(invalid.status).toBe(400);
+    expect(sentEmails.length).toBe(before);
+  });
+
+  test("link di verifica: prima della conferma l'email non è ancora un accesso", async () => {
+    const r = await req("POST", "/auth/email/request", { email: LEGACY.email, currentPassword: LEGACY.password }, legacyToken);
+    expect(r.status).toBe(200);
+    expect(r.data.pendingEmail).toBe(LEGACY.email);
+    const verify = sentEmails.at(-1);
+    expect(verify.body.to).toEqual([LEGACY.email]);
+    expect(verify.body.subject).toContain("Verifica l'email");
+    expect(verify.body.text).toContain("https://app.misterprolab.it/verify-email?token=");
+    expect(verify.body.text).toContain(LEGACY.username);
+    expect(verify.body.tags).toEqual([{ name: "category", value: "email_verification" }]);
+    const me = await req("GET", "/auth/me", undefined, legacyToken);
+    expect(me.data.hasEmail).toBe(false);
+    expect(me.data.pendingEmail).toBe(LEGACY.email);
+    expect((await req("POST", "/auth/login", { email: LEGACY.email, password: LEGACY.password })).status).toBe(401);
+  });
+
+  test("conferma: stesso account, dati e licenza intatti, login email e username", async () => {
+    const text = sentEmails.at(-1).body.text as string;
+    const token = decodeURIComponent(text.match(/token=([^\s]+)/)?.[1] ?? "");
+    expect(token.length).toBeGreaterThan(30);
+    expect((await req("POST", "/auth/email/confirm", { token: "token-finto" })).status).toBe(400);
+    const before = sentEmails.length;
+    const confirm = await req("POST", "/auth/email/confirm", { token });
+    expect(confirm.status).toBe(200);
+    expect(confirm.data.email).toBe(LEGACY.email);
+    expect(confirm.data.username).toBe(LEGACY.username);
+    expect(confirm.data.hasEmail).toBe(true);
+    // Conferma via email in background.
+    for (let i = 0; i < 50 && sentEmails.length < before + 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(sentEmails.at(-1).body.subject).toContain("Email CoachBoard collegata");
+    // Link a uso singolo.
+    expect((await req("POST", "/auth/email/confirm", { token })).status).toBe(400);
+
+    for (const identifier of [LEGACY.email, LEGACY.username]) {
+      const login = await req("POST", "/auth/login", { email: identifier, password: LEGACY.password });
+      expect(login.status).toBe(200);
+      expect(login.data.hasEmail).toBe(true);
+      expect(login.data.username).toBe(LEGACY.username);
+      const me = await req("GET", "/auth/me", undefined, login.data.token);
+      expect(me.data.id).toBe("legacy-user-1");
+      expect(me.data.email).toBe(LEGACY.email);
+      expect(me.data.pendingEmail).toBeNull();
+      expect(me.data.subscriptionExpiry).toBe(legacyExpiry);
+      legacyToken = login.data.token;
+    }
+    const players = await req("GET", "/players", undefined, legacyToken);
+    expect(players.status).toBe(200);
+    expect(JSON.stringify(players.data)).toContain("Giocatore Storico");
+  });
+
+  test("dopo la verifica il recupero password via email funziona", async () => {
+    const before = sentEmails.length;
+    const forgot = await req("POST", "/auth/forgot-password", { email: LEGACY.email });
+    expect(forgot.status).toBe(200);
+    expect(sentEmails.length).toBe(before + 1);
+    const text = sentEmails.at(-1).body.text as string;
+    expect(text).toContain("https://app.misterprolab.it/reset-password?token=");
+    const token = decodeURIComponent(text.match(/token=([^\s]+)/)?.[1] ?? "");
+    expect((await req("POST", "/auth/reset-password", { token, newPassword: "nuova-password-9" })).status).toBe(200);
+    expect((await req("POST", "/auth/login", { email: LEGACY.username, password: LEGACY.password })).status).toBe(401);
+    expect((await req("POST", "/auth/login", { email: LEGACY.username, password: "nuova-password-9" })).status).toBe(200);
+    expect((await req("POST", "/auth/login", { email: LEGACY.email, password: "nuova-password-9" })).status).toBe(200);
+  });
+
+  test("anche con licenza scaduta si può aggiungere l'email", async () => {
+    const client = createClient({ url: `file:${dbPath}` });
+    const hash = await Bun.password.hash("scaduta-password-1");
+    await client.execute({
+      sql: `INSERT INTO users (id, email, username, password_hash, role, blocked, created_at, subscription_status, subscription_expiry)
+            VALUES (?, ?, NULL, ?, 'coach', 0, ?, 'expired', ?)`,
+      args: ["legacy-expired-1", "scaduto-mister", hash, Date.now(), Date.now() - 1000],
+    });
+    const login = await req("POST", "/auth/login", { email: "scaduto-mister", password: "scaduta-password-1" });
+    expect(login.status).toBe(200);
+    expect(login.data.subscriptionExpired).toBe(true);
+    const r = await req("POST", "/auth/email/request", { email: "scaduto-mister@test.it", currentPassword: "scaduta-password-1" }, login.data.token);
+    expect(r.status).toBe(200);
+    expect(r.data.pendingEmail).toBe("scaduto-mister@test.it");
+    globalThis.fetch = originalFetch;
+    delete process.env.RESEND_API_KEY;
+  });
+});
+
 describe("abbonamenti e scadenza", () => {
   test("abbonamento scaduto: login segnala subscriptionExpired", async () => {
     const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
