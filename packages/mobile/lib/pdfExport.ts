@@ -65,9 +65,9 @@ function accentCss(header: PdfHeader): string {
 }
 
 const escHtml = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const safeImgSrc = (v?: string | null) => v && (/^data:image\//.test(v) || /^https:\/\//.test(v)) ? escHtml(v) : "";
+const safeImgSrc = (v?: string | null) => { if(!v) return ""; if(v.trim().startsWith("<svg")) return escHtml(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(v)}`); return (/^data:image\//.test(v) || /^https:\/\//.test(v)) ? escHtml(v) : ""; };
 function logoHtml(logoUrl?: string | null, teamName?: string) {
-  if (!logoUrl) return `<div class="logo-placeholder">${escHtml((teamName ?? "").charAt(0).toUpperCase())}</div>`;
+  if (!logoUrl || !safeImgSrc(logoUrl)) return `<div class="logo-placeholder">${escHtml((teamName ?? "").charAt(0).toUpperCase())}</div>`;
   return `<img src="${safeImgSrc(logoUrl)}" class="logo-img" alt="logo" />`;
 }
 
