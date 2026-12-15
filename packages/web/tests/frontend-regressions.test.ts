@@ -8,6 +8,8 @@ const comandi = read("../../mobile/components/ComandiSection.tsx");
 const settings = read("../../mobile/components/SettingsModal.tsx");
 const billing = read("../../mobile/lib/billing.ts");
 const alert = read("../../mobile/lib/alert.ts");
+const layout = read("../../mobile/app/_layout.tsx");
+const rootIndex = read("../../mobile/app/index.tsx");
 
 describe("QA frontend A1-A5 (15 dic 2026)", () => {
   test("A1: alert/confirm web non sono no-op", () => {
@@ -47,5 +49,25 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(comandi).toContain("comandiLoadFailed");
     expect(comandi).toContain("if (!loadedRef.current)");
     expect(comandi).toContain("comandiQ.refetch()");
+  });
+
+  test("A6: root da sloggati va al login senza ErrorBoundary", () => {
+    // Lo Slot deve restare montato durante check auth/scadenza: spinner e
+    // schermata scaduta sono overlay, mai sostituti delle schermate, altrimenti
+    // router.replace("/login") esplode prima del mount del Root Layout.
+    expect(layout).not.toContain("if (!checked) return (");
+    expect(layout).not.toContain("if (!dbReady) {");
+    expect(layout).toContain("{!checked && (");
+    expect(layout).toContain("{!dbReady && (");
+    expect(layout).toContain("position: \"absolute\"");
+    expect(layout.indexOf("{children}")).toBeLessThan(layout.indexOf("{!checked && ("));
+    // Il redirect aspetta che il NavigationContainer sia ready.
+    expect(layout).toContain("useNavigationContainerRef");
+    expect(layout).toContain("navigationContainerRef.isReady()");
+    expect(layout).toContain('return replaceWhenReady("/login")');
+    expect(layout).not.toContain('router.replace("/login")');
+    // La root da sloggati non monta le tab protette: dritta al login.
+    expect(rootIndex).toContain('Platform.OS === "web" && !isLoggedIn()');
+    expect(rootIndex).toContain('<Redirect href="/login" />');
   });
 });
