@@ -955,7 +955,11 @@ const app = new Hono()
     await db.update(inviteCodes).set({ usedBy: userId, usedAt: now }).where(eq(inviteCodes.code, inviteCode.trim()));
     // Benvenuto ufficiale MisterProLab: se l'invio fallisce, l'account resta
     // comunque creato e utilizzabile (niente conferma email obbligatoria).
-    await deliverEmail('welcome', user.email, welcomeEmail(trialExpiry), `coachboard-welcome-${userId}`);
+    // Non bloccare la risposta sull'invio: una registrazione lenta rischia
+    // di essere tagliata a metà (deploy/rete) con codice già consumato.
+    void Promise.resolve()
+      .then(() => deliverEmail('welcome', user.email, welcomeEmail(trialExpiry), `coachboard-welcome-${userId}`))
+      .catch(() => { /* esito già registrato da deliverEmail/sendEmail */ });
     const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
     return c.json({
       token,
