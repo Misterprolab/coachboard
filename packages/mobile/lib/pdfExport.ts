@@ -64,9 +64,11 @@ function accentCss(header: PdfHeader): string {
   `;
 }
 
+const escHtml = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const safeImgSrc = (v?: string | null) => v && (/^data:image\//.test(v) || /^https:\/\//.test(v)) ? escHtml(v) : "";
 function logoHtml(logoUrl?: string | null, teamName?: string) {
-  if (!logoUrl) return `<div class="logo-placeholder">${(teamName ?? "").charAt(0).toUpperCase()}</div>`;
-  return `<img src="${logoUrl}" class="logo-img" alt="logo" />`;
+  if (!logoUrl) return `<div class="logo-placeholder">${escHtml((teamName ?? "").charAt(0).toUpperCase())}</div>`;
+  return `<img src="${safeImgSrc(logoUrl)}" class="logo-img" alt="logo" />`;
 }
 
 function headerHtml(h: PdfHeader) {
@@ -75,9 +77,9 @@ function headerHtml(h: PdfHeader) {
     <div class="header-left">
       ${logoHtml(h.logoUrl, h.teamName)}
       <div class="header-text">
-        <div class="team-name">${h.teamName || "MisterProLab"}</div>
-        <div class="doc-title">${h.title}</div>
-        ${h.subtitle ? `<div class="doc-subtitle">${h.subtitle}</div>` : ""}
+        <div class="team-name">${escHtml(h.teamName || "MisterProLab")}</div>
+        <div class="doc-title">${escHtml(h.title)}</div>
+        ${h.subtitle ? `<div class="doc-subtitle">${escHtml(h.subtitle)}</div>` : ""}
       </div>
     </div>
     <div class="header-brand">
@@ -279,10 +281,10 @@ function pitchSvg(starters: MatchPdfData["starters"], formation: string, W = 318
     const capMark = p.isCaptain ? `<circle cx="${px + 11}" cy="${py - 11}" r="5" fill="#D4AF37" stroke="#111" stroke-width="0.8"/><text x="${px + 11}" y="${py - 8.3}" text-anchor="middle" font-size="6.5" fill="#111" font-weight="900">C</text>` : "";
     return `
       <circle cx="${px}" cy="${py}" r="13" fill="${color}" stroke="#fff" stroke-width="1.8"/>
-      <text x="${px}" y="${py + 3.5}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#fff">${p.number}</text>
+      <text x="${px}" y="${py + 3.5}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#fff">${escHtml(p.number)}</text>
       <rect x="${labelX}" y="${labelY}" width="${labelW}" height="21" rx="3" fill="rgba(0,0,0,0.72)"/>
-      <text x="${px}" y="${labelY + 9.5}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">${surname}</text>
-      ${role ? `<text x="${px}" y="${labelY + 18}" text-anchor="middle" font-size="6.5" font-weight="800" fill="#D4AF37">${role}</text>` : ""}
+      <text x="${px}" y="${labelY + 9.5}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#fff">${escHtml(surname)}</text>
+      ${role ? `<text x="${px}" y="${labelY + 18}" text-anchor="middle" font-size="6.5" font-weight="800" fill="#D4AF37">${escHtml(role)}</text>` : ""}
       ${capMark}
     `;
   }).join("");
@@ -563,24 +565,24 @@ export function exportSessionPdf(header: PdfHeader, session: SessionPdfData) {
       <div class="ex-card">
         <div class="ex-num-circle">${i + 1}</div>
         <div style="flex:1">
-          <div class="ex-name">${ex.name}</div>
-          <span class="ex-cat" style="color:${ex.categoryColor};border-color:${ex.categoryColor}">${ex.categoryLabel}</span>
-          <div class="ex-meta">${ex.duration} min${ex.players ? ` · ${ex.players} giocatori` : ""}${ex.intensity ? ` · intensità ${ex.intensity}` : ""}${ex.materials ? ` · ${ex.materials}` : ""}</div>
-          ${ex.description ? `<div class="ex-desc">${ex.description}</div>` : ""}
-          ${ex.notes ? `<div class="ex-notes">Nota seduta: ${ex.notes}</div>` : ""}
+          <div class="ex-name">${escHtml(ex.name)}</div>
+          <span class="ex-cat" style="color:${/^#[0-9a-fA-F]{6}$/.test(ex.categoryColor||"")?ex.categoryColor:"#555"};border-color:${/^#[0-9a-fA-F]{6}$/.test(ex.categoryColor||"")?ex.categoryColor:"#555"}">${escHtml(ex.categoryLabel)}</span>
+          <div class="ex-meta">${ex.duration} min${ex.players ? ` · ${ex.players} giocatori` : ""}${ex.intensity ? ` · intensità ${escHtml(ex.intensity)}` : ""}${ex.materials ? ` · ${escHtml(ex.materials)}` : ""}</div>
+          ${ex.description ? `<div class="ex-desc">${escHtml(ex.description)}</div>` : ""}
+          ${ex.notes ? `<div class="ex-notes">Nota seduta: ${escHtml(ex.notes)}</div>` : ""}
         </div>
-        ${ex.diagramImage ? `<img src="${ex.diagramImage}" class="ex-diagram" alt="diagramma" />` : ""}
+        ${ex.diagramImage ? `<img src="${safeImgSrc(ex.diagramImage)}" class="ex-diagram" alt="diagramma" />` : ""}
       </div>`).join("");
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Seduta di Allenamento</title><style>${BASE_CSS}${accentCss(header)}</style></head><body>
     ${headerHtml(header)}
-    <div class="session-title">${session.title}</div>
+    <div class="session-title">${escHtml(session.title)}</div>
     <div class="session-meta">
-      <span>${session.date}</span>
+      <span>${escHtml(session.date)}</span>
       <span>${session.duration} min</span>
       <span>${session.exercises.length} esercizi</span>
     </div>
-    ${session.notes ? `<div class="notes-box" style="margin-bottom:12px">${session.notes}</div>` : ""}
+    ${session.notes ? `<div class="notes-box" style="margin-bottom:12px">${escHtml(session.notes)}</div>` : ""}
     <div class="section-label">Programma</div>
     ${exercisesHtml}
     <div class="total-bar">Durata totale: <strong>${session.duration} min</strong></div>
@@ -815,28 +817,28 @@ export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData
   const playersHtml = sortedPlayers.map(p => `
     <div class="player-row">
       ${p.number != null && p.number !== "" && p.number !== "?"
-        ? `<div class="player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${p.number}</div>`
+        ? `<div class="player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${escHtml(p.number)}</div>`
         : `<div class="player-dot" style="background:${ROLE_COLORS[p.role] ?? "#888"}"></div>`}
-      <span class="player-name">${p.name}</span>
+      <span class="player-name">${escHtml(p.name)}</span>
     </div>`).join("");
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Convocazione</title><style>${BASE_CSS}${accentCss(header)}</style></head><body>
     ${headerHtml(header)}
     <div class="match-meta">
-      ${data.competition ? `<span class="badge badge-comp">${data.competition.toUpperCase()}</span>` : ""}
-      <span class="vs-title">vs <span class="vs-opp">${data.opponent}</span></span>
-      <span class="meta-detail">${fmtDate(data.date)}${data.time ? `  ⚽ ${data.time}` : ""}</span>
-      ${data.venue ? `<span class="meta-detail">📍 ${data.venue}</span>` : ""}
+      ${data.competition ? `<span class="badge badge-comp">${escHtml(data.competition.toUpperCase())}</span>` : ""}
+      <span class="vs-title">vs <span class="vs-opp">${escHtml(data.opponent)}</span></span>
+      <span class="meta-detail">${fmtDate(data.date)}${data.time ? `  ⚽ ${escHtml(data.time)}` : ""}</span>
+      ${data.venue ? `<span class="meta-detail">📍 ${escHtml(data.venue)}</span>` : ""}
       <span class="badge ${data.homeAway === "home" ? "badge-home" : "badge-away"}">${data.homeAway === "home" ? "CASA" : "TRASFERTA"}</span>
     </div>
     ${(data.meetingTime || data.meetingPlace) ? `
     <div style="background:#f0f7f3;border:1px solid #0E5A3C30;border-radius:8px;padding:10px 14px;margin-bottom:12px;display:flex;gap:24px;align-items:center">
-      ${data.meetingTime ? `<div><span style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase">Ora ritrovo</span><div style="font-size:16px;font-weight:800;color:#0E5A3C">🕐 ${data.meetingTime}</div></div>` : ""}
-      ${data.meetingPlace ? `<div><span style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase">Luogo ritrovo</span><div style="font-size:16px;font-weight:800;color:#0E5A3C">📍 ${data.meetingPlace}</div></div>` : ""}
+      ${data.meetingTime ? `<div><span style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase">Ora ritrovo</span><div style="font-size:16px;font-weight:800;color:#0E5A3C">🕐 ${escHtml(data.meetingTime)}</div></div>` : ""}
+      ${data.meetingPlace ? `<div><span style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase">Luogo ritrovo</span><div style="font-size:16px;font-weight:800;color:#0E5A3C">📍 ${escHtml(data.meetingPlace)}</div></div>` : ""}
     </div>` : ""}
     <div class="section-label">Convocati (${data.players.length})</div>
     <div class="players-grid">${playersHtml}</div>
-    ${data.notes ? `<div class="notes-label">Note</div><div class="notes-box">${data.notes}</div>` : ""}
+    ${data.notes ? `<div class="notes-label">Note</div><div class="notes-box">${escHtml(data.notes)}</div>` : ""}
   </body></html>`;
 
   _printHtml(html, `Convocazione vs ${data.opponent}`);
@@ -919,19 +921,19 @@ export function exportRosterPdf(header: PdfHeader, data: RosterPdfData) {
     const groupRow = `
       <tr class="rt-group-row">
         <td colspan="${colCount}" style="border-left:3px solid ${color}">
-          <span class="rt-group-name">${g.roleLabel}</span>
+          <span class="rt-group-name">${escHtml(g.roleLabel)}</span>
           <span class="rt-group-count">${g.players.length}</span>
         </td>
       </tr>`;
     const rows = g.players.map(p => `
       <tr>
-        <td class="rt-num">${p.number != null ? p.number : "–"}</td>
-        <td class="rt-name">${p.name}</td>
-        <td class="rt-c"><span class="rt-tag" style="color:${color};border-color:${color}55;background:${color}12">${p.roleLabel || "–"}</span></td>
-        ${showSecondary ? `<td class="rt-c">${p.secondaryLabel ? `<span class="rt-tag rt-tag-sec">${p.secondaryLabel}</span>` : `<span class="rt-dim">–</span>`}</td>` : ""}
+        <td class="rt-num">${p.number != null ? escHtml(p.number) : "–"}</td>
+        <td class="rt-name">${escHtml(p.name)}</td>
+        <td class="rt-c"><span class="rt-tag" style="color:${color};border-color:${color}55;background:${color}12">${escHtml(p.roleLabel || "–")}</span></td>
+        ${showSecondary ? `<td class="rt-c">${p.secondaryLabel ? `<span class="rt-tag rt-tag-sec">${escHtml(p.secondaryLabel)}</span>` : `<span class="rt-dim">–</span>`}</td>` : ""}
         <td class="rt-c">${birthYear(p.dateOfBirth)}</td>
-        <td class="rt-c">${p.foot || `<span class="rt-dim">–</span>`}</td>
-        ${showNotes ? `<td class="rt-notes">${p.notes || ""}</td>` : ""}
+        <td class="rt-c">${escHtml(p.foot) || `<span class="rt-dim">–</span>`}</td>
+        ${showNotes ? `<td class="rt-notes">${escHtml(p.notes || "")}</td>` : ""}
       </tr>`).join("");
     return groupRow + rows;
   }).join("");
@@ -986,9 +988,6 @@ const SCHEME_RATIO: Record<SchemeFieldType, number> = { full: 1.55, half: 0.85, 
 const SCHEME_FIELD_LABEL: Record<SchemeFieldType, string> = {
   full: "Campo intero", half: "Metà campo", threequarter: "¾ campo",
 };
-
-const escHtml = (v: unknown) =>
-  String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /**
  * Diagramma SVG dello schema, fedele al Campo Tattico: stesse segnature per
