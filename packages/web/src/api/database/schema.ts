@@ -4,6 +4,10 @@ import { sqliteTable, text, integer, real } from "drizzle-orm/sqlite-core";
 export const users = sqliteTable("users", {
   id: text("id").primaryKey(),
   email: text("email").notNull().unique(),
+  // Username storico dei vecchi account registrati senza email: quando
+  // l'utente aggiunge e verifica un'email, lo username resta come secondo
+  // accesso sullo stesso account (stesso id, stessi dati).
+  username: text("username"),
   passwordHash: text("password_hash").notNull(),
   plainPassword: text("plain_password"), // DEPRECATA: mai più popolata, valori azzerati dalla migrazione
   mustChangePassword: integer("must_change_password", { mode: "boolean" }).default(false),
@@ -62,6 +66,20 @@ export const inviteCodes = sqliteTable("invite_codes", {
 export const passwordResetTokens = sqliteTable("password_reset_tokens", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: integer("created_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  usedAt: integer("used_at"),
+});
+
+// Token di verifica per aggiungere/cambiare l'email di un account esistente
+// (vecchi account con solo username): nel DB solo l'hash SHA-256, mai il
+// token vero. L'email cambia solo dopo il clic sul link: account e dati
+// restano gli stessi, lo username storico resta valido per l'accesso.
+export const emailVerificationTokens = sqliteTable("email_verification_tokens", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  newEmail: text("new_email").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
   createdAt: integer("created_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
