@@ -106,6 +106,38 @@ const FORMATIONS: Record<string, { label: string; positions: { x: number; y: num
       { x: 0.50, y: 0.19, label: "PC",  color: "#e74c3c" },
     ],
   },
+  "4-3-1-2": {
+    label: "4-3-1-2",
+    positions: [
+      { x: 0.50, y: 0.91, label: "POR", color: "#1abc9c" },
+      { x: 0.15, y: 0.76, label: "TD",  color: "#3498db" },
+      { x: 0.38, y: 0.76, label: "DC",  color: "#3498db" },
+      { x: 0.62, y: 0.76, label: "DC",  color: "#3498db" },
+      { x: 0.85, y: 0.76, label: "TS",  color: "#3498db" },
+      { x: 0.25, y: 0.56, label: "CC",  color: "#f1c40f" },
+      { x: 0.50, y: 0.60, label: "CDC", color: "#f1c40f" },
+      { x: 0.75, y: 0.56, label: "CC",  color: "#f1c40f" },
+      { x: 0.50, y: 0.38, label: "TRQ", color: "#e67e22" },
+      { x: 0.35, y: 0.20, label: "PC",  color: "#e74c3c" },
+      { x: 0.65, y: 0.20, label: "PC",  color: "#e74c3c" },
+    ],
+  },
+  "4-3-2-1": {
+    label: "4-3-2-1",
+    positions: [
+      { x: 0.50, y: 0.91, label: "POR", color: "#1abc9c" },
+      { x: 0.15, y: 0.76, label: "TD",  color: "#3498db" },
+      { x: 0.38, y: 0.76, label: "DC",  color: "#3498db" },
+      { x: 0.62, y: 0.76, label: "DC",  color: "#3498db" },
+      { x: 0.85, y: 0.76, label: "TS",  color: "#3498db" },
+      { x: 0.25, y: 0.56, label: "CC",  color: "#f1c40f" },
+      { x: 0.50, y: 0.60, label: "CDC", color: "#f1c40f" },
+      { x: 0.75, y: 0.56, label: "CC",  color: "#f1c40f" },
+      { x: 0.35, y: 0.38, label: "TRQ", color: "#e67e22" },
+      { x: 0.65, y: 0.38, label: "TRQ", color: "#e67e22" },
+      { x: 0.50, y: 0.19, label: "PC",  color: "#e74c3c" },
+    ],
+  },
   "3-5-2": {
     label: "3-5-2",
     positions: [
