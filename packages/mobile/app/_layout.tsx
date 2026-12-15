@@ -49,6 +49,24 @@ let subscriptionCheckInFlight: { token: string; promise: Promise<SubscriptionChe
 
 async function checkSubscriptionServerOnce(tokenSnapshot: string): Promise<SubscriptionCheck> {
   const base = { ...emptyCheck, token: tokenSnapshot };
+  // Ritorno da Stripe Checkout/Portal: sincronizza subito lo stato, senza
+  // aspettare il webhook (chi ha pagato non deve restare "scaduto").
+  if (Platform.OS === "web" && typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("billing")) {
+      try {
+        await fetch("/api/billing/sync", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenSnapshot}`, "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+          cache: "no-store",
+        });
+      } catch { /* il webhook resta la rete di sicurezza */ }
+      params.delete("billing");
+      const clean = window.location.pathname + (params.toString() ? `?${params}` : "") + window.location.hash;
+      window.history.replaceState(null, "", clean);
+    }
+  }
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const ctrl = new AbortController();
