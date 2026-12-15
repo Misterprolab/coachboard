@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { deriveRoles, type RoleSlot } from "../../mobile/lib/formationRoles";
 
 const read = (rel: string) => readFileSync(join(import.meta.dir, rel), "utf8");
 const match = read("../../mobile/app/match/[id].tsx");
+const tactical = read("../../mobile/app/tactical.tsx");
 const comandi = read("../../mobile/components/ComandiSection.tsx");
 const settings = read("../../mobile/components/SettingsModal.tsx");
 const billing = read("../../mobile/lib/billing.ts");
@@ -172,5 +174,36 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(sizes).toContain("512x512:maskable");
     // La build deve reiniettare i tag a ogni export, non solo una volta.
     expect(mobilePkg.scripts["build:web"]).toContain("inject-pwa-head.mjs");
+  });
+
+  test("A14: formazioni 4-3-1-2 e 4-3-2-1 in partita e Campo Tattico", () => {
+    // 15/12/2026: sono i moduli che gioca Giacomo, mancavano.
+    expect(match).toContain('"4-3-1-2","4-3-2-1"');
+    for (const f of ["4-3-1-2", "4-3-2-1"]) {
+      const start = tactical.indexOf(`"${f}": {`);
+      expect(start).toBeGreaterThan(-1);
+      const block = tactical.slice(start, tactical.indexOf("\n  },", start));
+      // 11 pedine per modulo, trequartista/i e punte con le etichette giuste.
+      expect(block.match(/label: "/g)).toHaveLength(12); // label modulo + 11 posizioni
+      expect(block.match(/label: "TRQ"/g)).toHaveLength(f === "4-3-1-2" ? 1 : 2);
+      expect(block.match(/label: "PC"/g)).toHaveLength(f === "4-3-1-2" ? 2 : 1);
+      expect(block).toContain('label: "CDC"');
+    }
+    // Ruoli derivati dalle coordinate di default del campo Formazione
+    // (linee y 68/52/36/18): devono uscire TRQ singolo/doppio e punte giuste.
+    const slots = (advanced: number[], attack: number[]): RoleSlot[] => {
+      const pts: [number, number][] = [
+        [50, 88],
+        [10, 68], [36.7, 68], [63.3, 68], [90, 68],
+        [14, 52], [50, 52], [86, 52],
+        ...advanced.map((x): [number, number] => [x, 36]),
+        ...attack.map((x): [number, number] => [x, 18]),
+      ];
+      return pts.map(([x, y], i) => ({ playerId: `p${i}`, x, y }));
+    };
+    const roles4312 = [...deriveRoles(slots([50], [20, 80])).values()];
+    expect(roles4312).toEqual(["POR", "TS", "DC", "DC", "TD", "CC", "CDC", "CC", "TRQ", "PC", "PC"]);
+    const roles4321 = [...deriveRoles(slots([20, 80], [50])).values()];
+    expect(roles4321).toEqual(["POR", "TS", "DC", "DC", "TD", "CC", "CDC", "CC", "TRQ", "TRQ", "PC"]);
   });
 });
