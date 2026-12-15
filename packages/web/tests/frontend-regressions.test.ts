@@ -13,6 +13,7 @@ const rootIndex = read("../../mobile/app/index.tsx");
 const login = read("../../mobile/app/login.tsx");
 const forgotPassword = read("../../mobile/app/forgot-password.tsx");
 const resetPassword = read("../../mobile/app/reset-password.tsx");
+const verifyEmail = read("../../mobile/app/verify-email.tsx");
 const expiredScreen = read("../../mobile/components/SubscriptionExpiredScreen.tsx");
 const authStore = read("../../mobile/lib/authStore.ts");
 const subscriptionBanner = read("../../mobile/components/SubscriptionBanner.tsx");
@@ -139,5 +140,18 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(layout).toContain("checkForNewBundle");
     expect(layout).toContain('fetch("/", { cache: "no-store"');
     expect(server).toContain('return "no-store"');
+  });
+
+  test("A12: aggiunta email account username da Impostazioni con verifica", () => {
+    // 15/12/2026: vecchi account solo username non devono perdere dati.
+    expect(settings).toContain("Email e recupero password");
+    expect(settings).toContain("fetch('/api/auth/email/request'");
+    expect(settings).toContain("accountHasEmail");
+    expect(settings).toContain("pendingEmail");
+    expect(settings).toContain("account e dati restano gli stessi");
+    expect(verifyEmail).toContain('fetch("/api/auth/email/confirm"');
+    expect(verifyEmail).toContain("non viene creato nessun nuovo account");
+    expect(layout).toContain('segments[0] === "verify-email"');
+    expect(forgotPassword).toContain("Impostazioni → Email e recupero password");
   });
 });
