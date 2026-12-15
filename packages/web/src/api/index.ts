@@ -1,9 +1,18 @@
 import { Hono } from 'hono';
 import { cors } from "hono/cors";
 import { db } from './database';
-import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates, stripeEvents } from './database/schema';
-import { eq, inArray, and, isNull, or } from 'drizzle-orm';
-import { randomUUID, createHash } from 'crypto';
+import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates, stripeEvents, passwordResetTokens, emailEvents } from './database/schema';
+import { eq, inArray, and, isNull, or, desc } from 'drizzle-orm';
+import { randomUUID, createHash, randomBytes } from 'crypto';
+import {
+  emailDiagnostic,
+  passwordChangedEmail,
+  passwordResetEmail,
+  sendEmail,
+  testEmail,
+  welcomeEmail,
+  type EmailKind,
+} from './email';
 import { SignJWT, jwtVerify } from 'jose';
 import {
   buildCheckoutParams,
@@ -102,6 +111,44 @@ function recordAuthFailure(key: string) {
   const now = Date.now(); const cur = authAttempts.get(key);
   if (!cur || now > cur.resetAt) authAttempts.set(key, { count: 1, resetAt: now + 15*60*1000 });
   else cur.count++;
+}
+
+// ─── Email ufficiale e recupero password ─────────────────────────────────────
+// Invio best-effort: un guasto Resend non deve mai bloccare registrazione o
+// cambio password. Nel DB resta solo l'esito (tipo/stato/id provider), mai
+// destinatario, contenuto, token o chiave.
+async function deliverEmail(kind: EmailKind, to: string, message: { subject: string; text: string; html: string }, idempotencyKey?: string) {
+  const result = await sendEmail({ to, ...message, idempotencyKey });
+  try {
+    await db.insert(emailEvents).values({
+      id: randomUUID(),
+      kind,
+      status: result.sent ? 'sent' : result.configured ? 'failed' : 'not_configured',
+      providerId: result.providerId,
+      error: result.error,
+      createdAt: Date.now(),
+    });
+  } catch (_) { /* tabella non ancora migrata: l'esito resta nei log server */ }
+  return result;
+}
+
+const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
+const forgotAttempts = new Map<string, { count: number; resetAt: number }>();
+function forgotRateLimited(key: string, max: number): boolean {
+  const now = Date.now();
+  const cur = forgotAttempts.get(key);
+  if (!cur || now > cur.resetAt) {
+    forgotAttempts.set(key, { count: 1, resetAt: now + 60 * 60 * 1000 });
+    return false;
+  }
+  cur.count++;
+  return cur.count > max;
+}
+function hashResetToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+function isEmailAddress(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 const authMiddleware = async (c: any, next: any) => {
   const token = extractToken(c.req.header('Authorization'));
@@ -699,6 +746,11 @@ async function runMigrations() {
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS stripe_events (id TEXT PRIMARY KEY, type TEXT NOT NULL, received_at INTEGER NOT NULL, processed_at INTEGER)`); } catch (_) {}
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_stripe_customer ON users(stripe_customer_id)`); } catch (_) {}
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_stripe_subscription ON users(stripe_subscription_id)`); } catch (_) {}
+  // ─── Email ufficiale Resend (15 dic 2026): token recupero + esiti invio ───
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS password_reset_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS email_events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, provider_id TEXT, error TEXT, created_at INTEGER NOT NULL)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_email_events_created ON email_events(created_at)`); } catch (_) {}
   // ─── Performance (13 dic 2026): indici sulle chiavi di ricerca ───
   // Senza indici ogni schermata legge le tabelle intere di tutti i mister:
   // test di carico locale (1.000 mister simulati) ~35 req/s senza, ~470 con.
@@ -901,8 +953,97 @@ const app = new Hono()
     } catch (_) { /* migrazione Stripe non ancora applicata: offerta standard */ }
     // Mark invite as used
     await db.update(inviteCodes).set({ usedBy: userId, usedAt: now }).where(eq(inviteCodes.code, inviteCode.trim()));
+    // Benvenuto ufficiale MisterProLab: se l'invio fallisce, l'account resta
+    // comunque creato e utilizzabile (niente conferma email obbligatoria).
+    await deliverEmail('welcome', user.email, welcomeEmail(trialExpiry), `coachboard-welcome-${userId}`);
     const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
-    return c.json({ token, role: user.role }, 201);
+    return c.json({
+      token,
+      role: user.role,
+      email: user.email,
+      mustChangePassword: false,
+      subscriptionStatus: user.subscriptionStatus,
+      subscriptionExpiry: trialExpiry,
+      subscriptionExpired: false,
+      billingEnabled: getStripeConfig().enabled,
+      billingOffer: (invite as any).offer === 'aiac' ? 'aiac' : 'standard',
+    }, 201);
+  })
+  // Recupero password via email: risposta sempre generica, così non si rivela
+  // se un'email è registrata. Vecchi account con solo username: nessun invio,
+  // resta il reset assistito da admin indicato nella schermata.
+  .post('/auth/forgot-password', async (c) => {
+    const body = await c.req.json().catch(() => ({} as any));
+    const email = String(body?.email ?? '').toLowerCase().trim();
+    const generic = {
+      success: true,
+      message: 'Se esiste un account CoachBoard con questa email, riceverai un link per scegliere una nuova password. Controlla anche spam e promozioni.',
+    };
+    if (!isEmailAddress(email)) return c.json(generic, 200);
+
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+    const ipKey = forwarded || c.req.header('cf-connecting-ip') || 'unknown';
+    const emailLimited = forgotRateLimited('forgot-email:' + email, 5);
+    const ipLimited = forgotRateLimited('forgot-ip:' + ipKey, 20);
+    if (emailLimited || ipLimited) return c.json(generic, 200);
+
+    const [user] = await db.select().from(users).where(eq(users.email, email));
+    if (!user || user.blocked || !isEmailAddress(user.email)) return c.json(generic, 200);
+
+    const now = Date.now();
+    // Ogni nuova richiesta invalida i link precedenti non ancora usati.
+    await db.update(passwordResetTokens)
+      .set({ usedAt: now })
+      .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
+    const token = randomBytes(32).toString('base64url');
+    const tokenId = randomUUID();
+    await db.insert(passwordResetTokens).values({
+      id: tokenId,
+      userId: user.id,
+      tokenHash: hashResetToken(token),
+      createdAt: now,
+      expiresAt: now + PASSWORD_RESET_TTL_MS,
+      usedAt: null,
+    });
+    const resetUrl = `https://app.misterprolab.it/reset-password?token=${encodeURIComponent(token)}`;
+    await deliverEmail('password_reset', user.email, passwordResetEmail(resetUrl), `coachboard-password-reset-${tokenId}`);
+    return c.json(generic, 200);
+  })
+  .post('/auth/reset-password', async (c) => {
+    const body = await c.req.json().catch(() => ({} as any));
+    const token = String(body?.token ?? '');
+    const newPassword = String(body?.newPassword ?? '');
+    if (!token || token.length > 200) {
+      return c.json({ error: 'Link non valido o scaduto. Richiedi un nuovo link di recupero.' }, 400);
+    }
+    if (newPassword.length < 8) {
+      return c.json({ error: 'La nuova password deve avere almeno 8 caratteri' }, 400);
+    }
+    const [reset] = await db.select().from(passwordResetTokens)
+      .where(eq(passwordResetTokens.tokenHash, hashResetToken(token)));
+    const now = Date.now();
+    if (!reset || reset.usedAt != null || now > reset.expiresAt) {
+      return c.json({ error: 'Link non valido o scaduto. Richiedi un nuovo link di recupero.' }, 400);
+    }
+    const [user] = await db.select().from(users).where(eq(users.id, reset.userId));
+    if (!user || user.blocked) {
+      return c.json({ error: 'Link non valido o scaduto. Richiedi un nuovo link di recupero.' }, 400);
+    }
+    if (await Bun.password.verify(newPassword, user.passwordHash)) {
+      return c.json({ error: 'La nuova password deve essere diversa da quella attuale' }, 400);
+    }
+    const hash = await Bun.password.hash(newPassword);
+    await db.update(users)
+      .set({ passwordHash: hash, mustChangePassword: false, plainPassword: null })
+      .where(eq(users.id, user.id));
+    // Uso singolo: questo link e tutti gli altri pendenti smettono di valere.
+    await db.update(passwordResetTokens)
+      .set({ usedAt: now })
+      .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
+    if (isEmailAddress(user.email)) {
+      await deliverEmail('password_changed', user.email, passwordChangedEmail(), `coachboard-password-changed-${reset.id}`);
+    }
+    return c.json({ success: true, message: 'Password aggiornata. Ora puoi accedere a CoachBoard.' }, 200);
   })
   .get('/auth/me', authMiddleware, async (c) => {
     const userId = c.get('userId');
@@ -1264,6 +1405,34 @@ const app = new Hono()
     return c.json(stripeConfigDiagnostic(), 200);
   })
 
+  // Diagnostica email solo staff: configurazione ed esiti recenti, senza
+  // chiave, destinatari o contenuti.
+  .get('/admin/email-diagnostic', authMiddleware, staffMiddleware, async (c) => {
+    let recent: any[] = [];
+    try {
+      recent = await db.select({
+        kind: emailEvents.kind,
+        status: emailEvents.status,
+        providerId: emailEvents.providerId,
+        error: emailEvents.error,
+        createdAt: emailEvents.createdAt,
+      }).from(emailEvents).orderBy(desc(emailEvents.createdAt)).limit(10);
+    } catch (_) { /* migrazione email non ancora applicata */ }
+    return c.json({ ...emailDiagnostic(), recent }, 200);
+  })
+  .post('/admin/email-test', authMiddleware, staffMiddleware, async (c) => {
+    const body = await c.req.json().catch(() => ({} as any));
+    const to = String(body?.to ?? '').toLowerCase().trim();
+    if (!isEmailAddress(to)) return c.json({ error: 'Email di prova non valida' }, 400);
+    const result = await deliverEmail('test', to, testEmail(), `coachboard-email-test-${randomUUID()}`);
+    return c.json({
+      success: result.sent,
+      configured: result.configured,
+      providerId: result.providerId,
+      error: result.error,
+    }, result.sent ? 200 : 503);
+  })
+
   // ─── ADMIN: INVITE CODES (admin + superadmin) ─────────────────────────────
   .post('/admin/invite-codes', authMiddleware, staffMiddleware, async (c) => {
     const userId = c.get('userId');
@@ -1396,6 +1565,10 @@ const app = new Hono()
     const temporaryPassword = generateTemporaryPassword();
     const hash = await Bun.password.hash(temporaryPassword);
     await db.update(users).set({ passwordHash: hash, mustChangePassword: true, plainPassword: null }).where(eq(users.id, id));
+    try {
+      await db.update(passwordResetTokens).set({ usedAt: Date.now() })
+        .where(and(eq(passwordResetTokens.userId, id), isNull(passwordResetTokens.usedAt)));
+    } catch (_) { /* migrazione email non ancora applicata */ }
     return c.json({ success: true, email: target.email, temporaryPassword }, 200);
   })
   // ─── SUPERADMIN: ruoli ─────────────────────────────────────────────────────
@@ -1466,7 +1639,10 @@ const app = new Hono()
       // 6. Invite codes creati dall'utente
       await db.delete(inviteCodes).where(eq(inviteCodes.createdBy, id));
 
-      // 7. User
+      // 7. Token di recupero password dell'utente
+      try { await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, id)); } catch (_) {}
+
+      // 8. User
       await db.delete(users).where(eq(users.id, id));
 
       return c.json({ success: true }, 200);
