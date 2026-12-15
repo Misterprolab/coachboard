@@ -326,6 +326,10 @@ describe("email ufficiale Resend e recupero password", () => {
     const r = await req("POST", "/auth/register", { ...EMAIL_COACH, inviteCode: codes.data.codes[0] });
     expect(r.status).toBe(201);
     emailCoachToken = r.data.token;
+    // Il benvenuto parte senza bloccare la risposta di registrazione.
+    for (let i = 0; i < 50 && sentEmails.length < before + 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     expect(sentEmails.length).toBe(before + 1);
     const welcome = sentEmails.at(-1);
     expect(welcome.body.from).toContain("coachboard@misterprolab.it");
