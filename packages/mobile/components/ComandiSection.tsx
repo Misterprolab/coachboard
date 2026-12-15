@@ -420,7 +420,7 @@ export default function ComandiSection({
         const ids = data.assignments[key] ?? [];
         return {
           label: r.label,
-          players: ids.map((pid) => surnameOf(byId.get(pid)?.name ?? "")).filter(Boolean).join("/"),
+          players: ids.map((pid) => surnameOf(byId.get(pid))).filter(Boolean).join("/"),
           note: data.rowNotes[key],
         };
       }),
@@ -686,7 +686,7 @@ export default function ComandiSection({
                     </View>
                     {ids.length > 0 && (
                       <Text style={s.assignedHint}>
-                        {t("Assegnati in questa partita:", "Assigned in this match:")} {ids.map((pid) => surnameOf(byId.get(pid)?.name ?? "")).filter(Boolean).join("/")}
+                        {t("Assegnati in questa partita:", "Assigned in this match:")} {ids.map((pid) => surnameOf(byId.get(pid))).filter(Boolean).join("/")}
                       </Text>
                     )}
                     {confirming && (
@@ -744,7 +744,7 @@ export default function ComandiSection({
                     </TouchableOpacity>
                   </View>
                   {ids.length > 0 ? (
-                    <Text style={s.rowValue}>{ids.map((pid) => surnameOf(byId.get(pid)?.name ?? "")).join("/")}</Text>
+                    <Text style={s.rowValue}>{ids.map((pid) => surnameOf(byId.get(pid))).join("/")}</Text>
                   ) : (
                     <Text style={s.rowEmpty}>{t("Nessuno assegnato", "Nobody assigned")}</Text>
                   )}
@@ -754,7 +754,7 @@ export default function ComandiSection({
                       return (
                         <TouchableOpacity key={p.id} style={[s.chip, on && s.chipOn]} onPress={() => togglePlayer(key, p.id)}>
                           {p.number != null && <Text style={[s.chipNum, on && s.chipNumOn]}>{p.number}</Text>}
-                          <Text style={[s.chipTxt, on && s.chipTxtOn]}>{surnameOf(p.name)}</Text>
+                          <Text style={[s.chipTxt, on && s.chipTxtOn]}>{surnameOf(p)}</Text>
                           {p.isStarter && <View style={[s.starterDot, on && { backgroundColor: "#fff" }]} />}
                         </TouchableOpacity>
                       );
