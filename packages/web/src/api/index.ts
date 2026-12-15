@@ -31,9 +31,8 @@ function safeParseJSON(val: any, fallback: any = []): any {
 }
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
-const getJwtSecret = () => new TextEncoder().encode(
-  process.env.JWT_SECRET ?? 'coachboard_fallback_secret_change_me'
-);
+const ephemeralJwtSecret = crypto.randomUUID() + crypto.randomUUID();
+const getJwtSecret = () => new TextEncoder().encode(process.env.JWT_SECRET || ephemeralJwtSecret);
 
 type JwtPayload = { userId: string; email: string; role: string };
 
@@ -90,6 +89,16 @@ function roleForEmail(email: string): string {
   return 'coach';
 }
 
+const authAttempts = new Map<string, { count: number; resetAt: number }>();
+function authRateLimited(key: string): boolean {
+  const cur = authAttempts.get(key);
+  return !!cur && Date.now() <= cur.resetAt && cur.count >= 20;
+}
+function recordAuthFailure(key: string) {
+  const now = Date.now(); const cur = authAttempts.get(key);
+  if (!cur || now > cur.resetAt) authAttempts.set(key, { count: 1, resetAt: now + 15*60*1000 });
+  else cur.count++;
+}
 const authMiddleware = async (c: any, next: any) => {
   const token = extractToken(c.req.header('Authorization'));
   if (!token) return c.json({ error: 'Non autenticato' }, 401);
@@ -97,7 +106,7 @@ const authMiddleware = async (c: any, next: any) => {
   if (!payload) return c.json({ error: 'Token non valido' }, 401);
   // Ruolo e blocco sempre dal DB: promozioni/declassamenti/blocchi hanno effetto immediato
   const [dbUser] = await db.select({
-    role: users.role, blocked: users.blocked,
+    role: users.role, blocked: users.blocked, mustChangePassword: users.mustChangePassword,
     subscriptionStatus: users.subscriptionStatus, subscriptionExpiry: users.subscriptionExpiry,
   }).from(users).where(eq(users.id, payload.userId));
   if (!dbUser) return c.json({ error: 'Utente non trovato' }, 401);
@@ -114,6 +123,9 @@ const authMiddleware = async (c: any, next: any) => {
   c.set('subscriptionExpired', subscriptionExpired);
   const method = c.req.method;
   const isWrite = method !== 'GET' && method !== 'HEAD';
+  if ((dbUser as any).mustChangePassword && isWrite && !c.req.path.endsWith('/auth/change-password')) {
+    return c.json({ error: 'Devi cambiare la password provvisoria prima di continuare.', mustChangePassword: true }, 403);
+  }
   if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal') && !c.req.path.endsWith('/billing/sync')) {
     return c.json({
       error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
@@ -543,7 +555,8 @@ async function buildCopyOps(sourceMatchId: string, targetMatchId: string, userId
 }
 async function findPreviousMatch(userId: string, excludeId: string) {
   const all = await db.select().from(matches).where(eq(matches.userId, userId));
-  const others = all.filter(m => m.id !== excludeId);
+  const target = all.find(m => m.id === excludeId);
+  const others = all.filter(m => m.id !== excludeId && (!target || m.date <= target.date));
   others.sort((a, b) => (a.date === b.date ? (b.createdAt - a.createdAt) : (a.date < b.date ? 1 : -1)));
   return others[0] ?? null;
 }
@@ -800,11 +813,12 @@ const app = new Hono()
   // ─── AUTH ──────────────────────────────────────────────────────────────────
   .post('/auth/login', async (c) => {
     const { email, password } = await c.req.json();
+    if (authRateLimited('login:' + String(email||'').toLowerCase().trim())) return c.json({ error: 'Troppi tentativi. Riprova tra 15 minuti.' }, 429);
     if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return c.json({ error: 'Email o username e password obbligatori' }, 400);
     const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
-    if (!user) return c.json({ error: 'Credenziali non valide' }, 401);
+    if (!user) { recordAuthFailure('login:' + email.toLowerCase().trim()); return c.json({ error: 'Credenziali non valide' }, 401); }
     const valid = await Bun.password.verify(password, user.passwordHash);
-    if (!valid) return c.json({ error: 'Credenziali non valide' }, 401);
+    if (!valid) { recordAuthFailure('login:' + email.toLowerCase().trim()); return c.json({ error: 'Credenziali non valide' }, 401); }
     if (user.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.' }, 403);
     // Il proprietario è sempre superadmin (migrazione dai vecchi account 'admin')
     if (user.role !== 'superadmin' && (user.id === 'system-admin' || roleForEmail(user.email) === 'superadmin')) {
@@ -841,12 +855,13 @@ const app = new Hono()
   })
   .post('/auth/register', async (c) => {
     const { email, password, inviteCode } = await c.req.json();
+    if (authRateLimited('register:' + String(email||'').toLowerCase().trim())) return c.json({ error: 'Troppi tentativi. Riprova tra 15 minuti.' }, 429);
     if (typeof email !== 'string' || typeof password !== 'string' || typeof inviteCode !== 'string' || !email || !password || !inviteCode) return c.json({ error: 'Email, password e codice invito obbligatori' }, 400);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return c.json({ error: "Inserisci un'email valida, es. nome@email.it" }, 400);
     if (password.length < 8) return c.json({ error: 'Password minimo 8 caratteri' }, 400);
     // Check invite code
     const [invite] = await db.select().from(inviteCodes).where(eq(inviteCodes.code, inviteCode.trim()));
-    if (!invite || invite.usedBy != null) return c.json({ error: 'Codice invito non valido o già usato' }, 400);
+    if (!invite || invite.usedBy != null || invite.usedAt != null) { recordAuthFailure('register:' + email.toLowerCase().trim()); return c.json({ error: 'Codice invito non valido o già usato' }, 400); }
     // Check email not taken
     const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, email.toLowerCase().trim()));
     if (existing.length > 0) return c.json({ error: 'Email già registrata' }, 409);
@@ -1412,13 +1427,13 @@ const app = new Hono()
     await db.update(users).set({ role: 'admin', subscriptionStatus: 'active', subscriptionExpiry: null, blocked: false }).where(eq(users.id, target.id));
     return c.json({ success: true, email: target.email, role: 'admin' }, 200);
   })
-  .delete('/admin/users/:id', authMiddleware, superadminMiddleware, async (c) => {
+  .delete('/admin/users/:id', authMiddleware, staffMiddleware, async (c) => {
     const id = c.req.param('id');
     const requesterId = c.get('userId');
     if (id === requesterId) return c.json({ error: 'Non puoi eliminare te stesso' }, 400);
     const target = await loadTargetUser(id);
     if (!target) return c.json({ error: 'Utente non trovato' }, 404);
-    if (target.role === 'superadmin') return c.json({ error: 'Il super admin non può essere eliminato' }, 403);
+    if (!canManageTarget(c.get('userRole'), target.role)) return c.json({ error: 'Accesso negato: puoi eliminare solo account coach' }, 403);
 
     try {
       // 1. Nullifica invite_codes.used_by (FK senza cascade)
@@ -4077,7 +4092,9 @@ const app = new Hono()
     const [goal] = await db.select().from(matchGoals)
       .where(and(eq(matchGoals.id, goalId), eq(matchGoals.matchId, matchId)));
     if (!goal) return c.json({ error: 'Gol non trovato' }, 404);
-    await db.delete(matchGoals).where(eq(matchGoals.id, goalId));
+    const ops: any[] = [db.delete(matchGoals).where(eq(matchGoals.id, goalId))];
+    if (goal.type !== 'autogoal' && match.goalsFor != null) ops.push(db.update(matches).set({ goalsFor: Math.max(0, match.goalsFor - 1) }).where(eq(matches.id, matchId)));
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
   .delete('/goals/:goalId', authMiddleware, async (c) => {
@@ -4086,7 +4103,9 @@ const app = new Hono()
     if (!goal) return c.json({ error: 'Gol non trovato' }, 404);
     const match = await getOwnedMatch(goal.matchId, c.get('userId'));
     if (!match) return c.json({ error: 'Gol non trovato' }, 404);
-    await db.delete(matchGoals).where(eq(matchGoals.id, goalId));
+    const ops: any[] = [db.delete(matchGoals).where(eq(matchGoals.id, goalId))];
+    if (goal.type !== 'autogoal' && match.goalsFor != null) ops.push(db.update(matches).set({ goalsFor: Math.max(0, match.goalsFor - 1) }).where(eq(matches.id, goal.matchId)));
+    await db.batch(ops as any);
     return c.json({ success: true }, 200);
   })
 
