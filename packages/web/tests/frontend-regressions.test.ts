@@ -14,6 +14,9 @@ const login = read("../../mobile/app/login.tsx");
 const forgotPassword = read("../../mobile/app/forgot-password.tsx");
 const resetPassword = read("../../mobile/app/reset-password.tsx");
 const expiredScreen = read("../../mobile/components/SubscriptionExpiredScreen.tsx");
+const authStore = read("../../mobile/lib/authStore.ts");
+const subscriptionBanner = read("../../mobile/components/SubscriptionBanner.tsx");
+const server = read("../src/server.ts");
 
 describe("QA frontend A1-A5 (15 dic 2026)", () => {
   test("A1: alert/confirm web non sono no-op", () => {
@@ -113,11 +116,28 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     // 401 = sessione morta (logout pulito), 403 = account bloccato,
     // scadenza solo dal campo subscriptionExpired del server.
     expect(layout).not.toContain("res.status === 401 || res.status === 403) return { expired: true");
-    expect(layout).toContain("if (res.status === 401) return { ...emptyCheck, sessionInvalid: true };");
-    expect(layout).toContain("if (res.status === 403) return { ...emptyCheck, blocked: true };");
+    expect(layout).toContain('if (res.status === 401 && (!data.code || data.code === "SESSION_INVALID")) return { ...base, sessionInvalid: true };');
+    expect(layout).toContain('if (res.status === 403 && data.code === "ACCOUNT_BLOCKED") return { ...base, blocked: true };');
     expect(layout).toContain("expired: data.subscriptionExpired === true");
     expect(layout).toContain("blocked={blocked}");
     expect(expiredScreen).toContain('t("Account bloccato", "Account blocked")');
     expect(expiredScreen).toContain("Non è un problema di scadenza");
+  });
+
+  test("A11: niente logout/scadenza falsi da race, cache o bundle vecchio", () => {
+    // Una risposta vecchia non cancella un login nuovo.
+    expect(authStore).toContain("clearAuthIfToken(tokenSnapshot)");
+    expect(layout).toContain("if (!token || getToken() !== token) return;");
+    expect(layout).toContain("subscriptionCheckInFlight");
+    // Solo SESSION_INVALID slogga; altri 401 non toccano la sessione.
+    expect(authStore).toContain('code === "SESSION_INVALID" || !code');
+    // Licenza: solo verdetto server, mai stato locale/orologio telefono.
+    expect(subscriptionBanner).toContain("const expired = isSubscriptionExpired();");
+    expect(subscriptionBanner).not.toContain('status === "expired" ||');
+    // Cache: API e shell mai riusate vecchie; PWA controlla nuovo bundle.
+    expect(authStore).toContain('cache: "no-store"');
+    expect(layout).toContain("checkForNewBundle");
+    expect(layout).toContain('fetch("/", { cache: "no-store"');
+    expect(server).toContain('return "no-store"');
   });
 });
