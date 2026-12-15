@@ -214,7 +214,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const inLoginPage = segments[0] === "login";
     const inChangePasswordPage = segments[0] === "change-password";
     // Pagine pubbliche di recupero password: accessibili senza login
-    const inPublicResetPage = segments[0] === "forgot-password" || segments[0] === "reset-password";
+    const inPublicResetPage = segments[0] === "forgot-password" || segments[0] === "reset-password" || segments[0] === "verify-email";
 
     if (!loggedIn && !inLoginPage && !inPublicResetPage) {
       setChecked(true);
@@ -225,7 +225,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     }
 
     // Password temporanea (reset admin): finché non viene cambiata, si resta sulla schermata di cambio
-    if (loggedIn && mustChangePassword() && !inChangePasswordPage) {
+    if (loggedIn && mustChangePassword() && !inChangePasswordPage && segments[0] !== "verify-email") {
       setChecked(true);
       return replaceWhenReady("/change-password");
     }
@@ -268,7 +268,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     <View style={{ flex: 1 }}>
       {children}
       <TutorialHost segments={segments} />
-      {(blocked || (expired && !expiredDismissed)) && isLoggedIn() && segments[0] !== "login" && (
+      {(blocked || (expired && !expiredDismissed)) && isLoggedIn() && segments[0] !== "login" && segments[0] !== "verify-email" && (
         <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 10, elevation: 10 }}>
           <SubscriptionExpiredScreen blocked={blocked} onContinue={() => setExpiredDismissed(true)} />
         </View>
@@ -294,7 +294,7 @@ function TutorialHost({ segments }: { segments: string[] }) {
   const replayOpen = useTutorialStore((s) => s.replayOpen);
   const closeReplay = useTutorialStore((s) => s.closeReplay);
 
-  const blockedPage = segments[0] === "login" || segments[0] === "change-password" || segments[0] === "forgot-password" || segments[0] === "reset-password";
+  const blockedPage = segments[0] === "login" || segments[0] === "change-password" || segments[0] === "forgot-password" || segments[0] === "reset-password" || segments[0] === "verify-email";
 
   useEffect(() => {
     if (decidedRef.current || blockedPage || !isLoggedIn() || mustChangePassword()) return;
