@@ -215,9 +215,14 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(roster).toContain('setSwapConfirm({ type: "one", player: p })');
     expect(roster).toContain("swapPlayerNames([swapConfirm.player.id], mode)");
     expect(roster).toContain("swapPlayerNames(undefined, mode)");
-    expect(roster).toContain("Li ho salvati Cognome Nome: correggi il cognome");
+    // Un solo tasto Inverti: scambia i campi veri e l'anteprima mostra
+    // anche il cognome che finirà nei Comandi (15/12/2026).
+    expect(roster).not.toContain("Li ho salvati Cognome Nome: correggi il cognome");
+    expect(roster).toContain("Nei Comandi e in formazione:");
+    expect(roster).toContain("Si invertono nome e cognome veri");
     expect(roster).toContain("Ordine visualizzato");
-    expect(roster).toContain("Hai salvato Cognome Nome? Scambia i campi");
+    expect(comandi).toContain("firstName: cv.player?.firstName");
+    expect(comandi).toContain("lastName: cv.player?.lastName");
     expect(comandi).toContain("surnameOf(byId.get(pid))");
     expect(comandi).toContain("surnameOf(p)");
     expect(comandiLib).toContain("player.lastName");
