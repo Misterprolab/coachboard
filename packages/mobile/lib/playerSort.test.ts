@@ -53,3 +53,21 @@ describe("sortByJerseyNumber", () => {
     expect(compareByJerseyNumber("?", "A B", "2", "C D")).toBeGreaterThan(0);
   });
 });
+
+import { comparePlayersBySurname, displayPlayerName, playerSurname, swappedDisplayName } from "./playerSort";
+
+describe("inversione nome/cognome giocatori", () => {
+  test("anteprima invertita singolo, cognome composto intatto", () => {
+    expect(swappedDisplayName({ name: "Mario Rossi" })).toBe("Rossi Mario");
+    expect(swappedDisplayName({ firstName: "Mario", lastName: "De Rossi", nameOrder: "first-last" })).toBe("De Rossi Mario");
+    expect(swappedDisplayName({ firstName: "Mario", lastName: "De Rossi", nameOrder: "last-first" })).toBe("Mario De Rossi");
+    expect(swappedDisplayName({ name: "Ronaldinho" })).toBe("Ronaldinho");
+  });
+  test("cognome vero e ordinamento non cambiano con l'ordine invertito", () => {
+    const inverted = { name: "Rossi Mario", firstName: "Mario", lastName: "Rossi", nameOrder: "last-first" };
+    const other = { name: "Luca Bianchi", firstName: "Luca", lastName: "Bianchi", nameOrder: "first-last" };
+    expect(playerSurname(inverted)).toBe("Rossi");
+    expect(displayPlayerName(inverted)).toBe("Rossi Mario");
+    expect([inverted, other].sort(comparePlayersBySurname).map(displayPlayerName)).toEqual(["Luca Bianchi", "Rossi Mario"]);
+  });
+});
