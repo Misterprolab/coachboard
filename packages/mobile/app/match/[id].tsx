@@ -53,7 +53,7 @@ type Match = {
   cards?: { playerId: string; type: "yellow" | "red" | "injury"; minute?: number | null; notes?: string }[];
 };
 
-const FORMATIONS = ["4-3-3","4-4-2","4-2-3-1","3-5-2","3-4-3","5-3-2","4-5-1","4-1-4-1","3-4-1-2"];
+const FORMATIONS = ["4-3-3","4-4-2","4-2-3-1","4-3-1-2","4-3-2-1","3-5-2","3-4-3","5-3-2","4-5-1","4-1-4-1","3-4-1-2"];
 const POSITION_ROLES = ["POR","DC","DCS","DCD","DS","DD","TS","TD","LIB","CDC","MCD","CC","TRQ","MEZ","ED","ES","AD","AS","ALA-D","ALA-S","PC","SEC","FA","TRP"];
 const ROLE_COLORS: Record<string,string> = {
   portiere: "#1abc9c", difensore: "#3498db", centrocampista: "#f1c40f", attaccante: "#e74c3c",
