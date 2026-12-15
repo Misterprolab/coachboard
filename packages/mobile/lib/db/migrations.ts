@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS profile (
 CREATE TABLE IF NOT EXISTS players (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  first_name TEXT,
+  last_name TEXT,
+  name_order TEXT NOT NULL DEFAULT 'first-last',
   number INTEGER,
   role TEXT NOT NULL,
   sub_role TEXT,
