@@ -53,16 +53,15 @@ function jwtSecrets(): Uint8Array[] {
   const explicit = [process.env.JWT_SECRET, process.env.JWT_SECRET_PREVIOUS,
     ...(process.env.JWT_SECRETS ?? '').split(',')]
     .map(v => v?.trim()).filter(Boolean) as string[];
-  const derived = [process.env.DATABASE_URL, process.env.DATABASE_AUTH_TOKEN]
-    .filter(Boolean).map(v => derivedJwtSecret(v as string));
-  // Compatibilità con la derivazione storica (token DB, altrimenti URL).
-  derived.push(derivedJwtSecret(process.env.DATABASE_AUTH_TOKEN || process.env.DATABASE_URL || ''));
+  // Mai derivare da DATABASE_URL (non è un segreto) né da stringa vuota:
+  // solo segreti espliciti o derivazione dal token DB (segreto vero).
+  const derived = process.env.DATABASE_AUTH_TOKEN ? [derivedJwtSecret(process.env.DATABASE_AUTH_TOKEN)] : [];
   const all = [...explicit, ...derived];
   return [...new Set(all)].map(v => new TextEncoder().encode(v));
 }
 const getJwtSecret = () => jwtSecrets()[0];
 
-type JwtPayload = { userId: string; email: string; role: string };
+type JwtPayload = { userId: string; email: string; role: string; tv?: number };
 
 async function makeToken(payload: JwtPayload): Promise<string> {
   return new SignJWT(payload as any)
@@ -204,6 +203,17 @@ function accountIdentity(user: { email: string; username?: string | null }) {
   };
 }
 const EMAIL_VERIFY_TTL_MS = 60 * 60 * 1000;
+async function revokeSessions(userId: string) { try { await db.$client.execute({ sql: 'UPDATE users SET token_version = COALESCE(token_version,0)+1 WHERE id=?', args:[userId] }); } catch(_){} }
+async function pruneComandi(matchIds: string[], removeIds: Set<string>) {
+  for (const matchId of matchIds) {
+    const [row] = await db.select().from(matchComandi).where(eq(matchComandi.matchId, matchId));
+    if (!row) continue;
+    const assignments = safeParseJSON(row.assignments, {});
+    let changed=false;
+    for (const k of Object.keys(assignments)) { const arr=Array.isArray(assignments[k])?assignments[k]:[]; const next=arr.filter((id:any)=>!removeIds.has(id)); if(next.length!==arr.length){assignments[k]=next;changed=true;} }
+    if(changed) await db.update(matchComandi).set({assignments:JSON.stringify(assignments),updatedAt:Date.now()}).where(eq(matchComandi.matchId,matchId));
+  }
+}
 const authMiddleware = async (c: any, next: any) => {
   const token = extractToken(c.req.header('Authorization'));
   if (!token) return c.json({ error: 'Non autenticato', code: 'SESSION_INVALID' }, 401);
@@ -212,9 +222,10 @@ const authMiddleware = async (c: any, next: any) => {
   // Ruolo e blocco sempre dal DB: promozioni/declassamenti/blocchi hanno effetto immediato
   const [dbUser] = await db.select({
     role: users.role, blocked: users.blocked, mustChangePassword: users.mustChangePassword,
-    subscriptionStatus: users.subscriptionStatus, subscriptionExpiry: users.subscriptionExpiry,
+    subscriptionStatus: users.subscriptionStatus, subscriptionExpiry: users.subscriptionExpiry, tokenVersion: users.tokenVersion,
   }).from(users).where(eq(users.id, payload.userId));
   if (!dbUser) return c.json({ error: 'Utente non trovato', code: 'SESSION_INVALID' }, 401);
+  if ((payload.tv ?? 0) !== ((dbUser as any).tokenVersion ?? 0)) return c.json({ error: 'Sessione revocata. Accedi di nuovo.', code: 'SESSION_INVALID' }, 401);
   if (dbUser.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.', code: 'ACCOUNT_BLOCKED' }, 403);
   c.set('userId', payload.userId);
   c.set('userRole', dbUser.role);
@@ -312,7 +323,7 @@ function isValidMinute(v: any): boolean {
   return Number.isInteger(v) && v >= 1 && v <= 130;
 }
 function isValidCoord(v: any): boolean {
-  return v == null || (typeof v === 'number' && v >= 0 && v <= 1);
+  return v == null || (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100);
 }
 
 // Esercitazioni condivise della libreria MisterProLab: non custom oppure
@@ -726,6 +737,7 @@ async function runMigrations() {
   // Username storico (vecchi account senza email): prima di tutto il resto,
   // le query auth lo selezionano.
   try { await db.$client.execute(`ALTER TABLE users ADD COLUMN username TEXT`); } catch (_) {}
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`); } catch (_) {}
   try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)`); } catch (_) {}
   try {
     await db.$client.execute(`ALTER TABLE users ADD COLUMN plain_password TEXT`);
@@ -988,7 +1000,7 @@ const app = new Hono()
         subStatus = normalized;
       }
     }
-    const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
+    const token = await makeToken({ userId: user.id, email: user.email, role: user.role, tv: (user as any).tokenVersion ?? 0 });
     const subscriptionExpired = isSubscriptionExpired(user.role, subStatus, subExpiry, now);
     return c.json({
       token,
@@ -1016,7 +1028,8 @@ const app = new Hono()
     // Check email not taken
     const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, email.toLowerCase().trim()));
     if (existing.length > 0) return c.json({ error: 'Email già registrata' }, 409);
-    const role = roleForEmail(email);
+    const anyUser = await db.select({id:users.id}).from(users).limit(1);
+    const role = anyUser.length===0 ? roleForEmail(email) : 'coach'; // staff solo bootstrap/verifica/promozione
     const isStaff = isStaffRole(role);
     // Il superadmin usa l'id 'system-admin' (vede i dati storici), se ancora libero
     let userId = randomUUID();
@@ -1040,14 +1053,17 @@ const app = new Hono()
       subscriptionStatus: isStaff ? 'active' : 'trial',
       subscriptionExpiry: trialExpiry,
     };
-    await db.insert(users).values(user);
+    try { await db.insert(users).values(user); } catch(e:any) {
+      if (String(e?.message??'').includes('UNIQUE')) return c.json({ error:'Email già registrata' },409);
+      throw e;
+    }
+    const claim = await db.$client.execute({ sql: 'UPDATE invite_codes SET used_by=?, used_at=? WHERE code=? AND used_by IS NULL AND used_at IS NULL RETURNING id', args:[userId,now,inviteCode.trim()] });
+    if (!(claim.rows?.length)) { await db.delete(users).where(eq(users.id,userId)); return c.json({ error: 'Codice invito non valido o già usato' }, 400); }
     try {
       await db.update(users)
         .set({ billingOffer: (invite as any).offer === 'aiac' ? 'aiac' : 'standard' })
         .where(eq(users.id, userId));
     } catch (_) { /* migrazione Stripe non ancora applicata: offerta standard */ }
-    // Mark invite as used
-    await db.update(inviteCodes).set({ usedBy: userId, usedAt: now }).where(eq(inviteCodes.code, inviteCode.trim()));
     // Benvenuto ufficiale MisterProLab: se l'invio fallisce, l'account resta
     // comunque creato e utilizzabile (niente conferma email obbligatoria).
     // Non bloccare la risposta sull'invio: una registrazione lenta rischia
@@ -1055,7 +1071,7 @@ const app = new Hono()
     void Promise.resolve()
       .then(() => deliverEmail('welcome', user.email, welcomeEmail(trialExpiry), `coachboard-welcome-${userId}`))
       .catch(() => { /* esito già registrato da deliverEmail/sendEmail */ });
-    const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
+    const token = await makeToken({ userId: user.id, email: user.email, role: user.role, tv: (user as any).tokenVersion ?? 0 });
     return c.json({
       token,
       role: user.role,
@@ -1134,9 +1150,12 @@ const app = new Hono()
       return c.json({ error: 'La nuova password deve essere diversa da quella attuale' }, 400);
     }
     const hash = await Bun.password.hash(newPassword);
+    const claim = await db.$client.execute({ sql:'UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL RETURNING id', args:[now,reset.id] });
+    if (!(claim.rows?.length)) return c.json({ error:'Link non valido o scaduto. Richiedi un nuovo link di recupero.' },400);
     await db.update(users)
       .set({ passwordHash: hash, mustChangePassword: false, plainPassword: null })
       .where(eq(users.id, user.id));
+    await revokeSessions(user.id);
     // Uso singolo: questo link e tutti gli altri pendenti smettono di valere.
     await db.update(passwordResetTokens)
       .set({ usedAt: now })
@@ -1313,7 +1332,7 @@ const app = new Hono()
     const expMs = payload?.exp ? payload.exp * 1000 : 0;
     const iatMs = payload?.iat ? payload.iat * 1000 : 0;
     const refreshedToken = (!expMs || expMs - now < 60 * 24 * 60 * 60 * 1000 || !iatMs || now - iatMs > 30 * 24 * 60 * 60 * 1000)
-      ? await makeToken({ userId: user.id, email: user.email, role: user.role })
+      ? await makeToken({ userId: user.id, email: user.email, role: user.role, tv: (user as any).tokenVersion ?? 0 })
       : undefined;
     return c.json({
       ...publicUser,
@@ -1555,7 +1574,10 @@ const app = new Hono()
     if (newPassword === currentPassword) return c.json({ error: 'La nuova password deve essere diversa da quella attuale' }, 400);
     const hash = await Bun.password.hash(newPassword);
     await db.update(users).set({ passwordHash: hash, mustChangePassword: false, plainPassword: null }).where(eq(users.id, userId));
-    return c.json({ success: true, mustChangePassword: false }, 200);
+    await revokeSessions(userId);
+    const [fresh] = await db.select().from(users).where(eq(users.id, userId));
+    const token = await makeToken({ userId, email: fresh.email, role: fresh.role, tv: (fresh as any).tokenVersion ?? 0 });
+    return c.json({ success: true, mustChangePassword: false, token }, 200);
   })
   .post('/auth/verify', async (c) => {
     const { token } = await c.req.json();
@@ -1824,6 +1846,7 @@ const app = new Hono()
     const temporaryPassword = generateTemporaryPassword();
     const hash = await Bun.password.hash(temporaryPassword);
     await db.update(users).set({ passwordHash: hash, mustChangePassword: true, plainPassword: null }).where(eq(users.id, id));
+    await revokeSessions(id);
     try {
       await db.update(passwordResetTokens).set({ usedAt: Date.now() })
         .where(and(eq(passwordResetTokens.userId, id), isNull(passwordResetTokens.usedAt)));
@@ -3738,6 +3761,8 @@ const app = new Hono()
     const userId = c.get('userId');
     const existing = await getOwnedPlayer(id, userId);
     if (!existing) return c.json({ error: 'Giocatore non trovato' }, 404);
+    const userMatches = await db.select({id:matches.id}).from(matches).where(eq(matches.userId,userId));
+    await pruneComandi(userMatches.map(m=>m.id), new Set([id]));
     // Convocazioni e formazione del giocatore spariscono con lui; i gol restano
     // come eventi storici della partita (marcatore azzerato). Tutto in transazione.
     await db.batch([
@@ -4294,6 +4319,8 @@ const app = new Hono()
       }
     }
     if (ops.length > 0) await db.batch(ops as any);
+    const removed = existing.filter(cv=>!wanted.has(cv.playerId)).map(cv=>cv.playerId);
+    if (removed.length) await pruneComandi([matchId], new Set(removed));
     return c.json({ success: true }, 200);
   })
 
