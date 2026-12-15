@@ -12,12 +12,14 @@
 import { describe, test, expect, beforeAll } from "bun:test";
 import { createClient } from "@libsql/client";
 import { randomUUID } from "crypto";
+import { SignJWT } from "jose";
 
 // ─── Ambiente di test (prima di importare l'app) ─────────────────────────────
 const dbPath = `/tmp/coachboard-test-${randomUUID()}.db`;
 process.env.DATABASE_URL = `file:${dbPath}`;
 process.env.DATABASE_AUTH_TOKEN = "";
 process.env.JWT_SECRET = "test-secret-coachboard";
+process.env.JWT_SECRET_PREVIOUS = "test-secret-previous";
 process.env.ADMIN_EMAILS = "super@test.it,admin@test.it";
 
 const SCHEMA_SQL = `
@@ -101,7 +103,7 @@ async function req(method: string, path: string, body?: any, token?: string) {
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   const data = await res.json().catch(() => ({}));
-  return { status: res.status, data };
+  return { status: res.status, data, headers: res.headers };
 }
 
 const SUPER = { email: "super@test.it", password: "super-password-1" };
@@ -151,6 +153,8 @@ describe("autenticazione e registrazione", () => {
   test("token non valido → 401; richiesta malformata → 400", async () => {
     const bad = await req("GET", "/auth/me", undefined, "token-finto");
     expect(bad.status).toBe(401);
+    expect(bad.data.code).toBe("SESSION_INVALID");
+    expect(bad.headers.get("cache-control")).toBe("no-store");
     const res = await app.request("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -232,8 +236,12 @@ describe("guardie di ruolo", () => {
 
   test("l'admin gestisce i coach: blocco e sblocco", async () => {
     expect((await req("PUT", `/admin/users/${coachId}/block`, { blocked: true }, adminToken)).status).toBe(200);
-    expect((await req("POST", "/auth/login", COACH)).status).toBe(403);
-    expect((await req("GET", "/auth/me", undefined, coachToken)).status).toBe(403);
+    const blockedLogin = await req("POST", "/auth/login", COACH);
+    expect(blockedLogin.status).toBe(403);
+    expect(blockedLogin.data.code).toBe("ACCOUNT_BLOCKED");
+    const blockedMe = await req("GET", "/auth/me", undefined, coachToken);
+    expect(blockedMe.status).toBe(403);
+    expect(blockedMe.data.code).toBe("ACCOUNT_BLOCKED");
     expect((await req("PUT", `/admin/users/${coachId}/block`, { blocked: false }, adminToken)).status).toBe(200);
     const login = await req("POST", "/auth/login", COACH);
     expect(login.status).toBe(200);
@@ -651,6 +659,7 @@ describe("sicurezza dati: proprietà e abbonamento lato server", () => {
       { status: "expired", expiry: past }, adminToken)).status).toBe(200);
     const write = await req("POST", "/players", { name: "Bloccato", role: "attaccante" }, coach2Token);
     expect(write.status).toBe(403);
+    expect(write.data.code).toBe("SUBSCRIPTION_EXPIRED");
     expect(String(write.data.error)).toContain("Abbonamento scaduto");
     expect((await req("GET", "/players", undefined, coach2Token)).status).toBe(200);
     const me = await req("GET", "/auth/me", undefined, coach2Token);
@@ -663,20 +672,41 @@ describe("sicurezza dati: proprietà e abbonamento lato server", () => {
     expect((await req("POST", "/players", { name: "Sbloccato", role: "attaccante" }, coach2Token)).status).toBe(201);
   });
 
-  test("stato expired con data futura: login e /auth/me concordano", async () => {
-    // Regressione 15/12/2026: middleware includeva lo stato 'expired',
-    // login e /auth/me guardavano solo la data → risposte incoerenti.
+  test("stato expired con data futura: licenza attiva ovunque, mai falso scaduto", async () => {
+    // Regressione 15/12/2026: data futura = licenza valida anche se lo stato
+    // è rimasto 'expired' dopo un rinnovo. Login, /auth/me, admin e scritture
+    // devono concordare: attivo.
     const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     expect((await req("PUT", `/admin/users/${coach2Id}/subscription`,
       { status: "expired", expiry: future }, adminToken)).status).toBe(200);
     const me = await req("GET", "/auth/me", undefined, coach2Token);
     expect(me.status).toBe(200);
-    expect(me.data.subscriptionExpired).toBe(true);
+    expect(me.data.subscriptionExpired).toBe(false);
+    expect(me.data.subscriptionStatus).toBe("active");
     const login = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
     expect(login.status).toBe(200);
-    expect(login.data.subscriptionExpired).toBe(true);
-    // Ripristino per i test successivi
-    expect((await req("PUT", `/admin/users/${coach2Id}/subscription`, { extendMonths: 12 }, adminToken)).status).toBe(200);
+    expect(login.data.subscriptionExpired).toBe(false);
+    expect(login.data.subscriptionStatus).toBe("active");
+    expect((await req("POST", "/players", { name: "Licenza Futura", role: "attaccante" }, coach2Token)).status).toBe(201);
+    const users = await req("GET", "/admin/users", undefined, adminToken);
+    const listed = users.data.find((u: any) => u.id === coach2Id);
+    expect(listed.subscriptionExpired).toBe(false);
+    expect(listed.subscriptionStatus).toBe("active");
+  });
+
+  test("rotazione JWT: token col segreto precedente resta valido e viene rinnovato", async () => {
+    const oldIat = Math.floor((Date.now() - 31 * 24 * 60 * 60 * 1000) / 1000);
+    const previousToken = await new SignJWT({ userId: coach2Id, email: "coach2@test.it", role: "coach" } as any)
+      .setProtectedHeader({ alg: "HS256" })
+      .setIssuedAt(oldIat)
+      .setExpirationTime(oldIat + 365 * 24 * 60 * 60)
+      .sign(new TextEncoder().encode("test-secret-previous"));
+    const me = await req("GET", "/auth/me", undefined, previousToken);
+    expect(me.status).toBe(200);
+    expect(me.data.subscriptionExpired).toBe(false);
+    expect(typeof me.data.token).toBe("string");
+    expect(me.data.token).not.toBe(previousToken);
+    expect((await req("GET", "/auth/me", undefined, me.data.token)).status).toBe(200);
   });
 });
 
