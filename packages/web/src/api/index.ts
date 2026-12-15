@@ -1,15 +1,17 @@
 import { Hono } from 'hono';
 import { cors } from "hono/cors";
 import { db } from './database';
-import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates, stripeEvents, passwordResetTokens, emailEvents } from './database/schema';
+import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates, stripeEvents, passwordResetTokens, emailVerificationTokens, emailEvents } from './database/schema';
 import { eq, inArray, and, isNull, or, desc } from 'drizzle-orm';
 import { randomUUID, createHash, randomBytes } from 'crypto';
 import {
+  emailChangedEmail,
   emailDiagnostic,
   passwordChangedEmail,
   passwordResetEmail,
   sendEmail,
   testEmail,
+  verifyEmailEmail,
   welcomeEmail,
   type EmailKind,
 } from './email';
@@ -191,6 +193,17 @@ function hashResetToken(token: string): string {
 function isEmailAddress(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
+// Vecchi account registrati con solo username: nel campo email c'è lo
+// username, non un indirizzo. hasEmail distingue i due casi; username è
+// l'accesso storico, conservato anche dopo l'aggiunta dell'email verificata.
+function accountIdentity(user: { email: string; username?: string | null }) {
+  const hasEmail = isEmailAddress(user.email);
+  return {
+    username: user.username ?? (hasEmail ? null : user.email),
+    hasEmail,
+  };
+}
+const EMAIL_VERIFY_TTL_MS = 60 * 60 * 1000;
 const authMiddleware = async (c: any, next: any) => {
   const token = extractToken(c.req.header('Authorization'));
   if (!token) return c.json({ error: 'Non autenticato', code: 'SESSION_INVALID' }, 401);
@@ -216,7 +229,7 @@ const authMiddleware = async (c: any, next: any) => {
   if ((dbUser as any).mustChangePassword && isWrite && !c.req.path.endsWith('/auth/change-password')) {
     return c.json({ error: 'Devi cambiare la password provvisoria prima di continuare.', code: 'MUST_CHANGE_PASSWORD', mustChangePassword: true }, 403);
   }
-  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal') && !c.req.path.endsWith('/billing/sync')) {
+  if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal') && !c.req.path.endsWith('/billing/sync') && !c.req.path.endsWith('/auth/email/request')) {
     return c.json({
       error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
       code: 'SUBSCRIPTION_EXPIRED',
@@ -710,6 +723,10 @@ function parseRosterText(text: string): { name: string; number: number | null; r
 
 // ─── MIGRATIONS ───────────────────────────────────────────────────────────────
 async function runMigrations() {
+  // Username storico (vecchi account senza email): prima di tutto il resto,
+  // le query auth lo selezionano.
+  try { await db.$client.execute(`ALTER TABLE users ADD COLUMN username TEXT`); } catch (_) {}
+  try { await db.$client.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)`); } catch (_) {}
   try {
     await db.$client.execute(`ALTER TABLE users ADD COLUMN plain_password TEXT`);
   } catch (_) { /* column already exists */ }
@@ -791,6 +808,9 @@ async function runMigrations() {
   try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id)`); } catch (_) {}
   try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS email_events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, provider_id TEXT, error TEXT, created_at INTEGER NOT NULL)`); } catch (_) {}
   try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_email_events_created ON email_events(created_at)`); } catch (_) {}
+  // Aggiunta email ai vecchi account username (15 dic 2026)
+  try { await db.$client.execute(`CREATE TABLE IF NOT EXISTS email_verification_tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, new_email TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER)`); } catch (_) {}
+  try { await db.$client.execute(`CREATE INDEX IF NOT EXISTS idx_email_verification_user ON email_verification_tokens(user_id)`); } catch (_) {}
   // ─── Performance (13 dic 2026): indici sulle chiavi di ricerca ───
   // Senza indici ogni schermata legge le tabelle intere di tutti i mister:
   // test di carico locale (1.000 mister simulati) ~35 req/s senza, ~470 con.
@@ -917,10 +937,14 @@ const app = new Hono()
     const { email, password } = await c.req.json();
     if (authRateLimited('login:' + String(email||'').toLowerCase().trim())) return c.json({ error: 'Troppi tentativi. Riprova tra 15 minuti.' }, 429);
     if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) return c.json({ error: 'Email o username e password obbligatori' }, 400);
-    const [user] = await db.select().from(users).where(eq(users.email, email.toLowerCase().trim()));
-    if (!user) { recordAuthFailure('login:' + email.toLowerCase().trim()); return c.json({ error: 'Credenziali non valide' }, 401); }
+    const identifier = email.toLowerCase().trim();
+    // Accesso con email oppure con lo username storico dei vecchi account
+    // (anche dopo che hanno aggiunto un'email verificata: stesso account).
+    const [user] = await db.select().from(users)
+      .where(or(eq(users.email, identifier), eq(users.username, identifier)));
+    if (!user) { recordAuthFailure('login:' + identifier); return c.json({ error: 'Credenziali non valide' }, 401); }
     const valid = await Bun.password.verify(password, user.passwordHash);
-    if (!valid) { recordAuthFailure('login:' + email.toLowerCase().trim()); return c.json({ error: 'Credenziali non valide' }, 401); }
+    if (!valid) { recordAuthFailure('login:' + identifier); return c.json({ error: 'Credenziali non valide' }, 401); }
     if (user.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.', code: 'ACCOUNT_BLOCKED' }, 403);
     // Il proprietario è sempre superadmin (migrazione dai vecchi account 'admin')
     if (user.role !== 'superadmin' && (user.id === 'system-admin' || roleForEmail(user.email) === 'superadmin')) {
@@ -944,6 +968,7 @@ const app = new Hono()
       token,
       role: user.role,
       email: user.email,
+      ...accountIdentity(user),
       mustChangePassword: !!user.mustChangePassword,
       subscriptionStatus: subStatus,
       subscriptionExpiry: subExpiry,
@@ -1009,6 +1034,8 @@ const app = new Hono()
       token,
       role: user.role,
       email: user.email,
+      username: null,
+      hasEmail: true,
       mustChangePassword: false,
       subscriptionStatus: user.subscriptionStatus,
       subscriptionExpiry: trialExpiry,
@@ -1093,11 +1120,136 @@ const app = new Hono()
     }
     return c.json({ success: true, message: 'Password aggiornata. Ora puoi accedere a CoachBoard.' }, 200);
   })
+  // Aggiunta/cambio email di un account esistente (in particolare i vecchi
+  // account con solo username): l'email si collega SOLO dopo la verifica via
+  // link, account id e dati non cambiano mai, lo username resta un accesso
+  // valido. Richiede la password attuale: una sessione rubata non basta a
+  // dirottare il recupero password su un'altra casella.
+  .post('/auth/email/request', authMiddleware, async (c) => {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => ({} as any));
+    const newEmail = String(body?.email ?? '').toLowerCase().trim();
+    const currentPassword = String(body?.currentPassword ?? '');
+    if (!isEmailAddress(newEmail)) {
+      return c.json({ error: "Inserisci un'email valida, es. nome@email.it" }, 400);
+    }
+    if (!currentPassword) return c.json({ error: 'Inserisci la password attuale per confermare', code: 'WRONG_PASSWORD' }, 400);
+    const [user] = await db.select().from(users).where(eq(users.id, userId));
+    if (!user) return c.json({ error: 'Utente non trovato' }, 404);
+    if (newEmail === user.email.toLowerCase()) {
+      return c.json({ error: 'Questa email è già collegata al tuo account' }, 400);
+    }
+    if (forgotRateLimited('email-verify-user:' + userId, 5) || forgotRateLimited('email-verify-to:' + newEmail, 5)) {
+      return c.json({ error: "Troppe richieste. Riprova tra un'ora." }, 429);
+    }
+    const valid = await Bun.password.verify(currentPassword, user.passwordHash);
+    if (!valid) return c.json({ error: 'Password attuale non corretta', code: 'WRONG_PASSWORD' }, 401);
+    const [taken] = await db.select({ id: users.id }).from(users)
+      .where(or(eq(users.email, newEmail), eq(users.username, newEmail)));
+    if (taken && taken.id !== userId) {
+      return c.json({ error: 'Questa email è già usata da un altro account CoachBoard' }, 409);
+    }
+    const now = Date.now();
+    // Ogni nuova richiesta invalida i link precedenti non ancora usati.
+    await db.update(emailVerificationTokens)
+      .set({ usedAt: now })
+      .where(and(eq(emailVerificationTokens.userId, userId), isNull(emailVerificationTokens.usedAt)));
+    const token = randomBytes(32).toString('base64url');
+    const tokenId = randomUUID();
+    await db.insert(emailVerificationTokens).values({
+      id: tokenId,
+      userId,
+      newEmail,
+      tokenHash: hashResetToken(token),
+      createdAt: now,
+      expiresAt: now + EMAIL_VERIFY_TTL_MS,
+      usedAt: null,
+    });
+    const verifyUrl = `https://app.misterprolab.it/verify-email?token=${encodeURIComponent(token)}`;
+    const identity = accountIdentity(user);
+    const result = await deliverEmail('email_verification', newEmail, verifyEmailEmail(verifyUrl, identity.username), `coachboard-email-verify-${tokenId}`);
+    if (!result.sent) {
+      return c.json({
+        error: 'Non riesco a inviare l\'email di verifica in questo momento. Controlla l\'indirizzo e riprova tra qualche minuto.',
+        code: 'email_send_failed',
+        pendingEmail: newEmail,
+      }, 502);
+    }
+    return c.json({
+      success: true,
+      pendingEmail: newEmail,
+      message: `Ti abbiamo mandato un link di verifica a ${newEmail}. Aprilo entro 60 minuti: account, dati e accesso con username restano gli stessi. Controlla anche spam e promozioni.`,
+    }, 200);
+  })
+  .post('/auth/email/confirm', async (c) => {
+    const body = await c.req.json().catch(() => ({} as any));
+    const token = String(body?.token ?? '');
+    const invalid = { error: 'Link non valido o scaduto. Richiedi un nuovo link da Impostazioni → Email e recupero password.' };
+    if (!token || token.length > 200) return c.json(invalid, 400);
+    const [verify] = await db.select().from(emailVerificationTokens)
+      .where(eq(emailVerificationTokens.tokenHash, hashResetToken(token)));
+    const now = Date.now();
+    if (!verify || verify.usedAt != null || now > verify.expiresAt) return c.json(invalid, 400);
+    const [user] = await db.select().from(users).where(eq(users.id, verify.userId));
+    if (!user || user.blocked) return c.json(invalid, 400);
+    const newEmail = verify.newEmail.toLowerCase().trim();
+    const [taken] = await db.select({ id: users.id }).from(users)
+      .where(or(eq(users.email, newEmail), eq(users.username, newEmail)));
+    if (taken && taken.id !== user.id) {
+      return c.json({ error: 'Questa email è già usata da un altro account CoachBoard' }, 409);
+    }
+    const identity = accountIdentity(user);
+    const oldEmail = isEmailAddress(user.email) ? user.email : null;
+    // Stesso account, stesso id: cambia solo l'email. Lo username storico
+    // viene conservato come secondo accesso; ruolo staff solo in upgrade
+    // (la verifica prova il controllo della casella), mai declassamenti.
+    const patch: Record<string, any> = {
+      email: newEmail,
+      username: identity.username,
+    };
+    const emailRole = roleForEmail(newEmail);
+    if (user.role === 'coach' && isStaffRole(emailRole)) {
+      patch.role = emailRole;
+      patch.subscriptionStatus = 'active';
+      patch.subscriptionExpiry = null;
+    }
+    await db.update(users).set(patch).where(eq(users.id, user.id));
+    // Uso singolo: questo link e tutti gli altri pendenti smettono di valere.
+    // Anche i vecchi link di recupero password muoiono: puntavano alla
+    // vecchia casella (o a nessuna).
+    await db.update(emailVerificationTokens)
+      .set({ usedAt: now })
+      .where(and(eq(emailVerificationTokens.userId, user.id), isNull(emailVerificationTokens.usedAt)));
+    try {
+      await db.update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
+    } catch (_) { /* migrazione email non ancora applicata */ }
+    // Conferma alla nuova casella (e avviso alla vecchia, se c'era): best-effort.
+    void Promise.resolve()
+      .then(async () => {
+        await deliverEmail('email_changed', newEmail, emailChangedEmail(newEmail, identity.username), `coachboard-email-changed-${verify.id}`);
+        if (oldEmail && oldEmail !== newEmail) {
+          await deliverEmail('email_changed', oldEmail, emailChangedEmail(newEmail, identity.username), `coachboard-email-changed-old-${verify.id}`);
+        }
+      })
+      .catch(() => { /* esito già registrato da deliverEmail/sendEmail */ });
+    return c.json({
+      success: true,
+      email: newEmail,
+      username: identity.username,
+      hasEmail: true,
+      message: identity.username
+        ? `Email collegata. Account e dati invariati: accedi con ${newEmail} oppure con il tuo username ${identity.username}.`
+        : `Email collegata. Account e dati invariati: accedi con ${newEmail}.`,
+    }, 200);
+  })
   .get('/auth/me', authMiddleware, async (c) => {
     const userId = c.get('userId');
     const [user] = await db.select({
       id: users.id,
       email: users.email,
+      username: users.username,
       role: users.role,
       subscriptionStatus: users.subscriptionStatus,
       subscriptionExpiry: users.subscriptionExpiry,
@@ -1117,6 +1269,16 @@ const app = new Hono()
     const subscriptionExpired = isSubscriptionExpired(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
     const subscriptionStatus = normalizedSubscriptionStatus(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
     const { stripeSubscriptionId, ...publicUser } = user as any;
+    // Email in attesa di verifica (link non ancora aperto), se presente.
+    let pendingEmail: string | null = null;
+    try {
+      const [pending] = await db.select({ newEmail: emailVerificationTokens.newEmail, expiresAt: emailVerificationTokens.expiresAt })
+        .from(emailVerificationTokens)
+        .where(and(eq(emailVerificationTokens.userId, userId), isNull(emailVerificationTokens.usedAt)))
+        .orderBy(desc(emailVerificationTokens.createdAt))
+        .limit(1);
+      if (pending && Date.now() <= pending.expiresAt) pendingEmail = pending.newEmail;
+    } catch (_) { /* migrazione verifica email non ancora applicata */ }
     // Refresh scorrevole: un utente attivo non deve essere sloggato alla
     // scadenza annuale del JWT. Riemettiamo il token se mancano <60 giorni
     // o se è stato firmato da più di 30 giorni (anche per migrare i vecchi
@@ -1129,6 +1291,8 @@ const app = new Hono()
       : undefined;
     return c.json({
       ...publicUser,
+      ...accountIdentity(user),
+      pendingEmail,
       subscriptionStatus,
       ...(refreshedToken ? { token: refreshedToken } : {}),
       billingCancelAtPeriodEnd: !!user.billingCancelAtPeriodEnd,
@@ -1166,7 +1330,8 @@ const app = new Hono()
       let customerId = user.stripeCustomerId;
       if (!customerId) {
         const customer = await stripeRequest(config, 'POST', '/customers', {
-          email: user.email,
+          // Vecchi account username: nessuno username come email Stripe.
+          ...(isEmailAddress(user.email) ? { email: user.email } : {}),
           name: user.name ?? undefined,
           metadata: { coachboard_user_id: user.id, billing_offer: user.billingOffer ?? 'standard' },
         }, `coachboard-customer-${user.id}`);
@@ -1535,7 +1700,7 @@ const app = new Hono()
   // ─── ADMIN: USERS (licenze) ────────────────────────────────────────────────
   .get('/admin/users', authMiddleware, staffMiddleware, async (c) => {
     const all = await db.select({
-      id: users.id, email: users.email, role: users.role,
+      id: users.id, email: users.email, username: users.username, role: users.role,
       name: users.name, teamName: users.teamName,
       createdAt: users.createdAt,
       subscriptionStatus: users.subscriptionStatus,
@@ -1552,6 +1717,7 @@ const app = new Hono()
     const result = all
       .map(u => ({
         ...u,
+        ...accountIdentity(u),
         blocked: !!u.blocked,
         mustChangePassword: !!u.mustChangePassword,
         subscriptionStatus: normalizedSubscriptionStatus(u.role, u.subscriptionStatus, u.subscriptionExpiry, now),
@@ -1665,7 +1831,8 @@ const app = new Hono()
     const body = await c.req.json().catch(() => ({} as any));
     const email = String(body?.email ?? '').toLowerCase().trim();
     if (!email) return c.json({ error: 'Email richiesta' }, 400);
-    const [target] = await db.select().from(users).where(eq(users.email, email));
+    const [target] = await db.select().from(users)
+      .where(or(eq(users.email, email), eq(users.username, email)));
     if (!target) return c.json({ error: 'Nessun utente con questa email: deve prima registrarsi' }, 404);
     if (target.role === 'superadmin') return c.json({ error: 'È già il super admin' }, 400);
     await db.update(users).set({ role: 'admin', subscriptionStatus: 'active', subscriptionExpiry: null, blocked: false }).where(eq(users.id, target.id));
@@ -1708,6 +1875,7 @@ const app = new Hono()
 
       // 7. Token di recupero password dell'utente
       try { await db.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, id)); } catch (_) {}
+      try { await db.delete(emailVerificationTokens).where(eq(emailVerificationTokens.userId, id)); } catch (_) {}
 
       // 8. User
       await db.delete(users).where(eq(users.id, id));
