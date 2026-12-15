@@ -70,10 +70,21 @@ export function comandiProgress(structure: ComandiSection[], data: ComandiData):
   return { filled, total };
 }
 
-/** Cognome (ultima parola) per la scheda stampata, come sulla carta. */
-export function surnameOf(name: string): string {
-  const parts = (name ?? "").trim().split(/\s+/).filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : name;
+/**
+ * Cognome per la scheda stampata. Se il giocatore ha nome/cognome strutturati
+ * usa il cognome vero anche con ordine visualizzato invertito ("Rossi Mario"
+ * → "Rossi"); con la sola stringa storica vale l'ultima parola.
+ */
+export function surnameOf(player: string | { name?: string | null; firstName?: string | null; lastName?: string | null; nameOrder?: string | null; surname?: string | null } | null | undefined): string {
+  if (player && typeof player === "object") {
+    if (player.lastName?.trim()) return player.lastName.trim();
+    if (player.surname?.trim() && player.firstName?.trim()) return player.surname.trim();
+    const parts = (player.name ?? "").trim().split(/\s+/).filter(Boolean);
+    if (player.nameOrder === "last-first" && parts.length > 1) return parts.slice(0, -1).join(" ");
+    return parts.length > 0 ? parts[parts.length - 1] : "";
+  }
+  const parts = (player ?? "").trim().split(/\s+/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : (player ?? "");
 }
 
 // ─── Personalizzazione struttura ─────────────────────────────────────────────
