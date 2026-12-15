@@ -93,15 +93,46 @@ export default function LoginScreen() {
       const body: any = { email: email.trim().toLowerCase(), password };
       if (mode === "register") body.inviteCode = inviteCode.trim();
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      // Un riavvio/deploy del server può tagliare la richiesta a metà:
+      // ritenta in automatico invece di mostrare "Errore di rete".
+      // Se la prima registrazione era in realtà andata a buon fine ma la
+      // risposta si è persa, il ritentativo trova email/codice già usati:
+      // in quel caso si entra con le stesse credenziali.
+      const postJson = async (url: string, payload: any) => {
+        let networkFailed = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 900));
+          try {
+            const res = await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => null);
+            if (data === null || res.status >= 502) { networkFailed = true; continue; }
+            return { ok: res.ok, status: res.status, data, networkFailed };
+          } catch {
+            networkFailed = true;
+          }
+        }
+        return null;
+      };
 
-      const data = await res.json();
+      let result = await postJson(endpoint, body);
+      if (!result) {
+        setError("Errore di rete. Riprova.");
+        return;
+      }
+      if (
+        mode === "register" && !result.ok && result.networkFailed &&
+        (result.status === 409 || String(result.data.error ?? "").includes("già usato"))
+      ) {
+        const loginResult = await postJson("/api/auth/login", { email: body.email, password });
+        if (loginResult?.ok) result = loginResult;
+      }
+      const data = result.data;
 
-      if (!res.ok) {
+      if (!result.ok) {
         setError(data.error ?? "Errore sconosciuto");
         return;
       }
