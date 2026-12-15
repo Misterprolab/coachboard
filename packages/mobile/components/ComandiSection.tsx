@@ -29,7 +29,12 @@ import { exportComandiPdf } from "../lib/pdfExport";
 import { formatDateIt } from "../lib/dateUtils";
 import { useProfile } from "../lib/profile";
 
-type ConvokedPlayer = { id: string; name: string; number: number | null; isStarter: boolean };
+type ConvokedPlayer = {
+  id: string; name: string; number: number | null; isStarter: boolean;
+  // Campi strutturati: il cognome nei Comandi viene da lastName, non
+  // dall'ultima parola della scritta (con "Rossi Mario" usciva "Mario").
+  firstName?: string | null; lastName?: string | null; nameOrder?: string | null; surname?: string | null;
+};
 type ConfirmDelete = { kind: "row" | "section"; sectionKey: string; rowKey?: string; label: string } | null;
 
 function mkStyles(c: ThemeColors) {
@@ -173,6 +178,10 @@ export default function ComandiSection({
     const list = (match.convocations ?? []).map((cv: any) => ({
       id: cv.playerId,
       name: cv.player?.name ?? "—",
+      firstName: cv.player?.firstName ?? null,
+      lastName: cv.player?.lastName ?? null,
+      nameOrder: cv.player?.nameOrder ?? null,
+      surname: cv.player?.surname ?? null,
       number: cv.jerseyNumber ?? cv.player?.number ?? null,
       isStarter: starterIds.has(cv.playerId),
     }));
