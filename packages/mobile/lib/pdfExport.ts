@@ -244,7 +244,6 @@ const BASE_CSS = `
   /* Tabella giocatori */
   .players-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 0; }
   .player-row { display: flex; align-items: center; gap: 7px; padding: 4px 8px; border-radius: 6px; background: #f8f8f8; }
-  .player-num { width: 22px; height: 22px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 900; color: #fff; flex-shrink: 0; }
   .player-dot { width: 10px; height: 10px; border-radius: 5px; flex-shrink: 0; }
   .player-name { font-size: 11px; font-weight: 600; color: #333; }
   .player-role { font-size: 9px; color: #888; margin-left: 2px; }
@@ -1012,22 +1011,28 @@ export interface ConvocationPdfData {
   venue?: string;
   homeAway: "home" | "away";
   competition?: string;
-  players: Array<{ name: string; role: string; number?: number | string | null }>;
+  // Niente numero di maglia in convocazione: i numeri si assegnano dopo e
+  // compaiono solo in formazione, foglio partita e Comandi.
+  players: Array<{
+    name: string;
+    firstName?: string | null;
+    lastName?: string | null;
+    nameOrder?: string | null;
+    role: string;
+  }>;
   notes?: string;
   meetingTime?: string;
   meetingPlace?: string;
 }
 
-export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData) {
+export function buildConvocationPdfHtml(header: PdfHeader, data: ConvocationPdfData): string {
   const fmtDate = (d: string) => { const [y, m, day] = d.split("-"); return `${day}/${m}/${y}`; };
 
-  // Convocati in ordine di numero maglia (senza numero in fondo → cognome)
-  const sortedPlayers = sortByJerseyNumber(data.players, (p) => p.number, (p) => p.name);
+  // Convocati in ordine alfabetico per cognome (poi nome), senza numeri.
+  const sortedPlayers = [...data.players].sort(comparePlayersBySurname);
   const playersHtml = sortedPlayers.map(p => `
     <div class="player-row">
-      ${p.number != null && p.number !== "" && p.number !== "?"
-        ? `<div class="player-num" style="background:${ROLE_COLORS[p.role] ?? "#888"}">${escHtml(p.number)}</div>`
-        : `<div class="player-dot" style="background:${ROLE_COLORS[p.role] ?? "#888"}"></div>`}
+      <div class="player-dot" style="background:${ROLE_COLORS[p.role] ?? "#888"}"></div>
       <span class="player-name">${escHtml(p.name)}</span>
     </div>`).join("");
 
@@ -1046,11 +1051,15 @@ export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData
       ${data.meetingPlace ? `<div><span style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase">Luogo ritrovo</span><div style="font-size:16px;font-weight:800;color:#0E5A3C">📍 ${escHtml(data.meetingPlace)}</div></div>` : ""}
     </div>` : ""}
     <div class="section-label">Convocati (${data.players.length})</div>
-    <div class="players-grid">${playersHtml}</div>
+    <div class="players-grid" style="grid-auto-flow:column;grid-template-rows:repeat(${Math.max(1, Math.ceil(sortedPlayers.length / 2))},auto)">${playersHtml}</div>
     ${data.notes ? `<div class="notes-label">Note</div>${chunkedTextHtml(data.notes, "notes-box", 102, 20)}` : ""}
   </body></html>`;
 
-  _printHtml(html, `Convocazione vs ${data.opponent}`);
+  return html;
+}
+
+export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData) {
+  _printHtml(buildConvocationPdfHtml(header, data), `Convocazione vs ${data.opponent}`);
 }
 
 // ─── Fit-to-one-page (A4) ─────────────────────────────────────────────────────
