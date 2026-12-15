@@ -16,7 +16,9 @@ import { billingPriceLabel, openStripeBilling } from "../lib/billing";
 export function subscriptionInfo() {
   const status = getSubscriptionStatus();
   const expiry = getSubscriptionExpiry();
-  const expired = isSubscriptionExpired() || status === "expired" || (expiry != null && Date.now() > expiry);
+  // Solo il verdetto del server (sincronizzato da /auth/me): stato locale o
+  // orologio del telefono non devono dichiarare scaduta una licenza attiva.
+  const expired = isSubscriptionExpired();
   const daysLeft = daysUntil(expiry);
   return { status, expiry, expired, daysLeft, isStaff: isStaffRole(getRole()) };
 }
