@@ -470,10 +470,14 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     return m;
   });
   const saveMutation = useMutation({
-    mutationFn: () => setConvocations(id, [...selectedRef.current].map(pid => ({
+    mutationFn: () => {
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+      pendingAutoSaveRef.current = false;
+      return setConvocations(id, [...selectedRef.current].map(pid => ({
       playerId: pid,
-      jerseyNumber: convJerseysRef.current[pid] ? parseInt(convJerseysRef.current[pid]) : null,
-    }))),
+        jerseyNumber: convJerseysRef.current[pid] ? parseInt(convJerseysRef.current[pid]) : null,
+      })));
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["match", id] }),
   });
 
@@ -484,20 +488,60 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   convJerseysRef.current = convJerseys;
   const [autoSaving, setAutoSaving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingAutoSaveRef = useRef(false);
+  const flushAutoSave = () => {
+    if (!pendingAutoSaveRef.current) return;
+    pendingAutoSaveRef.current = false;
+    const sel = selectedRef.current;
+    const jerseys = convJerseysRef.current;
+    setConvocations(id, [...sel].map(pid => ({
+      playerId: pid,
+      jerseyNumber: jerseys[pid] ? parseInt(jerseys[pid]) : null,
+    })))
+      .then(() => { qc.invalidateQueries({ queryKey: ["match", id] }); setAutoSaving(false); })
+      .catch(() => { setAutoSaving(false); });
+  };
   const scheduleAutoSave = () => {
     setAutoSaving(true);
+    pendingAutoSaveRef.current = true;
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
-    autoSaveTimer.current = setTimeout(() => {
-      const sel = selectedRef.current;
-      const jerseys = convJerseysRef.current;
-      setConvocations(id, [...sel].map(pid => ({
-        playerId: pid,
-        jerseyNumber: jerseys[pid] ? parseInt(jerseys[pid]) : null,
-      })))
-        .then(() => { qc.invalidateQueries({ queryKey: ["match", id] }); setAutoSaving(false); })
-        .catch(() => { setAutoSaving(false); });
-    }, 800);
+    autoSaveTimer.current = setTimeout(flushAutoSave, 800);
   };
+  // A2: dopo "Copia dalla scorsa partita" il server ha i nuovi convocati ma
+  // questa sezione resta montata: riallinea selezione/numeri e annulla un
+  // autosave locale in sospeso, altrimenti il primo tocco sovrascrive la copia.
+  const serverConvSignature = match.convocations
+    .map(cv => `${cv.playerId}:${cv.jerseyNumber ?? ""}`)
+    .sort()
+    .join("|");
+  const lastServerConvRef = useRef(serverConvSignature);
+  useEffect(() => {
+    if (serverConvSignature === lastServerConvRef.current) return;
+    lastServerConvRef.current = serverConvSignature;
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    pendingAutoSaveRef.current = false;
+    setAutoSaving(false);
+    const nextSelected = new Set(match.convocations.map(cv => cv.playerId));
+    selectedRef.current = nextSelected;
+    setSelected(nextSelected);
+    setConvJerseys(prev => {
+      const next = { ...prev };
+      allPlayers.forEach(pl => {
+        if (pl.number != null) next[pl.id] = String(pl.number);
+      });
+      match.convocations.forEach(cv => {
+        if (cv.jerseyNumber != null) next[cv.playerId] = String(cv.jerseyNumber);
+      });
+      convJerseysRef.current = next;
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverConvSignature]);
+  useEffect(() => () => {
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    flushAutoSave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const toggle = (pid: string) => { setSelected(prev => { const n = new Set(prev); n.has(pid) ? n.delete(pid) : n.add(pid); return n; }); scheduleAutoSave(); };
   const sorted = [...allPlayers].sort((a, b) => { const ro = { portiere: 0, difensore: 1, centrocampista: 2, attaccante: 3 }; const d = (ro[a.role as keyof typeof ro] ?? 4) - (ro[b.role as keyof typeof ro] ?? 4); return d !== 0 ? d : compareBySurname(a.name, b.name); });
@@ -540,7 +584,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       <Text style={{ fontSize: 11, color: c.textDim, marginBottom: 10, fontStyle: "italic" }}>
         {t("Tocca per selezionare · I numeri partono da quelli di rosa e si possono cambiare in Formazione","Tap to select · Numbers start from roster numbers and can be changed in Lineup")}
       </Text>
-      {selected.size === 0 && <CopyFromPreviousBanner matchId={id} qc={qc} c={c} />}
+      {selected.size === 0 && <CopyFromPreviousBanner match={match} matchId={id} qc={qc} c={c} />}
       {allPlayers.length === 0 ? <Text style={s2.emptyTxt}>{t("Nessun giocatore in rosa","No players in roster")}</Text> : (
         groups.map(g => (
           <View key={g.role}>
@@ -735,6 +779,22 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
   });
   // Pitch edit mode (fullscreen modal overlay)
   const [pitchEditMode, setPitchEditMode] = useState(false);
+
+  // Se una copia cambia i titolari mentre la sezione è montata, riallinea.
+  const serverLineupIds = match.lineup.map(l => l.playerId).sort().join("|");
+  const lastServerLineupIdsRef = useRef(serverLineupIds);
+  useEffect(() => {
+    if (serverLineupIds === lastServerLineupIdsRef.current) return;
+    lastServerLineupIdsRef.current = serverLineupIds;
+    setLineup(match.lineup.map(toLP));
+    const positions: Record<string, { x: number; y: number }> = {};
+    match.lineup.forEach(l => {
+      if (l.posX != null && l.posY != null) positions[l.playerId] = { x: l.posX, y: l.posY };
+    });
+    setCustomPositions(positions);
+    setEditIdx(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverLineupIds]);
 
   const convIds = new Set(match.convocations.map(cv => cv.playerId));
   // Numero maglia effettivo per questa partita: input locale → convocazione → rosa.
@@ -1039,16 +1099,32 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
         )}
         {eligible.length === 0 && <Text style={s2.emptyTxt}>{t("Prima convoca i giocatori nella sezione Convocati","Convoke players first in Convocati")}</Text>}
         {bench.map(p => (
-          <TouchableOpacity key={p.id} style={s2.benchCard} onPress={() => handleBenchTap(p)} activeOpacity={0.75}>
-            <View style={[s2.benchNumCircle, { backgroundColor: ROLE_COLORS[p.role] || c.primary }]}>
-              <Text style={s2.benchNumCircleTxt}>{effNum(p) ?? "?"}</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={s2.benchName} numberOfLines={1}>{p.name}</Text>
-              <Text style={s2.benchRole}>{({ portiere: t("Portiere","Goalkeeper"), difensore: t("Difensore","Defender"), centrocampista: t("Centrocampista","Midfielder"), attaccante: t("Attaccante","Forward") } as Record<string,string>)[p.role] ?? p.role}</Text>
-            </View>
-            <TextInput style={s2.benchNumInput} value={benchNums[p.id] ?? (p.number != null ? String(p.number) : "")} onChangeText={v => setJerseyNumber(p.id, v)} keyboardType="number-pad" placeholder="#" placeholderTextColor={c.textDim} maxLength={3} />
-          </TouchableOpacity>
+          <View key={p.id} style={s2.benchCard}>
+            <TouchableOpacity
+              style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10 }}
+              onPress={() => handleBenchTap(p)}
+              activeOpacity={0.75}
+              accessibilityLabel={t(`Metti ${p.name} in campo`, `Put ${p.name} on the pitch`)}
+            >
+              <View style={[s2.benchNumCircle, { backgroundColor: ROLE_COLORS[p.role] || c.primary }]}>
+                <Text style={s2.benchNumCircleTxt}>{effNum(p) ?? "?"}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={s2.benchName} numberOfLines={1}>{p.name}</Text>
+                <Text style={s2.benchRole}>{({ portiere: t("Portiere","Goalkeeper"), difensore: t("Difensore","Defender"), centrocampista: t("Centrocampista","Midfielder"), attaccante: t("Attaccante","Forward") } as Record<string,string>)[p.role] ?? p.role}</Text>
+              </View>
+            </TouchableOpacity>
+            <TextInput
+              style={s2.benchNumInput}
+              value={benchNums[p.id] ?? (p.number != null ? String(p.number) : "")}
+              onChangeText={v => setJerseyNumber(p.id, v)}
+              keyboardType="number-pad"
+              placeholder="#"
+              placeholderTextColor={c.textDim}
+              maxLength={3}
+              accessibilityLabel={t(`Numero maglia ${p.name}`, `${p.name} jersey number`)}
+            />
+          </View>
         ))}
         {bench.length === 0 && eligible.length > 0 && <Text style={s2.emptyTxt}>{t("Tutti i convocati sono in campo","All convocated players are on the pitch")}</Text>}
       </View>
@@ -1165,6 +1241,14 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
       dbPatchLineup(id, toPayload(lineupRef.current)).then(() => qc.invalidateQueries({ queryKey: ["match", id] }));
     }, 800);
   };
+  const serverLineupIds = match.lineup.map(l => l.playerId).sort().join("|");
+  const lastServerLineupIdsRef = useRef(serverLineupIds);
+  useEffect(() => {
+    if (serverLineupIds === lastServerLineupIdsRef.current) return;
+    lastServerLineupIdsRef.current = serverLineupIds;
+    setLineup(match.lineup.map(toLP));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverLineupIds]);
   const getPlayer = (pid: string) => allPlayers.find(p => p.id === pid);
   const setExclusive = (field: "isCaptain"|"isViceCaptain", playerId: string | null) => { setLineup(prev => prev.map(l => ({ ...l, [field]: l.playerId === playerId }))); scheduleAutoSave(); };
   const ORDER_FIELD: Record<string, "wallOrder"|"cornerOrder"|"freekickOrder"|"penaltyOrder"> = {
@@ -1387,10 +1471,18 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       // Update subs + cards via dedicated endpoints
       await dbUpdateMatchSubstitutions(id, subsList);
       await dbUpdateMatchCards(id, cardsList);
+      const ratingsPayload = Object.entries(ratings).map(([playerId, v]) => ({
+        playerId,
+        rating: v !== "" ? Math.min(10, Math.max(1, parseFloat(v))) : null,
+      }));
+      if (ratingsPayload.length > 0) await dbUpdateMatchRatings(id, ratingsPayload);
     },
     onError: () => setSaveError(t("Salvataggio non riuscito. Controlla la connessione e riprova: i dati inseriti non sono andati persi.","Save failed. Check your connection and retry: your entries are still here.")),
     onSuccess: () => {
       setSaveError(null);
+      if (resultTimer.current) clearTimeout(resultTimer.current);
+      resultDirtyRef.current = false;
+      setResultDirty(false);
       setLastSaved({ gf: goalsFor !== "" ? parseInt(goalsFor) : null, ga: goalsAgainst !== "" ? parseInt(goalsAgainst) : null });
       qc.invalidateQueries({ queryKey: ["match", id] });
       qc.invalidateQueries({ queryKey: ["matches"] });
@@ -1399,11 +1491,15 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
 
   // ── Salvataggio automatico (come le altre sezioni): debounce + flush allo smontaggio ──
   const [resultDirty, setResultDirty] = useState(false);
+  const resultDirtyRef = useRef(false);
+  const resultEditGenRef = useRef(0);
   const [resultSaving, setResultSaving] = useState(false);
   const resultStateRef = useRef({ goalsFor, goalsAgainst, goals, subs, cards, ratings });
   resultStateRef.current = { goalsFor, goalsAgainst, goals, subs, cards, ratings };
   const resultTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistResult = async () => {
+    if (!resultDirtyRef.current) return;
+    const gen = resultEditGenRef.current;
     const st = resultStateRef.current;
     setResultSaving(true);
     try {
@@ -1420,7 +1516,10 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
       await dbUpdateMatchCards(id, st.cards.map(cd => ({ playerId: cd.playerId, type: cd.type, minute: cd.minute ? parseInt(cd.minute) : null, notes: cd.notes || null })));
       const ratingsPayload = Object.entries(st.ratings).map(([playerId, v]) => ({ playerId, rating: v !== "" ? Math.min(10, Math.max(1, parseFloat(v))) : null }));
       if (ratingsPayload.length > 0) await dbUpdateMatchRatings(id, ratingsPayload);
-      setResultDirty(false);
+      if (resultEditGenRef.current === gen) {
+        resultDirtyRef.current = false;
+        setResultDirty(false);
+      }
       setSaveError(null);
       qc.invalidateQueries({ queryKey: ["match", id] });
       qc.invalidateQueries({ queryKey: ["matches"] });
@@ -1432,14 +1531,17 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     } finally { setResultSaving(false); }
   };
   const scheduleResultAutoSave = () => {
+    resultEditGenRef.current += 1;
+    resultDirtyRef.current = true;
     setResultDirty(true);
     if (resultTimer.current) clearTimeout(resultTimer.current);
     resultTimer.current = setTimeout(() => { persistResult(); }, 900);
   };
-  // Cambiando tab (smontaggio) salva subito: niente gol/cambi/voti persi.
+  // Cambiando tab (smontaggio) salva subito solo se ci sono modifiche:
+  // mai riscrivere dati stale aprendo/chiudendo la scheda senza toccare nulla.
   useEffect(() => () => {
     if (resultTimer.current) clearTimeout(resultTimer.current);
-    persistResult();
+    if (resultDirtyRef.current) persistResult();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2088,7 +2190,8 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
 }
 
 // ─── Banner "Copia dalla scorsa partita" ─────────────────────────────────────
-function CopyFromPreviousBanner({ matchId, qc, c }: { matchId: string; qc: any; c: ThemeColors }) {
+function CopyFromPreviousBanner({ match, matchId, qc, c }: { match: Match; matchId: string; qc: any; c: ThemeColors }) {
+  const [confirmCopy, setConfirmCopy] = useState(false);
   const { t } = useI18n();
   const prevQ = useQuery({
     queryKey: ["previous-candidate", matchId],
@@ -2111,14 +2214,32 @@ function CopyFromPreviousBanner({ matchId, qc, c }: { matchId: string; qc: any; 
       <Text style={{ fontSize: 12.5, color: c.textMuted, marginTop: 3, lineHeight: 17 }}>
         {t(`Copia convocati, numeri, formazione, specialisti e comandi dalla partita vs ${prev.opponent} (${formatDateIt(prev.date)}). Poi modifichi solo le differenze.`, "Copy squad, numbers, lineup, specialists and set pieces from the previous match.")}
       </Text>
-      <TouchableOpacity
-        onPress={() => copyM.mutate()}
-        disabled={copyM.isPending}
-        style={{ flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: c.primary, borderRadius: 10, paddingHorizontal: 14, minHeight: 46, alignSelf: "flex-start", marginTop: 10 }}
-      >
-        {copyM.isPending ? <ActivityIndicator size="small" color="#fff" /> : null}
-        <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13.5 }}>{t("Copia dalla scorsa partita", "Copy from previous match")}</Text>
-      </TouchableOpacity>
+      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+        <TouchableOpacity
+          onPress={() => {
+            // Se esiste già una formazione, la copia la sostituisce: conferma.
+            if (match.lineup.length > 0 && !confirmCopy) setConfirmCopy(true);
+            else copyM.mutate();
+          }}
+          disabled={copyM.isPending}
+          style={{ flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: confirmCopy ? c.danger : c.primary, borderRadius: 10, paddingHorizontal: 14, minHeight: 46 }}
+        >
+          {copyM.isPending ? <ActivityIndicator size="small" color="#fff" /> : null}
+          <Text style={{ color: "#fff", fontWeight: "800", fontSize: 13.5 }}>
+            {confirmCopy
+              ? t("Confermi? Sostituisce formazione e comandi", "Confirm? Replaces lineup and set pieces")
+              : t("Copia dalla scorsa partita", "Copy from previous match")}
+          </Text>
+        </TouchableOpacity>
+        {confirmCopy && (
+          <TouchableOpacity
+            onPress={() => setConfirmCopy(false)}
+            style={{ alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 14, minHeight: 46 }}
+          >
+            <Text style={{ color: c.text, fontWeight: "800", fontSize: 13.5 }}>{t("Annulla", "Cancel")}</Text>
+          </TouchableOpacity>
+        )}
+      </View>
     </View>
   );
 }
