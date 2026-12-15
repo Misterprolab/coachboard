@@ -68,7 +68,8 @@ export async function updatePlayer(id: string, data: Partial<{
 export async function deletePlayer(id: string) {
   await db.delete(players).where(eq(players.id, id));
 }
-// Inversione nome/cognome: un giocatore o tutta la rosa (toggle ordine).
+// Inversione nome/cognome: un giocatore o tutta la rosa. I campi si
+// scambiano davvero, così il cognome cambia anche in Comandi/formazione/PDF.
 export async function swapPlayerNames(playerIds?: string[], mode: 'toggle' | 'reinterpret' = 'toggle') {
   const all = await getPlayers();
   const targets = playerIds ? all.filter((pl: any) => playerIds.includes(pl.id)) : all;
@@ -76,9 +77,11 @@ export async function swapPlayerNames(playerIds?: string[], mode: 'toggle' | 're
   for (const pl of targets as any[]) {
     const firstName = playerFirstName(pl), lastName = playerLastName(pl);
     if (!firstName || !lastName) continue;
-    const nameOrder = pl.nameOrder === "last-first" ? "first-last" : "last-first";
-    const name = nameOrder === "last-first" ? `${lastName} ${firstName}` : `${firstName} ${lastName}`;
-    await db.update(players).set({ firstName, lastName, nameOrder, name }).where(eq(players.id, pl.id));
+    const nameOrder = mode === 'reinterpret'
+      ? "last-first"
+      : (pl.nameOrder === "last-first" ? "last-first" : "first-last");
+    const name = nameOrder === "last-first" ? `${firstName} ${lastName}` : `${lastName} ${firstName}`;
+    await db.update(players).set({ firstName: lastName, lastName: firstName, nameOrder, name }).where(eq(players.id, pl.id));
     updated++;
   }
   return { success: true, updated, skipped: targets.length - updated };
