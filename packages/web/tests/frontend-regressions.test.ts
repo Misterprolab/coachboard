@@ -96,4 +96,14 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(layout).toContain('segments[0] === "reset-password"');
     expect(login).toContain("benvenuto, il recupero password");
   });
+
+  test("A9: registrazione ritenta se la rete/deploy taglia la richiesta", () => {
+    // 15/12/2026: "Errore di rete" in registrazione con codice non consumato.
+    expect(login).toContain("for (let attempt = 0; attempt < 3; attempt++)");
+    expect(login).toContain("res.status >= 502");
+    expect(login).toContain("result.networkFailed");
+    // Se la prima registrazione era riuscita ma la risposta si è persa,
+    // il ritentativo entra con le stesse credenziali.
+    expect(login).toContain('postJson("/api/auth/login", { email: body.email, password })');
+  });
 });
