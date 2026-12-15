@@ -66,6 +66,127 @@ function accentCss(header: PdfHeader): string {
 
 const escHtml = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const safeImgSrc = (v?: string | null) => { if(!v) return ""; if(v.trim().startsWith("<svg")) return escHtml(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(v)}`); return (/^data:image\//.test(v) || /^https:\/\//.test(v)) ? escHtml(v) : ""; };
+// ─── Note lunghissime: wrapping + paginazione esplicita ──────────────────────
+// Le note non devono MAI essere troncate: i box note usano min-height (mai
+// height fissa + overflow:hidden) e, quando il testo supera lo spazio della
+// prima pagina, viene spezzato a parole in pagine di continuazione A4.
+// Il wrapping è conservativo (caratteri/riga stimati con margine): se in
+// stampa una riga avvolge comunque di più, il box cresce invece di tagliare.
+export interface PdfNoteLine {
+  text: string;
+  firstOfParagraph: boolean;
+  endOfParagraph: boolean;
+}
+
+export function wrapPdfNoteLinesDetailed(text: string, charsPerLine: number): PdfNoteLine[] {
+  const limit = Math.max(10, Math.floor(charsPerLine) || 10);
+  const lines: PdfNoteLine[] = [];
+  for (const paragraph of String(text ?? "").split("\n")) {
+    const words = paragraph.split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      lines.push({ text: "", firstOfParagraph: true, endOfParagraph: true });
+      continue;
+    }
+    let current = "";
+    let first = true;
+    const push = (endOfParagraph: boolean) => {
+      lines.push({ text: current, firstOfParagraph: first, endOfParagraph });
+      first = false;
+      current = "";
+    };
+    for (const rawWord of words) {
+      // Parole lunghissime senza spazi: spezzate a forza, mai oltre il bordo.
+      const pieces: string[] = [];
+      for (let i = 0; i < rawWord.length; i += limit) pieces.push(rawWord.slice(i, i + limit));
+      for (const word of pieces) {
+        if (!current) current = word;
+        else if (current.length + 1 + word.length <= limit) current += ` ${word}`;
+        else { push(false); current = word; }
+      }
+    }
+    push(true);
+  }
+  return lines;
+}
+
+export function wrapPdfNoteLines(text: string, charsPerLine: number): string[] {
+  return wrapPdfNoteLinesDetailed(text, charsPerLine).map((l) => l.text);
+}
+
+/** Spezza le righe in chunk: primo chunk = spazio in prima pagina, poi pagine intere. */
+export function paginatePdfNoteLines<T>(lines: T[], firstPageLines: number, continuationLines: number): T[][] {
+  if (lines.length === 0) return [];
+  const first = Math.max(1, Math.floor(firstPageLines) || 1);
+  const cont = Math.max(1, Math.floor(continuationLines) || 1);
+  const chunks: T[][] = [lines.slice(0, first)];
+  for (let i = first; i < lines.length; i += cont) chunks.push(lines.slice(i, i + cont));
+  return chunks;
+}
+
+// Ricostruisce il testo di un chunk (paragrafi separati da <br/>): il browser
+// riavvolge naturalmente, i confini di pagina restano a parola intera.
+function noteChunkHtml(lines: PdfNoteLine[], esc: (s: string) => string): string {
+  const paragraphs: string[] = [];
+  let current = "";
+  for (const line of lines) {
+    if (line.text) current += (current ? " " : "") + esc(line.text);
+    if (line.endOfParagraph) { paragraphs.push(current); current = ""; }
+  }
+  if (current) paragraphs.push(current);
+  return paragraphs.join("<br/>");
+}
+
+// Documenti a flusso (seduta/convocazione): un testo lunghissimo in un unico
+// blocco verrebbe affettato dal canvas html2pdf anche a metà riga. Spezzato
+// in blocchi con break-inside:avoid, la paginazione sposta il blocco intero
+// alla pagina successiva. Testo normale = un solo blocco, markup invariato.
+function chunkedTextHtml(
+  text: string, className: string, charsPerLine: number, linesPerChunk: number,
+  opts: { prefix?: string; style?: string } = {}
+): string {
+  const lines = wrapPdfNoteLinesDetailed(text.trim(), charsPerLine);
+  const chunks = paginatePdfNoteLines(lines, linesPerChunk, linesPerChunk);
+  return chunks.map((chunk, i) =>
+    `<div class="${className}${chunks.length > 1 ? " pdf-text-chunk" : ""}"${opts.style && i === chunks.length - 1 ? ` style="${opts.style}"` : ""}>${i === 0 && opts.prefix ? escHtml(opts.prefix) : ""}${noteChunkHtml(chunk, escHtml)}</div>`
+  ).join("");
+}
+
+// Pagina di continuazione A4 per Comandi/Foglio Partita (larghezza utile
+// 718px come il fit-page): salto pagina esplicito, box rigato che riempie
+// la pagina e può crescere (min-height) senza mai tagliare testo.
+const PDF_CONT_CSS = `
+  .pdf-cont-page { width: 718px; min-height: 1040px; position: relative; page-break-before: always; break-before: page; }
+  .pdf-cont-kicker { font-size: 11px; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase; color: #888; }
+  .pdf-cont-title { font-size: 24px; font-weight: 900; color: #111; margin-top: 2px; overflow-wrap: anywhere; }
+  .pdf-cont-rule { border: none; border-top: 3px solid #D4AF37; margin: 10px 0 14px; }
+  .pdf-cont-section-title { background: #e8e8e8; color: #111; border: 1.5px solid #111; border-bottom: none; font-size: 13.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; padding: 5px 9px; }
+  .pdf-cont-notes-body { border: 1.5px solid #111; padding: 2px 10px; color: #111; overflow: visible; overflow-wrap: anywhere; }
+  .pdf-cont-foot { position: absolute; left: 0; right: 0; bottom: 8px; font-size: 9.5px; color: #888; text-align: right; }
+  .pdf-cont-foot .brand { color: #0E5A3C; font-weight: 800; }
+`;
+
+function continuationPagesHtml(opts: {
+  kicker: string;
+  title: string;
+  sectionTitle: string;
+  chunksHtml: string[];
+  chunkLineCounts: number[];
+  notesLinePx: number;
+  fontPx: number;
+  foot: string;
+}): string {
+  const esc = escHtml;
+  return opts.chunksHtml.map((chunkHtml, i) => `
+    <div class="pdf-cont-page">
+      <div class="pdf-cont-kicker">${esc(opts.kicker)}</div>
+      <div class="pdf-cont-title">${esc(opts.title)}</div>
+      <hr class="pdf-cont-rule" />
+      <div class="pdf-cont-section-title">${esc(opts.sectionTitle)}${opts.chunksHtml.length > 1 ? ` (${i + 1}/${opts.chunksHtml.length})` : ""}</div>
+      <div class="pdf-cont-notes-body" style="font-size:${opts.fontPx}px;line-height:${opts.notesLinePx}px;min-height:${Math.max(opts.chunkLineCounts[i] ?? 0, Math.floor(880 / opts.notesLinePx)) * opts.notesLinePx + 6}px;background:repeating-linear-gradient(to bottom, transparent 0, transparent ${opts.notesLinePx - 1}px, #c9c9c9 ${opts.notesLinePx - 1}px, #c9c9c9 ${opts.notesLinePx}px)">${chunkHtml}</div>
+      <div class="pdf-cont-foot">${esc(opts.foot)} · <span class="brand">MisterProLab</span> CoachBoard</div>
+    </div>`).join("");
+}
+
 function logoHtml(logoUrl?: string | null, teamName?: string) {
   if (!logoUrl || !safeImgSrc(logoUrl)) return `<div class="logo-placeholder">${escHtml((teamName ?? "").charAt(0).toUpperCase())}</div>`;
   return `<img src="${safeImgSrc(logoUrl)}" class="logo-img" alt="logo" />`;
@@ -140,7 +261,7 @@ const BASE_CSS = `
   .spec-table td { padding: 6px 10px; border-bottom: 1px solid #f0f0f0; font-size: 12px; vertical-align: middle; }
   .spec-table tr:last-child td { border-bottom: none; }
   .spec-label { font-weight: 700; color: #555; width: 35%; }
-  .spec-val { color: #1a1a1a; font-weight: 600; }
+  .spec-val { color: #1a1a1a; font-weight: 600; overflow-wrap: anywhere; }
   .spec-table tr:nth-child(even) td { background: #fafafa; }
 
   /* Rosa */
@@ -158,12 +279,13 @@ const BASE_CSS = `
   .rt-c { text-align: center; }
   .rt-tag { display: inline-block; font-size: 9px; font-weight: 800; letter-spacing: 0.3px; border: 1px solid #ddd; border-radius: 4px; padding: 1px 6px; }
   .rt-tag-sec { color: #777; background: #f5f5f5; border-color: #e2e2e2; font-weight: 700; }
-  .rt-notes { font-size: 10px; color: #777; font-style: italic; line-height: 1.35; }
+  .rt-notes { font-size: 10px; color: #777; font-style: italic; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
   .rt-dim { color: #bbb; }
   .rt-footer { margin-top: 10px; font-size: 10.5px; color: #666; text-align: right; }
 
   /* Note */
-  .notes-box { background: #f9f9f9; border-left: 3px solid #0E5A3C; border-radius: 0 6px 6px 0; padding: 8px 12px; margin-top: 10px; font-size: 12px; color: #444; line-height: 1.5; }
+  .notes-box { background: #f9f9f9; border-left: 3px solid #0E5A3C; border-radius: 0 6px 6px 0; padding: 8px 12px; margin-top: 10px; font-size: 12px; color: #444; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .pdf-text-chunk { page-break-inside: avoid; break-inside: avoid; }
   .notes-label { font-size: 10px; font-weight: 700; color: #888; text-transform: uppercase; margin-bottom: 4px; }
 
   /* Seduta */
@@ -171,11 +293,11 @@ const BASE_CSS = `
   .session-meta { display: flex; gap: 16px; margin-bottom: 12px; font-size: 12px; color: #666; }
   .ex-card { display: flex; gap: 10px; padding: 8px 10px; border: 1px solid #e8e8e8; border-radius: 8px; margin-bottom: 6px; }
   .ex-num-circle { width: 28px; height: 28px; border-radius: 14px; background: #0E5A3C20; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: #0E5A3C; flex-shrink: 0; }
-  .ex-name { font-size: 13px; font-weight: 700; margin-bottom: 3px; }
+  .ex-name { font-size: 13px; font-weight: 700; margin-bottom: 3px; overflow-wrap: anywhere; }
   .ex-cat { display: inline-block; font-size: 10px; font-weight: 700; border: 1px solid; border-radius: 5px; padding: 1px 7px; margin-bottom: 4px; }
   .ex-meta { font-size: 11px; color: #888; }
-  .ex-notes { font-size: 11px; color: #999; font-style: italic; margin-top: 2px; }
-  .ex-desc { font-size: 11.5px; color: #333; line-height: 1.45; margin-top: 4px; white-space: pre-wrap; }
+  .ex-notes { font-size: 11px; color: #999; font-style: italic; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ex-desc { font-size: 11.5px; color: #333; line-height: 1.45; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .ex-diagram { width: 150px; height: 110px; object-fit: contain; border: 1px solid #e5e5e5; border-radius: 8px; flex-shrink: 0; background: #f7faf8; }
   .ex-card { page-break-inside: avoid; }
   .total-bar { display: flex; align-items: center; gap: 8px; background: #f0f7f3; border: 1px solid #0E5A3C30; border-radius: 8px; padding: 10px 14px; margin-top: 10px; font-size: 13px; color: #555; }
@@ -308,10 +430,12 @@ export interface MatchLayout {
   specFontPx: number;
   specPadPx: number;
   notesLinePx: number;
-  notesLines: number;
+  notesLines: number; // righe del box note in PRIMA pagina
   notesBodyPx: number;
-  textLines: number;
-  estHeightPx: number;
+  textLines: number; // righe totali eventi+note (wrapping conservativo)
+  notesAvailLines: number; // righe note che stanno nel budget di prima pagina
+  notesOverflow: boolean; // true: il resto va in pagine di continuazione
+  estHeightPx: number; // altezza stimata della sola prima pagina
 }
 
 const MATCH_TIERS = [
@@ -324,18 +448,51 @@ const MATCH_TIERS = [
 // Altezza utile: FIT_H (1047px) meno margine di sicurezza.
 const MATCH_BUDGET_PX = 1000;
 
+// Righe eventi+note già avvolte (font note 13.5px su ~695px utili, stima
+// conservativa): la stessa lista guida layout, prima pagina e continuazioni,
+// così nessuna riga può perdersi tra stima e stampa.
+export interface MatchNoteLine extends PdfNoteLine { kind: "event" | "notes" }
+export function buildMatchNoteLines(match: MatchPdfData): MatchNoteLine[] {
+  const chars = Math.floor(695 / (13.5 * 0.56)); // 91
+  const lines: MatchNoteLine[] = [];
+  for (const e of (match.events ?? []).filter((x) => x.trim().length > 0))
+    for (const l of wrapPdfNoteLinesDetailed(e.trim(), chars)) lines.push({ ...l, kind: "event" });
+  const notesText = (match.notes ?? "").trim();
+  if (notesText)
+    for (const l of wrapPdfNoteLinesDetailed(notesText, chars)) lines.push({ ...l, kind: "notes" });
+  return lines;
+}
+
+function matchNoteChunkHtml(lines: MatchNoteLine[], esc: (v: string) => string): string {
+  let html = "";
+  let open = false;
+  lines.forEach((line, i) => {
+    const start = i === 0 || line.firstOfParagraph || lines[i - 1].kind !== line.kind;
+    if (start) {
+      if (open) html += "</div>";
+      open = true;
+      html += line.kind === "event" ? '<div class="fp-event-line">' : '<div class="fp-notes-text">';
+      const m = line.kind === "event" && line.firstOfParagraph
+        ? line.text.match(/^(\d{1,3}'(?:\+\d{1,2})?)\s+(.*)$/) : null;
+      html += m ? `<span class="fp-event-min">${esc(m[1])}</span> ${esc(m[2])}` : (esc(line.text) || "&nbsp;");
+    } else {
+      html += ` ${esc(line.text)}`;
+    }
+    if (line.endOfParagraph) { html += "</div>"; open = false; }
+  });
+  if (open) html += "</div>";
+  return html;
+}
+
 export function computeMatchLayout(match: MatchPdfData): MatchLayout {
   const surnameOf = (n: string) => n?.split(" ").pop() ?? "?";
-  const eventLines = (match.events ?? []).filter((e) => e.trim().length > 0);
-  const notesText = (match.notes ?? "").trim();
+  const textLines = buildMatchNoteLines(match).length;
 
   const estFor = (t: (typeof MATCH_TIERS)[number]) => {
     const pitchW = Math.round(t.pitchH * 260 / 360);
     const rightW = 718 - pitchW - 16;
     const starterRows = Math.max(1, Math.ceil(match.starters.length / 2));
-    // Struttura riga: nome (una riga, ellissi se lunghissimo) + ruolo/badge
     const textH = t.playerFontPx * 1.3 + 15;
-    // Panchina: larghezza stimata di ogni chip (numero + cognome)
     let benchH = 0;
     if (match.bench.length > 0) {
       const chipWs = match.bench.map((p) => 36 + surnameOf(p.name).length * t.chipFontPx * 0.62);
@@ -345,9 +502,8 @@ export function computeMatchLayout(match: MatchPdfData): MatchLayout {
         acc += w + 5;
       }
       const chipH = t.chipFontPx * 1.3 + 12;
-      benchH = 30 + rows * chipH + (rows - 1) * 5; // titolo sezione + chips
+      benchH = 30 + rows * chipH + (rows - 1) * 5;
     }
-    // Le righe titolari si distribuiscono sull'altezza del campo
     const rowsAvail = t.pitchH - 30 - benchH - (starterRows - 1) * 5;
     const playerRowMinH = Math.max(
       Math.round(textH + 8),
@@ -358,37 +514,44 @@ export function computeMatchLayout(match: MatchPdfData): MatchLayout {
 
     const headerH = 82;
     const metaH = 38;
-    const specRowH = t.specFontPx * 1.3 + 2 * t.specPadPx + 1;
-    const specH = 30 + 6 * specRowH;
+    // Specialisti: valori lunghi avvolgono su più righe, vanno conteggiati.
+    const specValues = [match.captain, match.viceCaptain, match.cornerTakers?.join(", "),
+      match.freekickTakers?.join(", "), match.penaltyTakers?.join(", "), match.wallPlayers?.join(", ")];
+    const specH = 30 + specValues.reduce((n, v) =>
+      n + Math.max(1, Math.ceil((v || "—").length / 52)) * (t.specFontPx * 1.3) + 2 * t.specPadPx + 1, 0);
     const notesTitleH = 30;
     const footH = 20;
     const gapsH = 34;
     const nonNotes = headerH + metaH + mainH + specH + notesTitleH + footH + gapsH;
-
-    // Righe di testo da stampare in Note/eventi (eventi + note del mister)
-    const noteChars = Math.max(60, Math.floor(690 / (13.5 * 0.55)));
-    let textLines = 0;
-    for (const e of eventLines) textLines += Math.max(1, Math.ceil(e.length / noteChars));
-    if (notesText) {
-      for (const p of notesText.split("\n")) textLines += Math.max(1, Math.ceil(p.length / noteChars));
-    }
-    // Corpo note allineato a righe intere: niente mezza riga in fondo
     const availLines = Math.floor((MATCH_BUDGET_PX - nonNotes - 6) / t.notesLinePx);
-    const notesLines = Math.max(Math.max(textLines, 4), availLines);
+    // 1 pagina se il testo sta nel budget: oltre, paginazione in continuazione.
+    const overflow = textLines > availLines;
+    const notesLines = overflow
+      ? Math.max(1, availLines)
+      : Math.max(Math.max(textLines, 4), availLines);
     const notesBodyPx = notesLines * t.notesLinePx + 6;
-    return { pitchW, playerRowMinH, textLines, notesLines, notesBodyPx, total: nonNotes + notesBodyPx };
+    return { pitchW, playerRowMinH, availLines, overflow, notesLines, notesBodyPx, total: nonNotes + notesBodyPx };
   };
 
-  for (let i = 0; i < MATCH_TIERS.length; i++) {
+  const toLayout = (i: number, e: ReturnType<typeof estFor>): MatchLayout => {
     const t = MATCH_TIERS[i];
-    const e = estFor(t);
-    if (e.total <= MATCH_BUDGET_PX + 6 || i === MATCH_TIERS.length - 1) {
-      return { tier: i, pitchW: e.pitchW, pitchH: t.pitchH, playerFontPx: t.playerFontPx, playerRowMinH: e.playerRowMinH, chipFontPx: t.chipFontPx, specFontPx: t.specFontPx, specPadPx: t.specPadPx, notesLinePx: t.notesLinePx, notesLines: e.notesLines, notesBodyPx: e.notesBodyPx, textLines: e.textLines, estHeightPx: Math.round(e.total) };
-    }
+    return { tier: i, pitchW: e.pitchW, pitchH: t.pitchH, playerFontPx: t.playerFontPx, playerRowMinH: e.playerRowMinH, chipFontPx: t.chipFontPx, specFontPx: t.specFontPx, specPadPx: t.specPadPx, notesLinePx: t.notesLinePx, notesLines: e.notesLines, notesBodyPx: e.notesBodyPx, textLines, notesAvailLines: e.availLines, notesOverflow: e.overflow, estHeightPx: Math.round(e.total) };
+  };
+
+  // Prima scelta: densità più leggibile che tiene TUTTO in una pagina.
+  for (let i = 0; i < MATCH_TIERS.length; i++) {
+    const e = estFor(MATCH_TIERS[i]);
+    if (!e.overflow && e.total <= MATCH_BUDGET_PX + 6) return toLayout(i, e);
   }
-  const t = MATCH_TIERS[MATCH_TIERS.length - 1];
-  const e = estFor(t);
-  return { tier: MATCH_TIERS.length - 1, pitchW: e.pitchW, pitchH: t.pitchH, playerFontPx: t.playerFontPx, playerRowMinH: e.playerRowMinH, chipFontPx: t.chipFontPx, specFontPx: t.specFontPx, specPadPx: t.specPadPx, notesLinePx: t.notesLinePx, notesLines: e.notesLines, notesBodyPx: e.notesBodyPx, textLines: e.textLines, estHeightPx: Math.round(e.total) };
+  // Note estreme: meglio 2+ pagine leggibili che una pagina tagliata/piccola.
+  // Torna alla densità più leggibile che lascia almeno 4 righe note in prima
+  // pagina; il resto va nelle pagine di continuazione.
+  for (let i = 0; i < MATCH_TIERS.length; i++) {
+    const e = estFor(MATCH_TIERS[i]);
+    if (e.availLines >= 4) return toLayout(i, e);
+  }
+  const last = MATCH_TIERS.length - 1;
+  return toLayout(last, estFor(MATCH_TIERS[last]));
 }
 
 export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): string {
@@ -430,21 +593,26 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
     ["🧱 Barriera", match.wallPlayers?.join(", ") || "—"],
   ];
 
-  // Note partita / eventi: eventi registrati e note del mister stampati,
-  // spazio residuo con righe per annotare a mano gol, cambi e cartellini.
-  const eventLines = (match.events ?? []).filter((e) => e.trim().length > 0);
-  const notesText = (match.notes ?? "").trim();
-  const eventHtml = eventLines.map((e) => {
-    const m = e.match(/^(\d{1,3}'(?:\+\d{1,2})?)\s+(.*)$/);
-    return m
-      ? `<div class="fp-event-line"><span class="fp-event-min">${esc(m[1])}</span> ${esc(m[2])}</div>`
-      : `<div class="fp-event-line">${esc(e)}</div>`;
-  }).join("");
-  const notesTextHtml = notesText
-    ? `<div class="fp-notes-text">${esc(notesText).replace(/\n/g, "<br/>")}</div>`
-    : "";
+  // Note partita / eventi: eventi e note stampati, spazio residuo con righe
+  // a mano. Se il testo è estremo, la prima pagina ne ospita quante righe
+  // stanno nel budget e il resto continua in pagine A4 dedicate: mai tagliato.
+  const noteLines = buildMatchNoteLines(match);
+  const noteChunks = L.notesOverflow
+    ? paginatePdfNoteLines(noteLines, L.notesLines, Math.floor(880 / L.notesLinePx))
+    : [noteLines];
+  const notesFirstHtml = matchNoteChunkHtml(noteChunks[0] ?? [], esc);
+  const notesContHtml = noteChunks.length > 1 ? continuationPagesHtml({
+    kicker: "Foglio Partita",
+    title: `vs ${match.opponent}`,
+    sectionTitle: "Note partita / eventi (continua)",
+    chunksHtml: noteChunks.slice(1).map((c) => matchNoteChunkHtml(c, esc)),
+    chunkLineCounts: noteChunks.slice(1).map((c) => c.length),
+    notesLinePx: L.notesLinePx,
+    fontPx: 13.5,
+    foot: "Foglio Partita",
+  }) : "";
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Foglio Partita</title><style>${BASE_CSS}${FIT_PAGE_CSS}${accentCss(header)}
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Foglio Partita</title><style>${BASE_CSS}${FIT_PAGE_CSS}${PDF_CONT_CSS}${accentCss(header)}
   /* Foglio Partita: pagina piena, stile neutro coerente con i Comandi —
      campo grande, righe leggibili da panchina, eventi/note in fondo. */
   body { color:#111; }
@@ -479,12 +647,12 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
   .fp-spec-label { font-weight:800; color:#333; width:32%; text-transform:uppercase; font-size:12px !important; letter-spacing:0.3px; }
   .fp-spec-val { color:#111; font-weight:700; }
   .fp-spec-table tr:nth-child(even) td { background:#fafafa; }
-  .fp-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:13.5px; line-height:${L.notesLinePx}px; color:#111; height:${L.notesBodyPx}px; overflow:hidden; background:repeating-linear-gradient(to bottom, transparent 0, transparent ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx}px); }
+  .fp-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:13.5px; line-height:${L.notesLinePx}px; color:#111; min-height:${L.notesBodyPx}px; overflow:visible; overflow-wrap:anywhere; background:repeating-linear-gradient(to bottom, transparent 0, transparent ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx}px); }
   .fp-event-min { font-weight:900; color:#0E5A3C; }
   .fp-foot { margin-top:6px; font-size:9.5px; color:#888; text-align:right; }
   .fp-foot .brand { color:#0E5A3C; font-weight:800; }
   </style></head><body>
-    <div id="fitwrap"><div id="fitpage">
+    <div id="fitwrap"${notesContHtml ? ' style="height:auto;overflow:visible"' : ""}><div id="fitpage">
     <div class="fp-header">
       <div class="fp-header-left">
         <div class="fp-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
@@ -523,9 +691,10 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
     </table>
 
     <div class="fp-section-title" style="margin-top:12px">Note partita / eventi</div>
-    <div class="fp-notes-body">${eventHtml}${notesTextHtml}</div>
+    <div class="fp-notes-body">${notesFirstHtml}</div>
     <div class="fp-foot">Foglio Partita · <span class="brand">MisterProLab</span> CoachBoard</div>
     </div></div>
+    ${notesContHtml}
     ${FIT_PAGE_SCRIPT}
   </body></html>`;
 
@@ -562,14 +731,14 @@ export function exportSessionPdf(header: PdfHeader, session: SessionPdfData) {
   const exercisesHtml = session.exercises
     .sort((a, b) => a.order - b.order)
     .map((ex, i) => `
-      <div class="ex-card">
+      <div class="ex-card"${(ex.description?.length ?? 0) + (ex.notes?.length ?? 0) > 1800 ? ' style="page-break-inside:auto;break-inside:auto"' : ""}>
         <div class="ex-num-circle">${i + 1}</div>
         <div style="flex:1">
           <div class="ex-name">${escHtml(ex.name)}</div>
           <span class="ex-cat" style="color:${/^#[0-9a-fA-F]{6}$/.test(ex.categoryColor||"")?ex.categoryColor:"#555"};border-color:${/^#[0-9a-fA-F]{6}$/.test(ex.categoryColor||"")?ex.categoryColor:"#555"}">${escHtml(ex.categoryLabel)}</span>
           <div class="ex-meta">${ex.duration} min${ex.players ? ` · ${ex.players} giocatori` : ""}${ex.intensity ? ` · intensità ${escHtml(ex.intensity)}` : ""}${ex.materials ? ` · ${escHtml(ex.materials)}` : ""}</div>
-          ${ex.description ? `<div class="ex-desc">${escHtml(ex.description)}</div>` : ""}
-          ${ex.notes ? `<div class="ex-notes">Nota seduta: ${escHtml(ex.notes)}</div>` : ""}
+          ${ex.description ? chunkedTextHtml(ex.description, "ex-desc", 80, 14) : ""}
+          ${ex.notes ? chunkedTextHtml(ex.notes, "ex-notes", 80, 14, { prefix: "Nota seduta: " }) : ""}
         </div>
         ${ex.diagramImage ? `<img src="${safeImgSrc(ex.diagramImage)}" class="ex-diagram" alt="diagramma" />` : ""}
       </div>`).join("");
@@ -582,7 +751,7 @@ export function exportSessionPdf(header: PdfHeader, session: SessionPdfData) {
       <span>${session.duration} min</span>
       <span>${session.exercises.length} esercizi</span>
     </div>
-    ${session.notes ? `<div class="notes-box" style="margin-bottom:12px">${escHtml(session.notes)}</div>` : ""}
+    ${session.notes ? chunkedTextHtml(session.notes, "notes-box", 102, 20, { style: "margin-bottom:12px" }) : ""}
     <div class="section-label">Programma</div>
     ${exercisesHtml}
     <div class="total-bar">Durata totale: <strong>${session.duration} min</strong></div>
@@ -619,9 +788,12 @@ export interface ComandiLayout {
   labelFontPx: number;
   sectionTitlePx: number;
   notesLinePx: number;
-  notesLines: number;
+  notesLines: number; // righe del box note in PRIMA pagina
   notesBodyPx: number;
-  estHeightPx: number;
+  textLines: number; // righe totali delle note (wrapping conservativo)
+  notesAvailLines: number;
+  notesOverflow: boolean; // true: il resto va in pagine di continuazione
+  estHeightPx: number; // altezza stimata della sola prima pagina
 }
 
 const COMANDI_TIERS = [
@@ -636,17 +808,20 @@ const COMANDI_BUDGET_PX = 1000;
 
 export function computeComandiLayout(data: ComandiPdfData): ComandiLayout {
   const notesText = (data.matchNotes ?? "").trim();
-  // Righe di testo note: ~95 caratteri/riga a 14.5px su ~695px utili.
-  const textLines = notesText
-    ? notesText.split("\n").reduce((n, p) => n + Math.max(1, Math.ceil(p.length / 95)), 0)
-    : 0;
+  // Caratteri/riga conservativi per densità (box ~695px utili): la stima
+  // vecchia (95 fissi) a 14.5px sottostimava le righe e tagliava il fondo.
+  const charsFor = (t: (typeof COMANDI_TIERS)[number]) => Math.floor(695 / (t.fontPx * 0.56));
+  const textLinesFor = (t: (typeof COMANDI_TIERS)[number]) =>
+    notesText ? wrapPdfNoteLines(notesText, charsFor(t)).length : 0;
 
   const estFor = (t: (typeof COMANDI_TIERS)[number]) => {
     const rowH = (r: ComandiPdfData["sections"][number]["rows"][number]) => {
       const labelLines = Math.max(1, Math.ceil((r.label || "").length / 20));
       const valLines = Math.max(1, Math.ceil((r.players || "").length / 24));
       const lines = Math.max(labelLines, valLines);
-      return lines * t.fontPx * 1.25 + 2 * t.rowPadPx + 1 + (r.note ? 15 : 0);
+      // Nota di riga lunga: avvolge su più righe, va conteggiata tutta.
+      const noteH = r.note ? Math.max(15, Math.ceil(r.note.length / 26) * 14 + 2) : 0;
+      return lines * t.fontPx * 1.25 + 2 * t.rowPadPx + 1 + noteH;
     };
     const sectionH = (sec: ComandiPdfData["sections"][number]) =>
       t.sectionTitlePx * 1.25 + 12 + 24 + sec.rows.reduce((n, r) => n + rowH(r), 0) + 8;
@@ -657,12 +832,23 @@ export function computeComandiLayout(data: ComandiPdfData): ComandiLayout {
     const notesTitleH = t.sectionTitlePx * 1.25 + 12;
     const footH = 22;
     const base = titleRowH + headGridH + Math.max(leftH, rightH) + notesTitleH + footH;
-    const lines = notesText
-      ? Math.max(textLines, 3)
-      : Math.max(3, Math.min(6, Math.floor((COMANDI_BUDGET_PX - base - 6) / t.notesLinePx)));
+    const availLines = Math.floor((COMANDI_BUDGET_PX - base - 6) / t.notesLinePx);
+    const textLines = textLinesFor(t);
+    const overflow = !!notesText && textLines > availLines;
+    const lines = !notesText
+      ? Math.max(3, Math.min(6, availLines))
+      : overflow
+        ? Math.max(1, availLines)
+        : Math.max(textLines, 3);
     const notesBodyPx = lines * t.notesLinePx + 6;
-    return { lines, notesBodyPx, total: base + notesBodyPx };
+    return { lines, textLines, availLines, overflow, notesBodyPx, total: base + notesBodyPx };
   };
+
+  const toLayout = (i: number, e: ReturnType<typeof estFor>): ComandiLayout => ({
+    tier: i, ...COMANDI_TIERS[i], notesLines: e.lines, notesBodyPx: e.notesBodyPx,
+    textLines: e.textLines, notesAvailLines: e.availLines, notesOverflow: e.overflow,
+    estHeightPx: Math.round(e.total),
+  });
 
   // Note vuote: puntiamo a 5–6 righe da scrivere a mano; se la densità
   // massima ne lascia solo 3, scendiamo di un gradino (testo appena più
@@ -670,25 +856,26 @@ export function computeComandiLayout(data: ComandiPdfData): ComandiLayout {
   if (!notesText) {
     let best: ComandiLayout | null = null;
     for (let i = 0; i < COMANDI_TIERS.length; i++) {
-      const t = COMANDI_TIERS[i];
-      const e = estFor(t);
-      const cand: ComandiLayout = { tier: i, ...t, notesLines: e.lines, notesBodyPx: e.notesBodyPx, estHeightPx: Math.round(e.total) };
-      if (e.total <= COMANDI_BUDGET_PX && e.lines >= 5) return cand;
-      if (!best || e.lines > best.notesLines) best = cand;
+      const cand = toLayout(i, estFor(COMANDI_TIERS[i]));
+      if (cand.estHeightPx <= COMANDI_BUDGET_PX && cand.notesLines >= 5) return cand;
+      if (!best || cand.notesLines > best.notesLines) best = cand;
     }
     if (best) return best;
   }
 
+  // Prima scelta: una pagina sola, densità più leggibile che ci sta.
   for (let i = 0; i < COMANDI_TIERS.length; i++) {
-    const t = COMANDI_TIERS[i];
-    const e = estFor(t);
-    if (e.total <= COMANDI_BUDGET_PX || i === COMANDI_TIERS.length - 1) {
-      return { tier: i, ...t, notesLines: e.lines, notesBodyPx: e.notesBodyPx, estHeightPx: Math.round(e.total) };
-    }
+    const e = estFor(COMANDI_TIERS[i]);
+    if (!e.overflow && e.total <= COMANDI_BUDGET_PX) return toLayout(i, e);
   }
-  const t = COMANDI_TIERS[COMANDI_TIERS.length - 1];
-  const e = estFor(t);
-  return { tier: COMANDI_TIERS.length - 1, ...t, notesLines: e.lines, notesBodyPx: e.notesBodyPx, estHeightPx: Math.round(e.total) };
+  // Note estreme: 2+ pagine leggibili invece di una tagliata. Densità più
+  // leggibile che lascia almeno 3 righe note in prima pagina, resto a seguire.
+  for (let i = 0; i < COMANDI_TIERS.length; i++) {
+    const e = estFor(COMANDI_TIERS[i]);
+    if (e.availLines >= 3) return toLayout(i, e);
+  }
+  const last = COMANDI_TIERS.length - 1;
+  return toLayout(last, estFor(COMANDI_TIERS[last]));
 }
 
 export function buildComandiPdfHtml(header: PdfHeader, data: ComandiPdfData): string {
@@ -716,18 +903,35 @@ export function buildComandiPdfHtml(header: PdfHeader, data: ComandiPdfData): st
   const rightHtml = data.sections.filter((_, i) => i % 2 === 1).map((sec, j) => sectionHtml(sec, j * 2 + 2)).join("");
 
   // Note Partita: SEMPRE presenti. Con testo del mister lo stampano;
-  // vuote restano righe da compilare a mano in panchina.
+  // vuote restano righe da compilare a mano in panchina. Testo estremo:
+  // prima pagina fino a budget, resto in pagine di continuazione A4.
   const notesText = (data.matchNotes ?? "").trim();
+  const noteLines = notesText
+    ? wrapPdfNoteLinesDetailed(notesText, Math.floor(695 / (L.fontPx * 0.56)))
+    : [];
+  const noteChunks = L.notesOverflow
+    ? paginatePdfNoteLines(noteLines, L.notesLines, Math.floor(880 / L.notesLinePx))
+    : [noteLines];
   const notesHtml = `
     <div class="comandi-notes-section">
       <div class="comandi-section-title">${data.sections.length + 1}. Note partita</div>
-      <div class="comandi-notes-body">${notesText ? esc(notesText).replace(/\n/g, "<br/>") : ""}</div>
+      <div class="comandi-notes-body">${noteChunkHtml(noteChunks[0] ?? [], esc)}</div>
     </div>`;
+  const notesContHtml = noteChunks.length > 1 ? continuationPagesHtml({
+    kicker: "Comandi Partita",
+    title: `vs ${data.opponent}`,
+    sectionTitle: `${data.sections.length + 1}. Note partita (continua)`,
+    chunksHtml: noteChunks.slice(1).map((c) => noteChunkHtml(c, esc)),
+    chunkLineCounts: noteChunks.slice(1).map((c) => c.length),
+    notesLinePx: L.notesLinePx,
+    fontPx: L.fontPx,
+    foot: "Comandi Partita",
+  }) : "";
 
   const dateCell = `${esc(data.date)}${data.time ? ` · ${esc(data.time)}` : ""}${data.venue ? ` · Campo: ${esc(data.venue)}` : ""}`;
   const misterCell = `${data.coachName ? esc(data.coachName) : "—"}${data.formation ? ` · Modulo: ${esc(data.formation)}` : ""}`;
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}${accentCss(header)}
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Comandi Partita vs ${esc(data.opponent)}</title><style>${BASE_CSS}${FIT_PAGE_CSS}${PDF_CONT_CSS}${accentCss(header)}
   /* Comandi Partita: scheda da panchina ispirata al file del mister —
      compatta, due colonne, caratteri grandi; identità CoachBoard discreta
      (filetto oro sotto il titolo, marchio nel piè di pagina), stampabile
@@ -756,12 +960,12 @@ export function buildComandiPdfHtml(header: PdfHeader, data: ComandiPdfData): st
   .comandi-val { font-weight:800; color:#111; }
   .comandi-empty { color:#bbb; font-weight:500; }
   .comandi-note { font-size:11px; color:#555; font-style:italic; font-weight:500; margin-top:2px; }
-  .comandi-notes-section { margin-top:2px; page-break-inside:avoid; }
-  .comandi-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:${L.fontPx}px; line-height:${L.notesLinePx}px; color:#111; height:${L.notesBodyPx}px; overflow:hidden; background:repeating-linear-gradient(to bottom, transparent 0, transparent ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx}px); }
+  .comandi-notes-section { margin-top:2px; }
+  .comandi-notes-body { border:1.5px solid #111; padding:2px 10px; font-size:${L.fontPx}px; line-height:${L.notesLinePx}px; color:#111; min-height:${L.notesBodyPx}px; overflow:visible; overflow-wrap:anywhere; background:repeating-linear-gradient(to bottom, transparent 0, transparent ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx - 1}px, #c9c9c9 ${L.notesLinePx}px); }
   .comandi-foot { margin-top:6px; font-size:9.5px; color:#888; text-align:right; }
   .comandi-foot .brand { color:#0E5A3C; font-weight:800; }
   </style></head><body>
-    <div id="fitwrap"><div id="fitpage">
+    <div id="fitwrap"${notesContHtml ? ' style="height:auto;overflow:visible"' : ""}><div id="fitpage">
     <div class="comandi-title-row">
       <div class="comandi-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
       <div class="comandi-title">Comandi Partita</div>
@@ -785,6 +989,7 @@ export function buildComandiPdfHtml(header: PdfHeader, data: ComandiPdfData): st
     ${notesHtml}
     <div class="comandi-foot">Comandi Partita · <span class="brand">MisterProLab</span> CoachBoard</div>
     </div></div>
+    ${notesContHtml}
     ${FIT_PAGE_SCRIPT}
   </body></html>`;
 
@@ -838,7 +1043,7 @@ export function exportConvocationPdf(header: PdfHeader, data: ConvocationPdfData
     </div>` : ""}
     <div class="section-label">Convocati (${data.players.length})</div>
     <div class="players-grid">${playersHtml}</div>
-    ${data.notes ? `<div class="notes-label">Note</div><div class="notes-box">${escHtml(data.notes)}</div>` : ""}
+    ${data.notes ? `<div class="notes-label">Note</div>${chunkedTextHtml(data.notes, "notes-box", 102, 20)}` : ""}
   </body></html>`;
 
   _printHtml(html, `Convocazione vs ${data.opponent}`);
@@ -877,6 +1082,12 @@ const FIT_PAGE_SCRIPT = `<script>
         el.style.transform = 'scale(' + s + ')';
         if (el.scrollHeight * s <= MAX_H) return;
       }
+      // Contenuto estremo (es. note lunghissime): mai tagliare nel fitwrap.
+      // Torna a dimensione piena e lascia fluire su più pagine A4.
+      el.style.transform = 'none';
+      el.style.width = MAX_W + 'px';
+      var wrap = document.getElementById('fitwrap');
+      if (wrap) { wrap.style.height = 'auto'; wrap.style.overflow = 'visible'; }
     }
     fit();
     window.addEventListener('load', fit);
@@ -1098,7 +1309,7 @@ export function buildSchemePitchSvg(scheme: SchemePdfData, W = 640): string {
 const SCHEME_PAGE_CSS = `
   @page { size: A4 portrait; margin: 10mm; }
   body { padding: 0; color: #111; }
-  .scheme-page { width: 718px; height: 1040px; padding: 30px 36px 44px; position: relative; overflow: hidden; background: #fff; }
+  .scheme-page { width: 718px; min-height: 1040px; padding: 30px 36px 44px; position: relative; overflow: visible; background: #fff; }
   .scheme-page:not(:last-child) { page-break-after: always; break-after: page; }
   .scheme-head { display: flex; align-items: center; justify-content: space-between; }
   .scheme-head-left { display: flex; align-items: center; gap: 14px; }
@@ -1117,7 +1328,7 @@ const SCHEME_PAGE_CSS = `
   .scheme-legend .lg-arrow { color: #e05252; font-weight: 900; }
   .scheme-legend .lg-line { color: #b7950b; font-weight: 900; }
   .scheme-notes-title { background: #e8e8e8; color: #111; border: 1.5px solid #111; border-bottom: none; font-size: 13.5px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px; padding: 5px 9px; margin-top: 14px; }
-  .scheme-notes-body { border: 1.5px solid #111; padding: 2px 10px; font-size: 14.5px; line-height: 27px; color: #111; overflow: hidden; background: repeating-linear-gradient(to bottom, transparent 0, transparent 26px, #c9c9c9 26px, #c9c9c9 27px); }
+  .scheme-notes-body { border: 1.5px solid #111; padding: 2px 10px; font-size: 14.5px; line-height: 27px; color: #111; overflow: visible; overflow-wrap: anywhere; background: repeating-linear-gradient(to bottom, transparent 0, transparent 26px, #c9c9c9 26px, #c9c9c9 27px); }
   .scheme-foot { position: absolute; left: 36px; right: 36px; bottom: 16px; display: flex; justify-content: space-between; font-size: 10px; color: #888; }
   .scheme-foot .brand { color: #0E5A3C; font-weight: 800; }
   /* Copertina Libro schemi: minimal e neutra (bianco, stampabile).
@@ -1145,29 +1356,58 @@ const SCHEME_PAGE_CSS = `
   @media print { body { padding: 0; } .close-bar { display: none; } }
 `;
 
+// Note schema: in prima pagina stanno al massimo 10 righe (il diagramma si
+// riduce di conseguenza); oltre, pagine di continuazione da 28 righe.
+// Prima il cap a 10 righe + overflow:hidden tagliava tutto il resto.
+export interface SchemeNotesLayout {
+  wrappedLines: number;
+  firstPageBoxLines: number; // righe del box in prima pagina (min 4, vuote 5)
+  continuationPages: number;
+  pitchW: number;
+  notesBodyPx: number;
+}
+const SCHEME_NOTES_FIRST_MAX = 10;
+const SCHEME_NOTES_CONT_LINES = 28;
+export function computeSchemeNotesLayout(scheme: SchemePdfData): SchemeNotesLayout {
+  const notesText = (scheme.notes ?? "").trim();
+  const ratio = SCHEME_RATIO[scheme.fieldType] ?? 1.55;
+  const wrappedLines = notesText
+    ? wrapPdfNoteLines(notesText, Math.floor(623 / (14.5 * 0.56))).length // 76 car/riga
+    : 0;
+  const firstPageBoxLines = notesText
+    ? Math.min(SCHEME_NOTES_FIRST_MAX, Math.max(4, wrappedLines))
+    : 5;
+  const notesBodyPx = firstPageBoxLines * 27 + 6;
+  const pitchMaxH = 1040 - 30 - 44 - 86 - 104 - 30 - 14 - (32 + notesBodyPx);
+  // Niente pavimento a 300px: con 9-10 righe note il campo si riduce un po'
+  // ma resta intero in pagina invece di spingere le note fuori (taglio).
+  const pitchW = Math.max(240, Math.min(646, Math.floor(pitchMaxH / ratio)));
+  const continuationPages = Math.ceil(
+    Math.max(0, wrappedLines - SCHEME_NOTES_FIRST_MAX) / SCHEME_NOTES_CONT_LINES
+  );
+  return { wrappedLines, firstPageBoxLines, continuationPages, pitchW, notesBodyPx };
+}
+export function countSchemePdfPages(scheme: SchemePdfData): number {
+  return 1 + computeSchemeNotesLayout(scheme).continuationPages;
+}
+
 function schemePageHtml(
   header: PdfHeader,
   scheme: SchemePdfData,
-  opts: { kicker: string; pageLabel?: string }
+  opts: { kicker: string; pageLabel?: string; contPageLabels?: string[] }
 ): string {
   const notesText = (scheme.notes ?? "").trim();
-  const ratio = SCHEME_RATIO[scheme.fieldType] ?? 1.55;
-  // Budget verticale: intestazione+titolo ~190px, legenda 30, note minime
-  // 4 righe (~140px con titolo), piede 44. Il diagramma prende il resto,
-  // mai oltre la larghezza utile (646px): sempre intero, mai tagliato.
-  const notesLines = notesText
-    ? Math.min(10, Math.max(4, notesText.split("\n").reduce((n, p) => n + Math.max(1, Math.ceil(p.length / 88)), 0)))
-    : 5;
-  const notesBodyPx = notesLines * 27 + 6;
-  const pitchMaxH = 1040 - 30 - 44 - 86 - 104 - 30 - 14 - (32 + notesBodyPx);
-  const pitchW = Math.max(300, Math.min(646, Math.floor(pitchMaxH / ratio)));
+  const layout = computeSchemeNotesLayout(scheme);
+  const noteLines = notesText
+    ? wrapPdfNoteLinesDetailed(notesText, Math.floor(623 / (14.5 * 0.56)))
+    : [];
+  const noteChunks = paginatePdfNoteLines(noteLines, SCHEME_NOTES_FIRST_MAX, SCHEME_NOTES_CONT_LINES);
   const badges = [
     scheme.formation && scheme.formation !== "—" ? `<span class="scheme-badge scheme-badge-form">${escHtml(scheme.formation)}</span>` : "",
     `<span class="scheme-badge">${SCHEME_FIELD_LABEL[scheme.fieldType] ?? "Campo"}</span>`,
     scheme.category ? `<span class="scheme-badge">${escHtml(scheme.category)}</span>` : "",
   ].join("");
-  return `
-  <div class="scheme-page">
+  const head = `
     <div class="scheme-head">
       <div class="scheme-head-left">
         <div class="scheme-logo-box">${logoHtml(header.logoUrl, header.teamName)}</div>
@@ -1180,24 +1420,47 @@ function schemePageHtml(
         <img src="https://app.misterprolab.it/logo.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
       </div>
     </div>
-    <hr class="scheme-gold-rule" />
+    <hr class="scheme-gold-rule" />`;
+  const foot = (label?: string) =>
+    `<div class="scheme-foot"><span>${escHtml(opts.kicker)} · <span class="brand">MisterProLab</span> CoachBoard</span><span>${escHtml(label ?? "")}</span></div>`;
+
+  const firstPage = `
+  <div class="scheme-page">
+    ${head}
     <div class="scheme-title">${escHtml(scheme.name || "Schema tattico")}</div>
     <div class="scheme-meta">${badges}</div>
-    <div class="scheme-pitch">${buildSchemePitchSvg(scheme, pitchW)}</div>
+    <div class="scheme-pitch">${buildSchemePitchSvg(scheme, layout.pitchW)}</div>
     <div class="scheme-legend">
       <span><span class="lg-arrow">━━▶</span> Freccia</span>
       <span><span class="lg-line">┅┅┅</span> Linea</span>
       <span>⚽ Pallone</span>
     </div>
     <div class="scheme-notes-title">Note</div>
-    <div class="scheme-notes-body" style="height:${notesBodyPx}px">${notesText ? escHtml(notesText).replace(/\n/g, "<br/>") : ""}</div>
-    <div class="scheme-foot"><span>${escHtml(opts.kicker)} · <span class="brand">MisterProLab</span> CoachBoard</span><span>${escHtml(opts.pageLabel ?? "")}</span></div>
+    <div class="scheme-notes-body" style="min-height:${layout.notesBodyPx}px">${noteChunkHtml(noteChunks[0] ?? [], escHtml)}</div>
+    ${foot(opts.pageLabel)}
   </div>`;
+
+  // Continuazioni: stessa pagina A4, solo note (box rigato a tutta pagina).
+  const contPages = noteChunks.slice(1).map((chunk, i) => `
+  <div class="scheme-page">
+    ${head}
+    <div class="scheme-title">${escHtml(scheme.name || "Schema tattico")} — Note (continua)</div>
+    <div class="scheme-notes-title">Note (continua)${noteChunks.length > 2 ? ` ${i + 1}/${noteChunks.length - 1}` : ""}</div>
+    <div class="scheme-notes-body" style="min-height:${SCHEME_NOTES_CONT_LINES * 27 + 6}px">${noteChunkHtml(chunk, escHtml)}</div>
+    ${foot(opts.contPageLabels?.[i])}
+  </div>`).join("");
+
+  return firstPage + contPages;
 }
 
 export function buildSchemePdfHtml(header: PdfHeader, scheme: SchemePdfData): string {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escHtml(scheme.name || "Schema tattico")}</title><style>${BASE_CSS}${SCHEME_PAGE_CSS}${accentCss(header)}</style></head><body data-pdf-pages="1">
-    ${schemePageHtml(header, scheme, { kicker: "Campo Tattico" })}
+  const totalPages = countSchemePdfPages(scheme);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escHtml(scheme.name || "Schema tattico")}</title><style>${BASE_CSS}${SCHEME_PAGE_CSS}${accentCss(header)}</style></head><body data-pdf-pages="${totalPages}">
+    ${schemePageHtml(header, scheme, {
+      kicker: "Campo Tattico",
+      pageLabel: totalPages > 1 ? `Pagina 1 di ${totalPages}` : undefined,
+      contPageLabels: Array.from({ length: totalPages - 1 }, (_, i) => `Pagina ${i + 2} di ${totalPages}`),
+    })}
   </body></html>`;
 }
 
@@ -1215,7 +1478,16 @@ const INDEX_ROWS_PER_PAGE = 20;
 export function buildSchemiBookPdfHtml(header: PdfHeader, schemes: SchemePdfData[], opts: SchemiBookOptions): string {
   const indexPages = Math.max(1, Math.ceil(schemes.length / INDEX_ROWS_PER_PAGE));
   const firstSchemePage = 1 + indexPages + 1; // copertina + indice/i + primo schema
-  const totalPages = firstSchemePage + schemes.length - 1;
+  // Ogni schema occupa 1 pagina + eventuali continuazioni delle note lunghe:
+  // indice e numeri di pagina devono tenerne conto.
+  const schemePageCounts = schemes.map((sc) => countSchemePdfPages(sc));
+  const schemeStartPages: number[] = [];
+  schemePageCounts.forEach((_, i) => {
+    schemeStartPages.push(i === 0 ? firstSchemePage : schemeStartPages[i - 1] + schemePageCounts[i - 1]);
+  });
+  const totalPages = schemes.length === 0
+    ? firstSchemePage - 1
+    : schemeStartPages[schemes.length - 1] + schemePageCounts[schemes.length - 1] - 1;
 
   const cover = `
   <div class="scheme-page book-cover">
@@ -1244,7 +1516,7 @@ export function buildSchemiBookPdfHtml(header: PdfHeader, schemes: SchemePdfData
           <span class="book-index-num">${i + 1}</span>
           <span class="book-index-name">${escHtml(sc.name || "Schema tattico")}</span>
           <span class="book-index-meta">${escHtml(meta)}</span>
-          <span class="book-index-page">${firstSchemePage + i}</span>
+          <span class="book-index-page">${schemeStartPages[i]}</span>
         </div>`;
       }).join("");
     return `
@@ -1268,7 +1540,11 @@ export function buildSchemiBookPdfHtml(header: PdfHeader, schemes: SchemePdfData
   const schemePages = schemes.map((sc, i) =>
     schemePageHtml(header, sc, {
       kicker: "Libro schemi",
-      pageLabel: `Pagina ${firstSchemePage + i} di ${totalPages}`,
+      pageLabel: `Pagina ${schemeStartPages[i]} di ${totalPages}`,
+      contPageLabels: Array.from(
+        { length: schemePageCounts[i] - 1 },
+        (_, j) => `Pagina ${schemeStartPages[i] + j + 1} di ${totalPages}`
+      ),
     })
   ).join("");
 
@@ -1424,7 +1700,11 @@ function _fitToOnePage(root: HTMLElement): number {
     if (wrap) wrap.style.width = `${w}px`;
     if (el.scrollHeight * s <= targetH) return w;
   }
-  return Math.floor(FIT_W / 0.3);
+  // Nemmeno a scala minima sta in una pagina: non rimpicciolire/tagliare,
+  // torna a larghezza piena e lascia che html2pdf pagini il contenuto.
+  el.style.width = `${FIT_W}px`;
+  if (wrap) wrap.style.width = `${FIT_W}px`;
+  return FIT_W;
 }
 
 async function _waitForImages(root: HTMLElement, timeoutMs = 3000) {
