@@ -1,4 +1,4 @@
-import { Slot, useRouter, useSegments } from "expo-router";
+import { Slot, useRouter, useSegments, useNavigationContainerRef } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -79,6 +79,29 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const [expiredDismissed, setExpiredDismissed] = useState(false);
   const routerRef = useRef(router);
   useEffect(() => { routerRef.current = router; }, [router]);
+  const navigationContainerRef = useNavigationContainerRef();
+
+  // Al primo avvio (root da sloggati, es. "Apri CoachBoard" dalla landing)
+  // il NavigationContainer può non essere ancora "ready" quando questo
+  // effect gira: router.replace in quel momento lancia "Attempted to
+  // navigate before mounting the Root Layout component" e l'ErrorBoundary
+  // mostra "Qualcosa è andato storto" finché non si ricarica. Aspettiamo
+  // la readiness (di solito pochi frame) invece di navigare alla cieca.
+  const replaceWhenReady = useCallback((href: string) => {
+    let cancelled = false;
+    let attempts = 0;
+    const attempt = () => {
+      if (cancelled) return;
+      if (navigationContainerRef.isReady()) {
+        routerRef.current.replace(href as any);
+        return;
+      }
+      attempts += 1;
+      if (attempts < 200) setTimeout(attempt, 50);
+    };
+    attempt();
+    return () => { cancelled = true; };
+  }, [navigationContainerRef]);
 
   // Check server-side: chiama /api/auth/me e verifica scadenza e cambio password obbligatorio
   const checkExpiry = useCallback(async () => {
@@ -89,8 +112,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     // (il server blocca le scritture) e vede la schermata di scadenza.
     if (!isStaffRole(getRole()) && expired) setExpired(true);
     else setExpired(false);
-    if (mustChange) routerRef.current.replace("/change-password" as any);
-  }, []);
+    if (mustChange) replaceWhenReady("/change-password");
+  }, [replaceWhenReady]);
 
   // Timer: ogni 5 minuti controlla server-side
   useEffect(() => {
@@ -108,20 +131,17 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const inPublicResetPage = segments[0] === "forgot-password";
 
     if (!loggedIn && !inLoginPage && !inPublicResetPage) {
-      router.replace("/login");
       setChecked(true);
-      return;
+      return replaceWhenReady("/login");
     } else if (loggedIn && inLoginPage) {
-      router.replace(mustChangePassword() ? ("/change-password" as any) : "/");
       setChecked(true);
-      return;
+      return replaceWhenReady(mustChangePassword() ? "/change-password" : "/");
     }
 
     // Password temporanea (reset admin): finché non viene cambiata, si resta sulla schermata di cambio
     if (loggedIn && mustChangePassword() && !inChangePasswordPage) {
-      router.replace("/change-password" as any);
       setChecked(true);
-      return;
+      return replaceWhenReady("/change-password");
     }
 
     // Check server-side in background: NON bloccare il render in attesa della
@@ -132,27 +152,38 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       checkSubscriptionServer().then(({ expired, mustChange }) => {
         if (!isStaffRole(getRole()) && expired) setExpired(true);
         else setExpired(false);
-        if (mustChange && !inChangePasswordPage) router.replace("/change-password" as any);
+        if (mustChange && !inChangePasswordPage) replaceWhenReady("/change-password");
       });
       return;
     }
 
     setChecked(true);
-  }, [segments]);
+  }, [segments, replaceWhenReady]);
 
-  if (!checked) return (
-    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#f4f6f8" }}>
-      <ActivityIndicator color="#1a8a4a" size="large" />
-    </View>
-  );
-  if (expired && !expiredDismissed && isLoggedIn() && segments[0] !== "login") {
-    return <SubscriptionExpiredScreen onContinue={() => setExpiredDismissed(true)} />;
-  }
+  // Lo Slot (children) deve restare SEMPRE montato, anche durante il check
+  // auth e con abbonamento scaduto: Expo Router vieta router.replace prima
+  // che il Root Layout abbia montato il navigatore ("Attempted to navigate
+  // before mounting the Root Layout component"). Prima, aprendo la root da
+  // sloggati (es. "Apri CoachBoard" dalla landing), l'effect qui sopra
+  // chiamava replace("/login") mentre al posto dello Slot c'era solo lo
+  // spinner: ErrorBoundary "Qualcosa è andato storto" finché non si
+  // ricaricava. Ora spinner e schermata di scadenza sono overlay opachi
+  // sopra le schermate, che restano montate ma invisibili e non toccabili.
   return (
-    <>
+    <View style={{ flex: 1 }}>
       {children}
       <TutorialHost segments={segments} />
-    </>
+      {expired && !expiredDismissed && isLoggedIn() && segments[0] !== "login" && (
+        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 10, elevation: 10 }}>
+          <SubscriptionExpiredScreen onContinue={() => setExpiredDismissed(true)} />
+        </View>
+      )}
+      {!checked && (
+        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 20, elevation: 20, justifyContent: "center", alignItems: "center", backgroundColor: "#f4f6f8" }}>
+          <ActivityIndicator color="#1a8a4a" size="large" />
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -228,14 +259,10 @@ function AppWithDb() {
     loadTheme();
   }, []);
 
-  if (!dbReady) {
-    return (
-      <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#0d1f13" }}>
-        <ActivityIndicator color="#2ecc71" size="large" />
-      </View>
-    );
-  }
-
+  // Niente early-return con spinner: lo Slot deve esistere dal primo render
+  // del Root Layout, altrimenti il NavigationContainer non diventa "ready"
+  // e il primo redirect (login da sloggati) esplode nell'ErrorBoundary.
+  // L'attesa DB è un overlay opaco sopra le schermate già montate.
   return (
     <AuthGate>
       <View style={{ flex: 1 }}>
@@ -254,6 +281,11 @@ function AppWithDb() {
         <OfflineBanner />
         <Slot />
         <ToastHost />
+        {!dbReady && (
+          <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 30, elevation: 30, justifyContent: "center", alignItems: "center", backgroundColor: "#0d1f13" }}>
+            <ActivityIndicator color="#2ecc71" size="large" />
+          </View>
+        )}
       </View>
     </AuthGate>
   );
