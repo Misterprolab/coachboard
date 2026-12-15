@@ -180,13 +180,15 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
   };
   // GET/PUT/DELETE sono idempotenti: un ritentativo automatico è sicuro.
   // POST no (potrebbe duplicare un inserimento): nessun ritentativo cieco.
-  const maxAttempts = method === "POST" ? 1 : 3;
+  const maxAttempts = 3;
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetchWithTimeout(url, init);
       if (res.status === 401) {
+        // Deploy/restart transitori possono dare un 401 isolato: riprova prima del logout.
+        if (attempt < 3) { await sleep(2000 * attempt); continue; }
         handleUnauthorized();
         throw new ApiError("Sessione scaduta. Accedi di nuovo.", 401);
       }
