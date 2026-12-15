@@ -8,7 +8,7 @@ import { useRouter } from "expo-router";
 import { setAuth } from "../lib/authStore";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "../lib/themeStore";
-import { BookOpen, Users, CalendarBlank, SoccerBall, Crosshair } from "phosphor-react-native";
+import { BookOpen, Users, CalendarBlank, SoccerBall, Crosshair, Eye, EyeSlash } from "phosphor-react-native";
 
 type Mode = "login" | "register";
 
@@ -54,6 +54,7 @@ export default function LoginScreen() {
   const [mode, setMode] = useState<Mode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,6 +63,7 @@ export default function LoginScreen() {
 
   const goToAuth = (m: Mode) => {
     setMode(m);
+    setShowPassword(false);
     setError(null);
     scrollRef.current?.scrollTo({ y: Math.max(authY.current - 16, 0), animated: true });
   };
@@ -122,7 +124,7 @@ export default function LoginScreen() {
       } else {
         router.replace(dest as any);
       }
-    } catch (e: any) {
+    } catch {
       setError("Errore di rete. Riprova.");
     } finally {
       setLoading(false);
@@ -222,13 +224,13 @@ export default function LoginScreen() {
           <View style={styles.tabs}>
             <TouchableOpacity
               style={[styles.tab, mode === "login" && styles.tabActive]}
-              onPress={() => { setMode("login"); setError(null); }}
+              onPress={() => { setMode("login"); setShowPassword(false); setError(null); }}
             >
               <Text style={[styles.tabText, mode === "login" && styles.tabTextActive]}>Accedi</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.tab, mode === "register" && styles.tabActive]}
-              onPress={() => { setMode("register"); setError(null); }}
+              onPress={() => { setMode("register"); setShowPassword(false); setError(null); }}
             >
               <Text style={[styles.tabText, mode === "register" && styles.tabTextActive]}>Registrati con codice invito</Text>
             </TouchableOpacity>
@@ -252,15 +254,32 @@ export default function LoginScreen() {
             )}
 
             <Text style={styles.label}>Password</Text>
-            <TextInput
-              style={styles.input}
-              value={password}
-              onChangeText={setPassword}
-              placeholder={mode === "register" ? "Min. 8 caratteri" : "Password"}
-              placeholderTextColor="#4a5e4f"
-              secureTextEntry
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-            />
+            <View style={styles.passwordField}>
+              <TextInput
+                style={styles.passwordInput}
+                value={password}
+                onChangeText={setPassword}
+                placeholder={mode === "register" ? "Min. 8 caratteri" : "Password"}
+                placeholderTextColor="#4a5e4f"
+                secureTextEntry={!showPassword}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                textContentType={mode === "login" ? "password" : "newPassword"}
+              />
+              <TouchableOpacity
+                style={styles.passwordToggle}
+                onPress={() => setShowPassword((visible) => !visible)}
+                accessibilityRole="button"
+                accessibilityLabel={showPassword ? "Nascondi password" : "Mostra password"}
+                accessibilityState={{ selected: showPassword }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                {showPassword ? (
+                  <EyeSlash color="#9fc7a6" size={22} weight="bold" />
+                ) : (
+                  <Eye color="#9fc7a6" size={22} weight="bold" />
+                )}
+              </TouchableOpacity>
+            </View>
 
             {mode === "login" && (
               <TouchableOpacity
@@ -571,6 +590,30 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     color: "#e8f5e9",
     fontSize: 15,
+  },
+  passwordField: {
+    position: "relative",
+    justifyContent: "center",
+  },
+  passwordInput: {
+    backgroundColor: "#0d1f13",
+    borderWidth: 1,
+    borderColor: "#1e4029",
+    borderRadius: 8,
+    paddingLeft: 14,
+    paddingRight: 52,
+    paddingVertical: 12,
+    color: "#e8f5e9",
+    fontSize: 15,
+  },
+  passwordToggle: {
+    position: "absolute",
+    right: 4,
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1,
   },
   forgotBtn: {
     alignSelf: "flex-end",
