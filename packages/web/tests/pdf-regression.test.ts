@@ -330,15 +330,36 @@ describe("template export PDF", () => {
     expect(htmlEvents).toContain("Occhio alle ripartenze sul lato debole.");
   });
 
-  test("Convocazione: elenco convocati con numeri", async () => {
-    const html = await capture(() =>
-      pdf.exportConvocationPdf(header, {
-        opponent: "Romagnano", date: "12 dic 2026",
-        players: [{ name: "Rocchi", role: "difensore", number: 3 }],
-      } as any)
-    );
-    expect(html).toContain("Rocchi");
+  test("Convocazione: ordine alfabetico per cognome, senza numeri di maglia", async () => {
+    // Numeri già assegnati in formazione: in convocazione non devono comparire
+    // né decidere l'ordine (alfabetico per cognome, poi nome).
+    const html = pdf.buildConvocationPdfHtml(header, {
+      opponent: "Romagnano", date: "2026-12-12", homeAway: "home",
+      players: [
+        { name: "Alberto Rocchi", firstName: "Alberto", lastName: "Rocchi", role: "centrocampista", number: 4 },
+        { name: "Zedda Luca", firstName: "Luca", lastName: "Zedda", nameOrder: "last-first", role: "attaccante", number: 9 },
+        { name: "Marco Bianchi", firstName: "Marco", lastName: "Bianchi", role: "difensore", number: 2 },
+        { name: "Andrea Bianchi", firstName: "Andrea", lastName: "Bianchi", role: "portiere", number: 1 },
+      ],
+    } as any);
     expect(html).toContain("Romagnano");
+    const order = ["Andrea Bianchi", "Marco Bianchi", "Alberto Rocchi", "Zedda Luca"]
+      .map((n) => html.indexOf(n));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).not.toContain('class="player-num"');
+    expect(html).not.toContain(">4<");
+    expect(html).not.toContain(">9<");
+    expect(html).not.toContain(">2<");
+    expect(html).not.toContain(">1<");
+    // Il foglio partita invece conserva i numeri di maglia.
+    const matchHtml = pdf.buildMatchPdfHtml(header as any, {
+      opponent: "Romagnano", date: "2026-12-12", homeAway: "home", formation: "4-3-3",
+      starters: [{ name: "Alberto Rocchi", firstName: "Alberto", lastName: "Rocchi", number: 4, role: "centrocampista", posRole: "CC" }],
+      bench: [{ name: "Luca Zedda", firstName: "Luca", lastName: "Zedda", number: 9, role: "attaccante" }],
+    } as any);
+    expect(matchHtml).toContain('class="fp-player-num"');
+    expect(matchHtml).toContain(">4<");
   });
 
   test("Seduta: esercitazioni e durata", async () => {
