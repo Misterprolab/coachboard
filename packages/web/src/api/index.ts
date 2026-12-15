@@ -854,17 +854,6 @@ async function runMigrations() {
     try { await db.$client.execute(sql); } catch (_) {}
   }
 
-  // Recupero superadmin one-time (15 dic 2026): account proprietario senza
-  // email reale, credenziali perse. Solo hash, cambio obbligatorio al primo
-  // accesso, sessioni vecchie revocate. Marker nel DB: mai riapplicato.
-  try {
-    await db.$client.execute(`CREATE TABLE IF NOT EXISTS one_time_recoveries (id TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)`);
-    const done = await db.$client.execute({ sql: `SELECT id FROM one_time_recoveries WHERE id = ?`, args: ['superadmin-recovery-20261215-ec6a58c58763'] });
-    if (!done.rows?.length) {
-      await db.$client.execute({ sql: `UPDATE users SET password_hash = ?, must_change_password = 1, plain_password = NULL, token_version = COALESCE(token_version,0)+1 WHERE id = 'system-admin' AND role = 'superadmin'`, args: ['$argon2id$v=19$m=65536,t=2,p=1$2bkQYl2D5XBz5V4cUG4zGhm3CVAgRQwGwoCSnEG+R1Y$DvOU6wK3RvD99LG/ITEKGjFrN09zVngq1Lwf+x4clf4'] });
-      await db.$client.execute({ sql: `INSERT OR IGNORE INTO one_time_recoveries (id, applied_at) VALUES (?, ?)`, args: ['superadmin-recovery-20261215-ec6a58c58763', Date.now()] });
-    }
-  } catch (_) { /* recupero one-time: riprovato al prossimo avvio se fallisce */ }
   try {
     const sa = getAdminEmails()[0];
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
