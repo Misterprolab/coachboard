@@ -186,8 +186,21 @@ export default function ComandiSection({
   const byId = useMemo(() => new Map(convoked.map((p) => [p.id, p])), [convoked]);
   const progress = comandiProgress(displayStructure, data);
   const isEmpty = progress.filled === 0 && !data.matchNotes;
+  // La copia sostituisce anche convocati e formazione: conferma obbligatoria
+  // se esiste già qualcosa da perdere, anche con comandi ancora vuoti.
+  const hasMatchDataToReplace =
+    (match.convocations?.length ?? 0) > 0 || (match.lineup?.length ?? 0) > 0;
+  const copyNeedsConfirm = !isEmpty || hasMatchDataToReplace;
+  const comandiLoadFailed = comandiQ.isError && !loadedRef.current;
 
   const scheduleSave = (next: ComandiData) => {
+    // Mai salvare sopra dati non caricati: se GET fallisce, la scheda locale
+    // vuota cancellerebbe assegnazioni esistenti sul server.
+    if (!loadedRef.current) {
+      setSaveState("error");
+      showToast(t("Comandi non caricati: riprova prima di modificare", "Set pieces not loaded: retry before editing"));
+      return;
+    }
     if (timerRef.current) clearTimeout(timerRef.current);
     setSaveState("saving");
     timerRef.current = setTimeout(async () => {
@@ -206,7 +219,7 @@ export default function ComandiSection({
     // Salva subito eventuali modifiche in sospeso quando si cambia scheda
     if (timerRef.current) {
       clearTimeout(timerRef.current);
-      saveComandi(matchId, dataRef.current).catch(() => {});
+      if (loadedRef.current) saveComandi(matchId, dataRef.current).catch(() => {});
     }
   }, [matchId]);
 
@@ -433,6 +446,30 @@ export default function ComandiSection({
     return <View style={{ padding: 30, alignItems: "center" }}><ActivityIndicator color={c.primary} /></View>;
   }
 
+  if (comandiLoadFailed) {
+    return (
+      <View style={[s.section, s.emptyBox]}>
+        <Text style={s.headTitle}>{t("Comandi non caricati", "Set pieces not loaded")}</Text>
+        <Text style={s.emptyTxt}>
+          {t(
+            "Non riesco a leggere i comandi salvati. Non ho toccato nulla: riprova, così evitiamo di sovrascrivere la scheda esistente.",
+            "I could not read the saved set pieces. Nothing was changed: retry to avoid overwriting the existing sheet."
+          )}
+        </Text>
+        <TouchableOpacity
+          style={s.pdfBtn}
+          onPress={() => comandiQ.refetch()}
+          disabled={comandiQ.isFetching}
+        >
+          {comandiQ.isFetching
+            ? <ActivityIndicator size="small" color="#fff" />
+            : <ArrowCounterClockwise color="#fff" size={16} weight="bold" />}
+          <Text style={s.pdfTxt}>{t("Riprova", "Retry")}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
   const prev = (prevQ.data as any)?.previous;
   const structureSaving = saveStructureMutation.isPending || resetStructureMutation.isPending;
 
@@ -521,7 +558,7 @@ export default function ComandiSection({
                   </TouchableOpacity>
                 </>
               ) : (
-                <TouchableOpacity style={s.copyBtn} onPress={() => (isEmpty ? copyMutation.mutate() : setConfirmCopy(true))}>
+                <TouchableOpacity style={s.copyBtn} onPress={() => (copyNeedsConfirm ? setConfirmCopy(true) : copyMutation.mutate())}>
                   <Copy color={c.primary} size={16} weight="bold" />
                   <Text style={s.copyTxt}>{t(`Copia dalla scorsa partita (vs ${prev.opponent})`, "Copy from previous match")}</Text>
                 </TouchableOpacity>
