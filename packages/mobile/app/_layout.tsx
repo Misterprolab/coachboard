@@ -39,36 +39,55 @@ const queryClient = new QueryClient({
 const applicationId = appJson.expo.extra.applicationId ?? "";
 const hostname = applicationId ? `${applicationId}-mobile` : "localhost";
 
-// Verifica server-side: subscription scaduta e/o cambio password obbligatorio
-async function checkSubscriptionServer(): Promise<{ expired: boolean; mustChange: boolean }> {
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch("/api/auth/me", {
-      headers: { Authorization: `Bearer ${localStorage.getItem("cb_auth_token")}`, "Content-Type": "application/json" },
-      signal: ctrl.signal,
-    }).finally(() => clearTimeout(timer));
-    if (res.status === 401 || res.status === 403) return { expired: true, mustChange: false }; // token non valido → tratta come expired
-    if (!res.ok) return { expired: false, mustChange: false }; // errore di rete → non fare nulla
-    const data = await res.json();
-    const mustChange = data.mustChangePassword === true;
-    setMustChangePassword(mustChange);
-    // Sincronizza lo stato abbonamento locale (banner e profilo lo leggono da qui)
-    const tok = getToken();
-    if (tok) {
-      setAuth(tok, data.role ?? getRole() ?? "coach", data.email ?? getEmail() ?? "", {
-        subscriptionExpired: data.subscriptionExpired === true,
-        subscriptionExpiry: data.subscriptionExpiry ?? null,
-        subscriptionStatus: data.subscriptionStatus ?? "trial",
-        mustChangePassword: mustChange,
-        billingEnabled: data.billingEnabled === true,
-        billingOffer: data.billingOffer ?? "standard",
-      });
+// Verifica server-side: scadenza, blocco e cambio password obbligatorio.
+// IMPORTANTE: 401 (sessione non valida) e 403 (account bloccato) NON sono
+// una licenza scaduta. Confonderli mostrava "Licenza scaduta" a utenti attivi
+// sloggati da un deploy, o bloccati dall'admin.
+type SubscriptionCheck = { expired: boolean; blocked: boolean; sessionInvalid: boolean; mustChange: boolean };
+const emptyCheck: SubscriptionCheck = { expired: false, blocked: false, sessionInvalid: false, mustChange: false };
+async function checkSubscriptionServer(): Promise<SubscriptionCheck> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch("/api/auth/me", {
+        headers: { Authorization: `Bearer ${localStorage.getItem("cb_auth_token")}`, "Content-Type": "application/json" },
+        signal: ctrl.signal,
+      }).finally(() => clearTimeout(timer));
+      // Deploy/restart transitori possono dare un 401/502 isolato: riprova
+      // prima di dichiarare la sessione morta (stessa regola di apiRequest).
+      if ((res.status === 401 || res.status >= 502) && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
+        continue;
+      }
+      if (res.status === 401) return { ...emptyCheck, sessionInvalid: true };
+      if (res.status === 403) return { ...emptyCheck, blocked: true };
+      if (!res.ok) return emptyCheck; // errore di rete/server → non fare nulla
+      const data = await res.json();
+      const mustChange = data.mustChangePassword === true;
+      setMustChangePassword(mustChange);
+      // Sincronizza lo stato abbonamento locale (banner e profilo lo leggono da qui)
+      const tok = getToken();
+      if (tok) {
+        setAuth(tok, data.role ?? getRole() ?? "coach", data.email ?? getEmail() ?? "", {
+          subscriptionExpired: data.subscriptionExpired === true,
+          subscriptionExpiry: data.subscriptionExpiry ?? null,
+          subscriptionStatus: data.subscriptionStatus ?? "trial",
+          mustChangePassword: mustChange,
+          billingEnabled: data.billingEnabled === true,
+          billingOffer: data.billingOffer ?? "standard",
+        });
+      }
+      return { ...emptyCheck, expired: data.subscriptionExpired === true, mustChange };
+    } catch {
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+        continue;
+      }
+      return emptyCheck; // rete assente → non bloccare e non sloggare
     }
-    return { expired: data.subscriptionExpired === true, mustChange };
-  } catch {
-    return { expired: false, mustChange: false }; // errore di rete → non bloccare
   }
+  return emptyCheck;
 }
 
 function AuthGate({ children }: { children: React.ReactNode }) {
@@ -76,6 +95,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const segments = useSegments();
   const [checked, setChecked] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [blocked, setBlocked] = useState(false);
   const [expiredDismissed, setExpiredDismissed] = useState(false);
   const routerRef = useRef(router);
   useEffect(() => { routerRef.current = router; }, [router]);
@@ -107,7 +127,17 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const checkExpiry = useCallback(async () => {
     if (Platform.OS !== "web") return;
     if (!isLoggedIn()) return;
-    const { expired, mustChange } = await checkSubscriptionServer();
+    const { expired, blocked, sessionInvalid, mustChange } = await checkSubscriptionServer();
+    if (sessionInvalid) {
+      // Sessione davvero non più valida: logout pulito verso il login,
+      // mai la schermata "Licenza scaduta".
+      clearAuth();
+      setExpired(false);
+      setBlocked(false);
+      replaceWhenReady("/login");
+      return;
+    }
+    setBlocked(blocked);
     // Abbonamento scaduto: niente logout. L'utente resta in sola lettura
     // (il server blocca le scritture) e vede la schermata di scadenza.
     if (!isStaffRole(getRole()) && expired) setExpired(true);
@@ -149,7 +179,15 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     // cambio password si applicano appena la risposta arriva.
     if (loggedIn) {
       setChecked(true);
-      checkSubscriptionServer().then(({ expired, mustChange }) => {
+      checkSubscriptionServer().then(({ expired, blocked, sessionInvalid, mustChange }) => {
+        if (sessionInvalid) {
+          clearAuth();
+          setExpired(false);
+          setBlocked(false);
+          replaceWhenReady("/login");
+          return;
+        }
+        setBlocked(blocked);
         if (!isStaffRole(getRole()) && expired) setExpired(true);
         else setExpired(false);
         if (mustChange && !inChangePasswordPage) replaceWhenReady("/change-password");
@@ -173,9 +211,9 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     <View style={{ flex: 1 }}>
       {children}
       <TutorialHost segments={segments} />
-      {expired && !expiredDismissed && isLoggedIn() && segments[0] !== "login" && (
+      {(blocked || (expired && !expiredDismissed)) && isLoggedIn() && segments[0] !== "login" && (
         <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 10, elevation: 10 }}>
-          <SubscriptionExpiredScreen onContinue={() => setExpiredDismissed(true)} />
+          <SubscriptionExpiredScreen blocked={blocked} onContinue={() => setExpiredDismissed(true)} />
         </View>
       )}
       {!checked && (
