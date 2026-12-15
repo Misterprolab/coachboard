@@ -3765,8 +3765,11 @@ const app = new Hono()
     return c.json(all.map(serializePlayer), 200);
   })
   // Inversione nome/cognome in autonomia: singolo giocatore (playerIds con
-  // un id) o tutta la rosa (all:true / nessun id). Toggle dell'ordine di
-  // visualizzazione; nome e cognome veri restano separati e intatti.
+  // un id) o tutta la rosa (all:true / nessun id). I CAMPI nome/cognome si
+  // scambiano davvero: cambia la scritta in rosa E il cognome usato da
+  // Comandi, formazione, schemi, specialisti e PDF (15/12/2026: invertire
+  // solo l'ordine lasciava il nome nei Comandi di chi aveva salvato
+  // cognome e nome al contrario).
   .post('/players/swap-names', authMiddleware, async (c) => {
     const userId = c.get('userId');
     const body = await c.req.json().catch(() => ({}));
@@ -3783,22 +3786,20 @@ const app = new Hono()
     for (const pl of targets) {
       const cur = serializePlayer(pl);
       if (!cur.firstName || !cur.lastName) continue; // nome singolo: niente da invertire
-      // toggle: cambia solo l'ordine mostrato, cognome vero intatto.
-      // reinterpret: la rosa era stata salvata "Cognome Nome" come testo
-      // libero, quindi i campi vanno scambiati e l'ordine resta Cognome
+      // toggle (azione "Inverti" in rosa): scambia i campi nome/cognome,
+      // ordine di visualizzazione invariato. Scritta e cognome (Comandi,
+      // formazione, PDF) si invertono insieme; reinvertire ripristina.
+      // reinterpret (compatibilità): campi scambiati e ordine Cognome
       // Nome: la scritta non cambia, ma Comandi/PDF mostrano il cognome.
       const patch = mode === 'reinterpret'
         ? {
             firstName: cur.lastName, lastName: cur.firstName, nameOrder: 'last-first' as NameOrder,
             name: composeDisplayName(cur.lastName, cur.firstName, 'last-first'),
           }
-        : (() => {
-            const nextOrder: NameOrder = cur.nameOrder === 'last-first' ? 'first-last' : 'last-first';
-            return {
-              firstName: cur.firstName, lastName: cur.lastName, nameOrder: nextOrder,
-              name: composeDisplayName(cur.firstName, cur.lastName, nextOrder),
-            };
-          })();
+        : {
+            firstName: cur.lastName, lastName: cur.firstName, nameOrder: cur.nameOrder,
+            name: composeDisplayName(cur.lastName, cur.firstName, cur.nameOrder),
+          };
       ops.push(db.update(players).set(patch).where(and(eq(players.id, pl.id), eq(players.userId, userId))));
       updated.push(serializePlayer({ ...pl, ...patch }));
     }
