@@ -99,6 +99,14 @@ export function setMustChangePassword(v: boolean) {
   try { localStorage.setItem(MUST_CHANGE_KEY, v ? "1" : "0"); } catch {}
 }
 
+export function clearAuthIfToken(token: string | null | undefined): boolean {
+  // Una richiesta partita con la vecchia sessione non deve cancellare un
+  // login più recente completato mentre era in retry durante un deploy.
+  if (!token || getToken() !== token) return false;
+  clearAuth();
+  return true;
+}
+
 export function clearAuth() {
   if (Platform.OS !== "web") return;
   try {
@@ -135,9 +143,11 @@ const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -161,10 +171,12 @@ async function parseJsonSafe(res: Response): Promise<any> {
   try { return JSON.parse(text); } catch { return {}; }
 }
 
-function handleUnauthorized() {
-  // Sessione non più valida: pulizia e ritorno al login, senza crash.
-  clearAuth();
-  if (Platform.OS === "web" && typeof window !== "undefined") {
+let unauthorizedRedirectStarted = false;
+function handleUnauthorized(tokenSnapshot: string | null) {
+  // Sessione non più valida: pulizia solo se è ancora la stessa sessione.
+  if (!clearAuthIfToken(tokenSnapshot)) return;
+  if (Platform.OS === "web" && typeof window !== "undefined" && !unauthorizedRedirectStarted) {
+    unauthorizedRedirectStarted = true;
     if (!window.location.pathname.startsWith("/login")) {
       window.location.href = "/login";
     }
@@ -173,34 +185,42 @@ function handleUnauthorized() {
 
 async function apiRequest(method: string, path: string, body?: any): Promise<any> {
   const url = `${API_BASE}/api${path}`;
+  const tokenSnapshot = getToken();
   const init: RequestInit = {
     method,
-    headers: authHeaders(),
+    headers: tokenSnapshot
+      ? { Authorization: `Bearer ${tokenSnapshot}`, "Content-Type": "application/json" }
+      : { "Content-Type": "application/json" },
+    cache: "no-store",
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   };
-  // GET/PUT/DELETE sono idempotenti: un ritentativo automatico è sicuro.
-  // POST no (potrebbe duplicare un inserimento): nessun ritentativo cieco.
+  // GET/PUT/PATCH/DELETE sono idempotenti in CoachBoard. POST: niente retry
+  // cieco su rete/5xx (potrebbe duplicare), solo sul 401 di sessione, che il
+  // server rifiuta prima di eseguire l'operazione.
   const maxAttempts = 3;
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetchWithTimeout(url, init);
-      if (res.status === 401) {
+      const data = await parseJsonSafe(res);
+      const code = typeof (data as any)?.code === "string" ? (data as any).code : undefined;
+      if (res.status === 401 && (code === "SESSION_INVALID" || !code)) {
         // Deploy/restart transitori possono dare un 401 isolato: riprova prima del logout.
+        // Un 401 con altro codice (es. password attuale errata) non slogga.
         if (attempt < 3) { await sleep(2000 * attempt); continue; }
-        handleUnauthorized();
-        throw new ApiError("Sessione scaduta. Accedi di nuovo.", 401);
+        handleUnauthorized(tokenSnapshot);
+        throw new ApiError("Sessione scaduta. Accedi di nuovo.", 401, code ?? "SESSION_INVALID");
       }
-      if (RETRYABLE_STATUSES.has(res.status) && attempt < maxAttempts) {
+      if (RETRYABLE_STATUSES.has(res.status) && method !== "POST" && attempt < maxAttempts) {
         await sleep(1500 * attempt);
         continue;
       }
-      const data = await parseJsonSafe(res);
       if (!res.ok) {
         throw new ApiError(
           (data as any)?.error ?? `Errore del server (${res.status}). Riprova tra qualche secondo.`,
-          res.status
+          res.status,
+          code
         );
       }
       return data;
@@ -208,7 +228,7 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
       if (e instanceof ApiError) throw e;
       // Timeout o rete assente: riprova con attesa crescente
       lastError = e;
-      if (attempt < maxAttempts) {
+      if (method !== "POST" && attempt < maxAttempts) {
         await sleep(1500 * attempt);
         continue;
       }
