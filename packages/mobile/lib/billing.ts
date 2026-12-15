@@ -1,4 +1,5 @@
-import { Alert, Platform } from "react-native";
+import { Platform } from "react-native";
+import { showAlert } from "./alert";
 import { authHeaders, getBillingOffer } from "./authStore";
 
 async function requestBillingUrl(path: "/billing/checkout" | "/billing/portal"): Promise<{ url?: string; code?: string; error?: string }> {
@@ -24,7 +25,7 @@ export async function openStripeBilling(): Promise<void> {
     if (!result.url) throw new Error(result.error ?? "Pagamento non disponibile");
     window.location.href = result.url;
   } catch (err) {
-    Alert.alert(
+    showAlert(
       "Pagamenti CoachBoard",
       err instanceof Error ? err.message : "Non riesco ad aprire Stripe. Riprova tra qualche minuto.",
     );
