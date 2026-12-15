@@ -9,7 +9,7 @@ import { Plus, Trash, PencilSimple, X, User, ArrowsDownUp, ArrowsLeftRight, Char
 import {
   getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, swapPlayerNames, computePlayerStats, getTopScorers, getAttendanceStats,
 } from "../../lib/db/queries";
-import { comparePlayersBySurname, displayPlayerName, playerFirstName, playerLastName, swappedDisplayName } from "../../lib/playerSort";
+import { comparePlayersBySurname, displayPlayerName, playerFirstName, playerLastName, playerSurname, swappedDisplayName } from "../../lib/playerSort";
 import { exportRosterPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
 import { SkeletonList } from "../../components/Skeleton";
@@ -370,7 +370,12 @@ export default function RosterScreen() {
         ? await swapPlayerNames([swapConfirm.player.id], mode)
         : await swapPlayerNames(undefined, mode);
       setSwapConfirm(null);
-      await qc.refetchQueries({ queryKey: ["players"] });
+      // Il cognome cambia ovunque: invalida anche partita/comandi in cache,
+      // che incorporano i dati giocatore (formazione, schemi, PDF).
+      await qc.invalidateQueries({ queryKey: ["players"] });
+      await qc.invalidateQueries({ queryKey: ["match"] });
+      await qc.invalidateQueries({ queryKey: ["matches"] });
+      await qc.invalidateQueries({ queryKey: ["comandi"] });
       const n = res?.updated ?? 0;
       showToast(mode === "reinterpret"
         ? t(`Cognomi corretti: ${n} giocatori ✓`, `Surnames fixed: ${n} players ✓`)
@@ -893,7 +898,7 @@ export default function RosterScreen() {
                 })}
                 <TouchableOpacity
                   style={[s.roleChipSm, { flexDirection: "row", alignItems: "center", gap: 5 }]}
-                  onPress={() => setForm(f => ({ ...f, nameOrder: f.nameOrder === "last-first" ? "first-last" : "last-first" }))}
+                  onPress={() => setForm(f => ({ ...f, firstName: f.lastName, lastName: f.firstName }))}
                   activeOpacity={0.75}
                   accessibilityLabel={t("Inverti nome e cognome", "Swap first and last name")}
                 >
@@ -901,21 +906,18 @@ export default function RosterScreen() {
                   <Text style={[s.roleTextSm, { color: c.primary }]}>{t("Inverti", "Swap")}</Text>
                 </TouchableOpacity>
               </View>
-              <TouchableOpacity
-                style={{ alignSelf: "flex-start", paddingVertical: 4, marginBottom: 8 }}
-                onPress={() => setForm(f => ({ ...f, firstName: f.lastName, lastName: f.firstName }))}
-                activeOpacity={0.75}
-              >
-                <Text style={{ fontSize: 12, fontWeight: "700", color: c.primary, textDecorationLine: "underline" }}>
-                  {t("Hai salvato Cognome Nome? Scambia i campi", "Saved as Last First? Swap the fields")}
-                </Text>
-              </TouchableOpacity>
               {(form.firstName.trim() || form.lastName.trim()) ? (
                 <Text style={{ fontSize: 13, color: c.textMuted, marginBottom: 16 }}>
                   {t("Si vedrà così:", "Shown as:")}{" "}
                   <Text style={{ fontWeight: "800", color: c.text }}>
                     {displayPlayerName({ firstName: form.firstName, lastName: form.lastName, nameOrder: form.nameOrder })}
                   </Text>
+                  {form.lastName.trim() ? (
+                    <Text style={{ color: c.textMuted }}>
+                      {"  ·  "}{t("Nei Comandi: ", "In commands: ")}
+                      <Text style={{ fontWeight: "800", color: c.text }}>{form.lastName.trim()}</Text>
+                    </Text>
+                  ) : null}
                 </Text>
               ) : null}
               <Text style={s.fieldLabel}>{t("Numero di maglia (di rosa)", "Shirt number (roster)")}</Text>
@@ -1050,10 +1052,17 @@ export default function RosterScreen() {
               </TouchableOpacity>
             </View>
             {swapConfirm?.type === "one" ? (
-              <Text style={{ fontSize: 15, color: c.text, marginBottom: 8 }}>
-                {displayPlayerName(swapConfirm.player)}{"  →  "}
-                <Text style={{ fontWeight: "800" }}>{swappedDisplayName(swapConfirm.player)}</Text>
-              </Text>
+              <>
+                <Text style={{ fontSize: 15, color: c.text, marginBottom: 4 }}>
+                  {displayPlayerName(swapConfirm.player)}{"  →  "}
+                  <Text style={{ fontWeight: "800" }}>{swappedDisplayName(swapConfirm.player)}</Text>
+                </Text>
+                <Text style={{ fontSize: 13, color: c.textMuted, marginBottom: 8 }}>
+                  {t("Nei Comandi e in formazione: ", "In match commands and formation: ")}
+                  {playerSurname(swapConfirm.player)}{"  →  "}
+                  <Text style={{ fontWeight: "800", color: c.text }}>{playerFirstName(swapConfirm.player)}</Text>
+                </Text>
+              </>
             ) : (
               <>
                 <Text style={{ fontSize: 14, color: c.textMuted, marginBottom: 10 }}>
@@ -1065,26 +1074,14 @@ export default function RosterScreen() {
                 {all.filter(pl => playerFirstName(pl) && playerLastName(pl)).slice(0, 3).map(pl => (
                   <Text key={pl.id} style={{ fontSize: 14, color: c.text, marginBottom: 4 }}>
                     {displayPlayerName(pl)}{"  →  "}<Text style={{ fontWeight: "800" }}>{swappedDisplayName(pl)}</Text>
+                    <Text style={{ color: c.textMuted, fontSize: 12 }}>{"  ·  "}{t("Comandi", "Commands")}: {playerSurname(pl)} → {playerFirstName(pl)}</Text>
                   </Text>
                 ))}
               </>
             )}
             <Text style={{ fontSize: 13, color: c.textDim, marginTop: 8, marginBottom: 16 }}>
-              {t("Ordinamento per cognome, Comandi e PDF restano corretti. Puoi reinvertire quando vuoi.", "Surname sorting, match commands and PDFs stay correct. You can swap back anytime.")}
+              {t("Si invertono nome e cognome veri: cambia anche il cognome in Comandi, formazione, schemi e PDF. Puoi reinvertire quando vuoi.", "The real first and last name swap: the surname in match commands, formation, schemes and PDFs changes too. You can swap back anytime.")}
             </Text>
-            <TouchableOpacity
-              style={{ marginBottom: 14, minHeight: 48, borderRadius: 12, borderWidth: 1, borderColor: c.primary + "66", backgroundColor: c.primary + "12", alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8 }}
-              onPress={() => doSwapNames("reinterpret")}
-              disabled={swapping}
-              activeOpacity={0.8}
-            >
-              <Text style={{ fontSize: 13, fontWeight: "800", color: c.primary, textAlign: "center" }}>
-                {t("Li ho salvati Cognome Nome: correggi il cognome", "Saved as Last First: fix the surname")}
-              </Text>
-              <Text style={{ fontSize: 11, color: c.textMuted, textAlign: "center", marginTop: 2 }}>
-                {t("La scritta resta uguale, Comandi e PDF mostrano il cognome vero.", "Display stays the same, Comandi and PDFs show the true surname.")}
-              </Text>
-            </TouchableOpacity>
             <View style={s.modalFooter}>
               <TouchableOpacity style={[s.saveBtn, swapping && { opacity: 0.6 }]} onPress={() => doSwapNames("toggle")} disabled={swapping} activeOpacity={0.8}>
                 {swapping ? <ActivityIndicator color={c.bg} /> : (
