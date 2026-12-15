@@ -13,6 +13,9 @@ export const profile = sqliteTable("profile", {
 export const players = sqliteTable("players", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
+  firstName: text("first_name"),
+  lastName: text("last_name"),
+  nameOrder: text("name_order").notNull().default("first-last"),
   number: integer("number"),
   role: text("role").notNull(),
   subRole: text("sub_role"),
