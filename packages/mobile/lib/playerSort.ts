@@ -64,3 +64,65 @@ export function sortByJerseyNumber<T>(
 ): T[] {
   return [...list].sort((a, b) => compareByJerseyNumber(getNum(a), getName(a), getNum(b), getName(b)));
 }
+
+// ─── Nome/cognome strutturati + inversione autonoma ─────────────────────────
+// Il giocatore può essere visualizzato "Nome Cognome" o "Cognome Nome"
+// (nameOrder). Nome e cognome veri restano separati: ordinamento, Comandi
+// e PDF usano sempre il cognome vero, qualunque sia l'ordine mostrato.
+
+export type NameOrder = "first-last" | "last-first";
+
+export interface StructuredName {
+  name?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  nameOrder?: string | null;
+  surname?: string | null;
+}
+
+export function splitFullName(fullName: string | null | undefined): { firstName: string; lastName: string } {
+  const parts = String(fullName ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { firstName: "", lastName: "" };
+  if (parts.length === 1) return { firstName: parts[0], lastName: "" };
+  return { firstName: parts[0], lastName: parts.slice(1).join(" ") };
+}
+
+export function playerFirstName(p: StructuredName | null | undefined): string {
+  if (p?.firstName?.trim()) return p.firstName.trim();
+  if (p?.lastName?.trim()) return "";
+  const split = splitFullName(p?.name);
+  return p?.nameOrder === "last-first" && split.lastName ? split.lastName : split.firstName;
+}
+
+export function playerLastName(p: StructuredName | null | undefined): string {
+  if (p?.lastName?.trim()) return p.lastName.trim();
+  if (p?.surname?.trim() && p?.firstName?.trim()) return p.surname.trim();
+  const split = splitFullName(p?.name);
+  return p?.nameOrder === "last-first" && split.lastName ? split.firstName : split.lastName;
+}
+
+/** Cognome vero del giocatore (per ordinamento/Comandi/PDF), ordine a parte. */
+export function playerSurname(p: StructuredName | null | undefined): string {
+  return playerLastName(p) || playerFirstName(p);
+}
+
+export function displayPlayerName(p: StructuredName | null | undefined): string {
+  const first = playerFirstName(p), last = playerLastName(p);
+  if (!first) return last || String(p?.name ?? "");
+  if (!last) return first;
+  return p?.nameOrder === "last-first" ? `${last} ${first}` : `${first} ${last}`;
+}
+
+/** Anteprima nome invertito: "Mario Rossi" → "Rossi Mario" (e viceversa). */
+export function swappedDisplayName(p: StructuredName | null | undefined): string {
+  const first = playerFirstName(p), last = playerLastName(p);
+  if (!first || !last) return displayPlayerName(p);
+  return p?.nameOrder === "last-first" ? `${first} ${last}` : `${last} ${first}`;
+}
+
+export function comparePlayersBySurname(a: StructuredName, b: StructuredName): number {
+  const opts: Intl.CollatorOptions = { sensitivity: "base" };
+  const s = playerSurname(a).localeCompare(playerSurname(b), "it", opts);
+  if (s !== 0) return s;
+  return playerFirstName(a).localeCompare(playerFirstName(b), "it", opts);
+}
