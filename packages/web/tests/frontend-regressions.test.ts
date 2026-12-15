@@ -8,6 +8,8 @@ const match = read("../../mobile/app/match/[id].tsx");
 const tactical = read("../../mobile/app/tactical.tsx");
 const comandi = read("../../mobile/components/ComandiSection.tsx");
 const settings = read("../../mobile/components/SettingsModal.tsx");
+const roster = read("../../mobile/app/(tabs)/roster.tsx");
+const comandiLib = read("../../mobile/lib/comandi.ts");
 const billing = read("../../mobile/lib/billing.ts");
 const alert = read("../../mobile/lib/alert.ts");
 const layout = read("../../mobile/app/_layout.tsx");
@@ -206,4 +208,21 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     const roles4321 = [...deriveRoles(slots([20, 80], [50])).values()];
     expect(roles4321).toEqual(["POR", "TS", "DC", "DC", "TD", "CC", "CDC", "CC", "TRQ", "TRQ", "PC"]);
   });
+  test("A15: inversione nome/cognome rosa singolo/massa, Comandi mostra cognome vero", () => {
+    // 15/12/2026: salvati Nome Cognome, il mister vuole Cognome Nome in
+    // autonomia; nei Comandi piazzati deve uscire il cognome, non il nome.
+    expect(roster).toContain("Inverti nome/cognome di tutta la rosa");
+    expect(roster).toContain('setSwapConfirm({ type: "one", player: p })');
+    expect(roster).toContain("swapPlayerNames([swapConfirm.player.id], mode)");
+    expect(roster).toContain("swapPlayerNames(undefined, mode)");
+    expect(roster).toContain("Li ho salvati Cognome Nome: correggi il cognome");
+    expect(roster).toContain("Ordine visualizzato");
+    expect(roster).toContain("Hai salvato Cognome Nome? Scambia i campi");
+    expect(comandi).toContain("surnameOf(byId.get(pid))");
+    expect(comandi).toContain("surnameOf(p)");
+    expect(comandiLib).toContain("player.lastName");
+    expect(match).not.toContain('name?.split(" ").pop()');
+    expect(settings).toContain("Inverti nome/cognome");
+  });
+
 });
