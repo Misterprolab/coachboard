@@ -1,16 +1,14 @@
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
   Modal, TextInput,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useLocalSearchParams } from "expo-router";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useRouter } from "expo-router";
 import { useTheme } from "../lib/themeStore";
 import type { ThemeColors } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
-import { getEmail } from "../lib/authStore";
 import {
   ArrowLeft, Trash, PencilSimple, Plus, FolderOpen,
   Star, FilePdf, BookOpen, CheckSquare, Square,
@@ -19,7 +17,8 @@ import { exportSchemePdf, exportSchemiBookPdf, type SchemePdfData } from "../lib
 import { useProfile } from "../lib/profile";
 import { showToast } from "../lib/toastStore";
 import Svg, { Rect, Circle, Line as SvgLine, Path } from "react-native-svg";
-import { loadSchemes, saveScheme, deleteScheme, type TacticalScheme } from "../lib/tacticalSync";
+import { loadSchemes, saveScheme, deleteScheme, updateSchemeMeta, type TacticalScheme } from "../lib/tacticalSync";
+import { FIELD_RATIOS } from "../lib/tacticalGeometry";
 
 type FieldType = "full" | "half" | "threequarter";
 
@@ -32,7 +31,7 @@ interface DrawnLine {
   type: "arrow" | "line";
 }
 interface TacticBoard {
-  id: string; name: string; formation: string; fieldType: FieldType;
+  id: string; clientId?: string | null; name: string; formation: string; fieldType: FieldType;
   players: PlayerToken[]; lines: DrawnLine[]; savedAt: number;
   favorite?: boolean;
   category?: string;
@@ -42,81 +41,29 @@ interface TacticBoard {
   fieldH?: number;
   fieldTexts?: { id: number; x: number; y: number; text: string }[];
   pendingSync?: boolean;
+  syncError?: string;
 }
 
 function schemeToBoard(sch: TacticalScheme): TacticBoard {
   return {
-    id: sch.id, name: sch.name, formation: sch.formation, fieldType: sch.fieldType,
+    id: sch.id, clientId: sch.clientId, name: sch.name, formation: sch.formation, fieldType: sch.fieldType,
     players: sch.players, lines: sch.lines, fieldTexts: sch.fieldTexts,
     savedAt: sch.savedAt, favorite: sch.favorite, category: sch.category, notes: sch.notes,
-    fieldW: sch.fieldW, fieldH: sch.fieldH, pendingSync: sch.pendingSync,
+    fieldW: sch.fieldW, fieldH: sch.fieldH, pendingSync: sch.pendingSync, syncError: sch.syncError,
   };
 }
 function boardToScheme(b: TacticBoard): TacticalScheme {
   return {
-    id: b.id, clientId: /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(b.id) ? null : b.id,
+    id: b.id, clientId: b.clientId ?? (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(b.id) ? null : b.id),
     name: b.name, formation: b.formation, fieldType: b.fieldType,
     favorite: b.favorite, category: b.category, notes: b.notes,
     players: b.players, lines: b.lines, fieldTexts: b.fieldTexts ?? [],
-    fieldW: b.fieldW ?? 343, fieldH: b.fieldH ?? 343 * 1.55, savedAt: b.savedAt,
+    // fieldH di default coerente col tipo campo (prima sempre *1.55: rinomina
+    // o preferito su un mezzo campo ne deformava la geometria sul server).
+    fieldW: b.fieldW ?? 343,
+    fieldH: b.fieldH ?? (b.fieldW ?? 343) * FIELD_RATIOS[b.fieldType],
+    savedAt: b.savedAt, pendingSync: b.pendingSync, syncError: b.syncError,
   };
-}
-
-function getStorageKey(): string {
-  const email = getEmail();
-  const userKey = email ? email.replace(/[^a-zA-Z0-9]/g, "_") : "anon";
-  return `tactical_boards_v1_${userKey}`;
-}
-
-async function loadAllBoards(): Promise<TacticBoard[]> {
-  try {
-    const raw = await AsyncStorage.getItem(getStorageKey());
-    return raw ? JSON.parse(raw) : [];
-  } catch { return []; }
-}
-
-async function saveAllBoards(boards: TacticBoard[]): Promise<void> {
-  await AsyncStorage.setItem(getStorageKey(), JSON.stringify(boards));
-}
-
-async function deleteBoardFromStorage(id: string): Promise<void> {
-  const all = await loadAllBoards();
-  await saveAllBoards(all.filter(b => b.id !== id));
-}
-
-async function renameBoardInStorage(id: string, name: string): Promise<void> {
-  const all = await loadAllBoards();
-  const b = all.find(b => b.id === id);
-  if (b) { b.name = name; await saveAllBoards(all); }
-}
-
-async function toggleFavoriteInStorage(id: string): Promise<boolean> {
-  const all = await loadAllBoards();
-  const b = all.find(b => b.id === id);
-  if (b) {
-    b.favorite = !b.favorite;
-    await saveAllBoards(all);
-    return !!b.favorite;
-  }
-  return false;
-}
-
-async function addCustomBoard(name: string, category: string): Promise<TacticBoard> {
-  const all = await loadAllBoards();
-  const newBoard: TacticBoard = {
-    id: `custom_${Date.now()}`,
-    name: name.trim(),
-    formation: "—",
-    fieldType: "full",
-    players: [],
-    lines: [],
-    savedAt: Date.now(),
-    favorite: false,
-    category: category.trim() || undefined,
-    isCustom: true,
-  };
-  await saveAllBoards([newBoard, ...all]);
-  return newBoard;
 }
 
 function formatDate(ts: number) {
@@ -266,27 +213,41 @@ export default function TacticalLibraryScreen() {
   const [selectMode, setSelectMode] = useState(select === "1");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectionInit, setSelectionInit] = useState(false);
-  useFocusEffect(
-    useCallback(() => {
-      let alive = true;
-      setLoading(true);
-      loadSchemes()
-        .then(schemes => {
-          if (!alive) return;
-          const bs = schemes.map(schemeToBoard);
-          setBoards(bs);
-          if (select === "1") {
-            setSelectionInit(prev => {
-              if (!prev) setSelectedIds(new Set(bs.map(b => b.id)));
-              return true;
-            });
-          }
-        })
-        .catch(() => loadAllBoards().then(b => { if (alive) setBoards(b); }))
-        .finally(() => { if (alive) setLoading(false); });
-      return () => { alive = false; };
-    }, [])
-  );
+  const reloadBoards = useCallback(() => {
+    let alive = true;
+    setLoading(true);
+    // loadSchemes non lascia mai la lista vuota per un errore di rete:
+    // offline restituisce cache + modifiche in coda.
+    loadSchemes()
+      .then(schemes => {
+        if (!alive) return;
+        const bs = schemes.map(schemeToBoard);
+        setBoards(bs);
+        if (select === "1") {
+          setSelectionInit(prev => {
+            if (!prev) setSelectedIds(new Set(bs.map(b => b.id)));
+            return true;
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [select]);
+  useFocusEffect(reloadBoards);
+  // Ritorno rete / scheda di nuovo visibile: ritenta sync e ricarica,
+  // senza aspettare che l'utente esca e rientri nella libreria.
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.addEventListener) return;
+    const onOnline = () => { reloadBoards(); };
+    const onVisible = () => { if (document.visibilityState === "visible") reloadBoards(); };
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [reloadBoards]);
 
   // ── Filtered list ─────────────────────────────────────────────────────────
   const filteredBoards = useMemo(() => {
@@ -301,34 +262,76 @@ export default function TacticalLibraryScreen() {
     setDeleteTarget(board);
   };
 
+  // Guard anti doppio-tap: una seconda azione sullo stesso schema mentre la
+  // prima è in volo partirebbe da dati vecchi (es. preferito che non si
+  // disattiva, doppia cancellazione).
+  const busyIds = useRef<Set<string>>(new Set());
+  const runOnce = async (id: string, fn: () => Promise<void>) => {
+    if (busyIds.current.has(id)) return;
+    busyIds.current.add(id);
+    try { await fn(); } finally { busyIds.current.delete(id); }
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget) return;
-    await deleteScheme(deleteTarget.id);
-    setBoards(prev => prev.filter(b => b.id !== deleteTarget.id));
+    const target = deleteTarget;
     setDeleteTarget(null);
+    await runOnce(target.id, async () => {
+      const result = await deleteScheme(target.id, target.clientId);
+      if (result.syncError) {
+        showToast(t(`Cancellazione non riuscita: ${result.syncError}`, `Delete failed: ${result.syncError}`));
+        return; // sul server esiste ancora: resta in lista
+      }
+      setBoards(prev => prev.filter(b => b.id !== target.id));
+      if (result.pending) {
+        showToast(t("Cancellato sul dispositivo, si sincronizzerà appena torna la rete", "Deleted on device, will sync when back online"));
+      }
+    });
   };
 
   const handleRename = async () => {
     if (!renameId || !renameTxt.trim()) return;
     const board = boards.find(b => b.id === renameId);
-    if (board) {
-      const saved = await saveScheme({ ...boardToScheme(board), name: renameTxt.trim() });
-      setBoards(prev => prev.map(b => b.id === renameId ? schemeToBoard(saved) : b));
-    }
+    const name = renameTxt.trim();
     setRenameId(null);
+    if (!board) return;
+    await runOnce(board.id, async () => {
+      // Patch parziale: non sovrascrive pedine/frecce con la copia in lista.
+      const saved = await updateSchemeMeta(boardToScheme(board), { name });
+      setBoards(prev => prev.map(b => b.id === board.id ? schemeToBoard(saved) : b));
+      if (saved.syncError) showToast(t(`Rinomina non salvata: ${saved.syncError}`, `Rename not saved: ${saved.syncError}`));
+    });
   };
 
   const handleToggleFavorite = async (id: string) => {
     const board = boards.find(b => b.id === id);
     if (!board) return;
-    const saved = await saveScheme({ ...boardToScheme(board), favorite: !board.favorite });
-    setBoards(prev => prev.map(b => b.id === id ? schemeToBoard(saved) : b));
+    await runOnce(id, async () => {
+      const saved = await updateSchemeMeta(boardToScheme(board), { favorite: !board.favorite });
+      setBoards(prev => prev.map(b => b.id === id ? schemeToBoard(saved) : b));
+      if (saved.syncError) showToast(t(`Preferito non salvato: ${saved.syncError}`, `Favourite not saved: ${saved.syncError}`));
+    });
   };
 
   const handleAddCustom = async () => {
     if (!newName.trim()) return;
-    const local = await addCustomBoard(newName, newCategory);
-    const saved = await saveScheme(boardToScheme({ ...local, formation: "4-3-3" }));
+    const local: TacticBoard = {
+      id: `custom_${Date.now()}`,
+      name: newName.trim(),
+      formation: "4-3-3",
+      fieldType: "full",
+      players: [],
+      lines: [],
+      fieldTexts: [],
+      savedAt: Date.now(),
+      favorite: false,
+      category: newCategory.trim() || undefined,
+      isCustom: true,
+      fieldW: 343,
+      fieldH: 343 * FIELD_RATIOS.full,
+    };
+    // Niente scrittura diretta in cache: saveScheme gestisce cache+coda.
+    const saved = await saveScheme(boardToScheme(local));
     const board = schemeToBoard(saved);
     setBoards(prev => [board, ...prev]);
     setNewName("");
@@ -367,7 +370,7 @@ export default function TacticalLibraryScreen() {
     lines: b.lines.map(l => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, type: l.type })),
     fieldTexts: (b.fieldTexts ?? []).map(ft => ({ x: ft.x, y: ft.y, text: ft.text })),
     fieldW: b.fieldW ?? 343,
-    fieldH: b.fieldH ?? (b.fieldW ?? 343) * (b.fieldType === "half" ? 0.85 : b.fieldType === "threequarter" ? 1.18 : 1.55),
+    fieldH: b.fieldH ?? (b.fieldW ?? 343) * FIELD_RATIOS[b.fieldType],
   });
   const handleExportSingle = (board: TacticBoard) => exportSchemePdf(pdfHeader(), boardToPdfData(board));
   const toggleSelected = (id: string) =>
@@ -394,13 +397,7 @@ export default function TacticalLibraryScreen() {
     showToast(t(`Libro schemi: ${chosen.length} schemi in PDF`, `Scheme book: ${chosen.length} schemes in PDF`));
   };
 
-  const SCREEN_W = 375;
-  const FW_REF = SCREEN_W - 32;
-  const FH_MAP: Record<FieldType, number> = {
-    full: FW_REF * 1.55,
-    half: FW_REF * 0.85,
-    threequarter: FW_REF * 1.18,
-  };
+  const FW_REF = 343; // riferimento storico per miniature senza dimensioni salvate
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
@@ -622,7 +619,7 @@ export default function TacticalLibraryScreen() {
           )
         ) : (
           filteredBoards.map(board => {
-            const fh = board.fieldH ?? (FH_MAP[board.fieldType] ?? FW_REF * 1.55);
+            const fh = board.fieldH ?? FW_REF * FIELD_RATIOS[board.fieldType];
             const isFav = !!board.favorite;
             return (
               <TouchableOpacity
@@ -669,7 +666,7 @@ export default function TacticalLibraryScreen() {
                       <CategoryPill label={board.category} c={c} />
                     ) : null}
                   </View>
-                  <Text style={s.cardDate}>{formatDate(board.savedAt)}{board.pendingSync ? ` · ${t("in attesa di sincronizzazione", "waiting to sync")}` : ` · ${t("sul server", "on server")}`}</Text>
+                  <Text style={s.cardDate}>{formatDate(board.savedAt)}{board.syncError ? ` · ${t("non sincronizzato, risalva lo schema", "not synced, save the scheme again")}` : board.pendingSync ? ` · ${t("in attesa di sincronizzazione", "waiting to sync")}` : ` · ${t("sul server", "on server")}`}</Text>
                   <Text style={s.cardStats}>
                     {board.players.length} {t("gioc", "players")} ·{" "}
                     {board.lines.length} {t("frecce", "arrows")}
