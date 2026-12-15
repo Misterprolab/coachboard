@@ -289,6 +289,117 @@ describe("reset password provvisoria (assistito da admin)", () => {
   });
 });
 
+describe("email ufficiale Resend e recupero password", () => {
+  const sentEmails: any[] = [];
+  const originalFetch = globalThis.fetch;
+  let emailCoachToken = "";
+  const EMAIL_COACH = { email: "email-coach@test.it", password: "prima-password-1" };
+
+  function installResendMock(status = 200) {
+    process.env.RESEND_API_KEY = "re_test_mock_non_reale";
+    globalThis.fetch = (async (url: any, init: any) => {
+      expect(String(url)).toBe("https://api.resend.com/emails");
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sentEmails.push({ body, headers: init?.headers ?? {} });
+      return new Response(JSON.stringify(status === 200 ? { id: `email-test-${sentEmails.length}` } : { message: "mock error" }), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as any;
+  }
+
+  test("diagnostica email solo staff e senza chiave", async () => {
+    installResendMock();
+    expect((await req("GET", "/admin/email-diagnostic", undefined, coachToken)).status).toBe(403);
+    const r = await req("GET", "/admin/email-diagnostic", undefined, superToken);
+    expect(r.status).toBe(200);
+    expect(r.data.configured).toBe(true);
+    expect(r.data.provider).toBe("resend");
+    expect(r.data.fromDomain).toBe("misterprolab.it");
+    expect(JSON.stringify(r.data)).not.toContain("re_test_mock_non_reale");
+  });
+
+  test("registrazione manda benvenuto ufficiale e resta valida", async () => {
+    const codes = await req("POST", "/admin/invite-codes", { count: 2 }, superToken);
+    expect(codes.status).toBe(201);
+    const before = sentEmails.length;
+    const r = await req("POST", "/auth/register", { ...EMAIL_COACH, inviteCode: codes.data.codes[0] });
+    expect(r.status).toBe(201);
+    emailCoachToken = r.data.token;
+    expect(sentEmails.length).toBe(before + 1);
+    const welcome = sentEmails.at(-1);
+    expect(welcome.body.from).toContain("coachboard@misterprolab.it");
+    expect(welcome.body.to).toEqual([EMAIL_COACH.email]);
+    expect(welcome.body.subject).toContain("Benvenuto in CoachBoard");
+    expect(welcome.body.text).toContain("prova gratuita di 15 giorni");
+    expect(welcome.headers["Idempotency-Key"]).toContain("coachboard-welcome-");
+    // Salva il secondo codice per il test di guasto email.
+    inviteCodes.push(codes.data.codes[1]);
+  });
+
+  test("forgot-password è generica per email ignota e manda link singolo a quella nota", async () => {
+    const before = sentEmails.length;
+    const unknown = await req("POST", "/auth/forgot-password", { email: "nessuno@test.it" });
+    expect(unknown.status).toBe(200);
+    expect(unknown.data.message).toContain("Se esiste un account");
+    expect(sentEmails.length).toBe(before);
+
+    const known = await req("POST", "/auth/forgot-password", { email: EMAIL_COACH.email });
+    expect(known.status).toBe(200);
+    expect(known.data.message).toBe(unknown.data.message);
+    expect(sentEmails.length).toBe(before + 1);
+    const reset = sentEmails.at(-1);
+    expect(reset.body.subject).toContain("Reimposta la password");
+    expect(reset.body.text).toContain("https://app.misterprolab.it/reset-password?token=");
+    expect(reset.body.text).toContain("60 minuti");
+  });
+
+  test("reset con token email: vecchia password fuori, nuova dentro, link non riusabile", async () => {
+    const text = sentEmails.at(-1).body.text as string;
+    const token = decodeURIComponent(text.match(/token=([^\s]+)/)?.[1] ?? "");
+    expect(token.length).toBeGreaterThan(30);
+    expect((await req("POST", "/auth/reset-password", { token: "token-finto", newPassword: "seconda-password-2" })).status).toBe(400);
+    expect((await req("POST", "/auth/reset-password", { token, newPassword: "corta" })).status).toBe(400);
+    const before = sentEmails.length;
+    const reset = await req("POST", "/auth/reset-password", { token, newPassword: "seconda-password-2" });
+    expect(reset.status).toBe(200);
+    expect(sentEmails.length).toBe(before + 1);
+    expect(sentEmails.at(-1).body.subject).toContain("Password CoachBoard aggiornata");
+    expect((await req("POST", "/auth/login", EMAIL_COACH)).status).toBe(401);
+    const login = await req("POST", "/auth/login", { email: EMAIL_COACH.email, password: "seconda-password-2" });
+    expect(login.status).toBe(200);
+    emailCoachToken = login.data.token;
+    expect((await req("POST", "/auth/reset-password", { token, newPassword: "terza-password-3" })).status).toBe(400);
+  });
+
+  test("una nuova richiesta invalida il link precedente", async () => {
+    await req("POST", "/auth/forgot-password", { email: EMAIL_COACH.email });
+    const firstText = sentEmails.at(-1).body.text as string;
+    const firstToken = decodeURIComponent(firstText.match(/token=([^\s]+)/)?.[1] ?? "");
+    await req("POST", "/auth/forgot-password", { email: EMAIL_COACH.email });
+    const secondText = sentEmails.at(-1).body.text as string;
+    const secondToken = decodeURIComponent(secondText.match(/token=([^\s]+)/)?.[1] ?? "");
+    expect(secondToken).not.toBe(firstToken);
+    expect((await req("POST", "/auth/reset-password", { token: firstToken, newPassword: "terza-password-3" })).status).toBe(400);
+    expect((await req("POST", "/auth/reset-password", { token: secondToken, newPassword: "terza-password-3" })).status).toBe(200);
+    expect((await req("POST", "/auth/login", { email: EMAIL_COACH.email, password: "terza-password-3" })).status).toBe(200);
+  });
+
+  test("se Resend fallisce la registrazione riesce lo stesso", async () => {
+    installResendMock(500);
+    const code = inviteCodes.at(-1);
+    const r = await req("POST", "/auth/register", {
+      email: "email-guasto@test.it",
+      password: "password-guasto-1",
+      inviteCode: code,
+    });
+    expect(r.status).toBe(201);
+    expect(r.data.role).toBe("coach");
+    globalThis.fetch = originalFetch;
+    delete process.env.RESEND_API_KEY;
+  });
+});
+
 describe("abbonamenti e scadenza", () => {
   test("abbonamento scaduto: login segnala subscriptionExpired", async () => {
     const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
