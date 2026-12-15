@@ -11,16 +11,19 @@ const indexPath = `${distDir}/index.html`;
 // secondi su rete mobile e banda a ogni visita. Ora:
 // - gzip (in memoria, calcolato una volta per file): ~1,5 MB al primo carico
 // - asset con hash nel nome (immutabili per costruzione): cache 1 anno
-// - index.html: no-cache, così ogni deploy è subito visibile
+// - index.html: no-store, così ogni deploy è subito visibile e una PWA
+//   ripresa non può riusare una shell vecchia con bundle superato
 // Nessun cambiamento di comportamento: stessi file, stessi contenuti.
 const COMPRESSIBLE = /\.(js|css|html|json|svg|txt|map)$/i;
 const HASHED_ASSET = /[.-][0-9a-f]{16,}\.[a-z0-9]+$/i;
 const gzipCache = new Map<string, { size: number; body: Uint8Array }>();
 
 function cacheControlFor(pathname: string): string {
-  if (pathname === "/" || pathname.endsWith(".html")) return "no-cache";
+  if (pathname === "/" || pathname.endsWith(".html")) return "no-store";
   if (HASHED_ASSET.test(pathname)) return "public, max-age=31536000, immutable";
-  return "public, max-age=3600";
+  // Asset senza hash (icone, metadata): rivalidare sempre, niente versioni
+  // vecchie servite dalla cache per un'ora dopo un deploy.
+  return "no-cache";
 }
 
 async function staticResponse(request: Request, filePath: string, pathname: string) {
