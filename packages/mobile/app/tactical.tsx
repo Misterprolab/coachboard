@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import {
-  View, Text, StyleSheet, TouchableOpacity, Pressable, ScrollView,
+  View, Text, StyleSheet, TouchableOpacity, ScrollView,
   PanResponder, GestureResponderEvent, PanResponderGestureState, Dimensions,
   Modal, TextInput, Alert, LayoutChangeEvent,
 } from "react-native";
@@ -553,20 +553,36 @@ export default function TacticalScreen() {
   const getTextPR = useCallback((tid: number) => {
     if (!textPRs.current[tid]) {
       const dragStart = { ox: 0, oy: 0 };
+      let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+      let moved = false;
+      const clearLongPress = () => {
+        if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+      };
       textPRs.current[tid] = PanResponder.create({
         onStartShouldSetPanResponder: () => drawModeRef.current === "move",
         onMoveShouldSetPanResponder: () => drawModeRef.current === "move",
         onStartShouldSetPanResponderCapture: () => drawModeRef.current === "move",
+        onMoveShouldSetPanResponderCapture: () => drawModeRef.current === "move",
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {
+          moved = false;
           const t = fieldTextsRef.current.find(t => t.id === tid);
           if (t) { dragStart.ox = t.x; dragStart.oy = t.y; }
+          clearLongPress();
+          longPressTimer = setTimeout(() => {
+            const current = fieldTextsRef.current.find(t => t.id === tid);
+            if (!moved && current) setEditingText({ id: current.id, text: current.text });
+          }, 450);
         },
         onPanResponderMove: (_: GestureResponderEvent, g: PanResponderGestureState) => {
+          if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) { moved = true; clearLongPress(); }
           const nx = Math.max(0, Math.min(FW, dragStart.ox + g.dx));
           const ny = Math.max(0, Math.min(fhRef.current, dragStart.oy + g.dy));
           setFieldTexts(prev => prev.map(t => t.id === tid ? { ...t, x: nx, y: ny } : t));
         },
-        onPanResponderRelease: () => {},
+        onPanResponderRelease: clearLongPress,
+        onPanResponderTerminate: clearLongPress,
       });
     }
     return textPRs.current[tid];
@@ -574,11 +590,25 @@ export default function TacticalScreen() {
 
   const getPlayerPR = useCallback((pid: number) => {
     if (!playerPRs.current[pid]) {
+      let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+      let moved = false;
+      const clearLongPress = () => {
+        if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+      };
+      const finishDrag = () => {
+        clearLongPress();
+        draggingId.current = null;
+        setDraggingIdState(null);
+      };
       playerPRs.current[pid] = PanResponder.create({
         onStartShouldSetPanResponder: () => drawModeRef.current === "move",
         onMoveShouldSetPanResponder: () => drawModeRef.current === "move",
         onStartShouldSetPanResponderCapture: () => drawModeRef.current === "move",
+        onMoveShouldSetPanResponderCapture: () => drawModeRef.current === "move",
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {
+          moved = false;
           draggingId.current = pid;
           setDraggingIdState(pid);
           const pl = playersRef.current.find(p => p.id === pid);
@@ -586,15 +616,23 @@ export default function TacticalScreen() {
             dragStart.current = { ox: pl.x, oy: pl.y };
             pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current });
           }
+          clearLongPress();
+          longPressTimer = setTimeout(() => {
+            const current = playersRef.current.find(p => p.id === pid);
+            if (!moved && current && current.team !== "ball") {
+              setEditingPlayer({ id: current.id, label: current.label });
+            }
+          }, 450);
         },
         onPanResponderMove: (_: GestureResponderEvent, g: PanResponderGestureState) => {
+          if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) { moved = true; clearLongPress(); }
           const maxY = fhRef.current - 14;
           const nx = Math.max(14, Math.min(FW - 14, dragStart.current.ox + g.dx));
           const ny = Math.max(14, Math.min(maxY, dragStart.current.oy + g.dy));
           setPlayers(prev => prev.map(p => p.id === pid ? { ...p, x: nx, y: ny } : p));
         },
-        onPanResponderRelease: () => { draggingId.current = null; setDraggingIdState(null); },
-        onPanResponderTerminate: () => { draggingId.current = null; setDraggingIdState(null); },
+        onPanResponderRelease: finishDrag,
+        onPanResponderTerminate: finishDrag,
       });
     }
     return playerPRs.current[pid];
@@ -1177,8 +1215,13 @@ export default function TacticalScreen() {
                 const isBall = p.team === "ball";
                 const isAway = p.team === "away";
                 return (
-                  <Pressable
+                  // View, non Pressable: Pressable sovrascrive gli handler responder
+                  // del PanResponder e impedisce il trascinamento su web/touch.
+                  <View
                     key={p.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={isBall ? t("Pallone", "Ball") : p.label || t("Giocatore", "Player")}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     style={[
                       s.token,
                       isBall && s.tokenBall,
@@ -1195,32 +1238,33 @@ export default function TacticalScreen() {
                       },
                     ]}
                     {...pr.panHandlers}
-                    onLongPress={!isBall ? () => setEditingPlayer({ id: p.id, label: p.label }) : undefined}
-                    delayLongPress={300}
                   >
                     {(p.label !== "") && (
-                      <Text style={[s.tokenLabel, isBall && { fontSize: 18 }]}>{p.label}</Text>
+                      <Text pointerEvents="none" style={[s.tokenLabel, isBall && { fontSize: 18 }]}>{p.label}</Text>
                     )}
-                  </Pressable>
+                  </View>
                 );
               })}
               {/* Testi liberi sul campo */}
               {fieldTexts.map(ft => {
                 const pr = getTextPR(ft.id);
                 return (
-                  <Pressable
+                  <View
                     key={ft.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={ft.text}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     style={{
                       position: "absolute",
                       left: ft.x,
                       top: ft.y,
                       zIndex: 100,
+                      // @ts-ignore proprietà web: il drag non deve far scorrere la pagina
+                      touchAction: "none", cursor: "grab", userSelect: "none",
                     }}
                     {...pr.panHandlers}
-                    onLongPress={() => setEditingText({ id: ft.id, text: ft.text })}
-                    delayLongPress={300}
                   >
-                    <Text style={{
+                    <Text pointerEvents="none" style={{
                       color: "#fff",
                       fontSize: 11,
                       fontWeight: "700",
@@ -1230,7 +1274,7 @@ export default function TacticalScreen() {
                       borderRadius: 4,
                       overflow: "hidden",
                     }}>{ft.text}</Text>
-                  </Pressable>
+                  </View>
                 );
               })}
             </View>
@@ -1294,6 +1338,8 @@ function mkStyles(c: ThemeColors) {
     token: {
       position: "absolute", width: 28, height: 28, borderRadius: 14,
       alignItems: "center", justifyContent: "center",
+      // @ts-ignore proprietà web: il drag non deve far scorrere la pagina
+      touchAction: "none", cursor: "grab", userSelect: "none",
       elevation: 6,
       shadowColor: "#000", shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.5, shadowRadius: 4,
     },
