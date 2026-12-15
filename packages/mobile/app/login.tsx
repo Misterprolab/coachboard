@@ -249,8 +249,10 @@ export default function LoginScreen() {
               autoComplete={mode === "register" ? "email" : "username"}
               textContentType={mode === "register" ? "emailAddress" : "username"}
             />
-            {mode === "login" && (
+            {mode === "login" ? (
               <Text style={styles.hint}>Account già esistenti: puoi accedere anche con il tuo username.</Text>
+            ) : (
+              <Text style={styles.hint}>La usiamo per il benvenuto, il recupero password e le comunicazioni sull'abbonamento. Niente spam.</Text>
             )}
 
             <Text style={styles.label}>Password</Text>
