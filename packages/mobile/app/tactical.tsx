@@ -5,61 +5,31 @@ import {
   Modal, TextInput, LayoutChangeEvent,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getEmail } from "../lib/authStore";
 import { useTheme } from "../lib/themeStore";
 import type { ThemeColors } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
 import { ArrowLeft, Eraser, ArrowCounterClockwise, ArrowRight, Minus, Cursor, FloppyDisk, FolderOpen, FilePdf, ImageSquare, BookmarkSimple, BookOpen } from "phosphor-react-native";
 import { exportSchemePdf } from "../lib/pdfExport";
 import { useProfile } from "../lib/profile";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { createExercise as dbCreateExercise } from "../lib/db/queries";
-import { saveScheme, type TacticalScheme } from "../lib/tacticalSync";
+import { saveScheme, flushSyncQueue, type TacticalScheme } from "../lib/tacticalSync";
+import {
+  fitField, rescalePoints, rescaleLines, dragCoord, normalizeCoord,
+  FIELD_RATIOS, type FieldType, type FieldDims,
+} from "../lib/tacticalGeometry";
 import { DotsThreeVertical } from "phosphor-react-native";
 import { useDiagramStore } from "../lib/diagramStore";
 import Svg, { Circle, Line, Rect, Path, G } from "react-native-svg";
 import { showToast } from "../lib/toastStore";
 import { showAlert } from "../lib/alert";
 
-// ─── Storage helpers ──────────────────────────────────────────────────────────
-function getTacticalStorageKey(): string {
-  const email = getEmail();
-  const userKey = email ? email.replace(/[^a-zA-Z0-9]/g, "_") : "anon";
-  return `tactical_boards_v1_${userKey}`;
-}
-
-export type TacticBoard = {
-  id: string;
-  name: string;
-  formation: string;
-  fieldType: FieldType;
-  players: PlayerToken[];
-  lines: DrawnLine[];
-  fieldTexts?: FieldText[];
-  savedAt: number;
-};
-
-async function loadAllBoards(): Promise<TacticBoard[]> {
-  try {
-    const raw = await AsyncStorage.getItem(getTacticalStorageKey());
-    return raw ? JSON.parse(raw) : [];
-  } catch { return []; }
-}
-
-async function saveBoardToStorage(board: TacticBoard): Promise<void> {
-  const all = await loadAllBoards();
-  const idx = all.findIndex(b => b.id === board.id);
-  if (idx >= 0) all[idx] = board; else all.unshift(board);
-  await AsyncStorage.setItem(getTacticalStorageKey(), JSON.stringify(all));
-}
-
 // ─── Dimensions ───────────────────────────────────────────────────────────────
-const SCREEN_W = Dimensions.get("window").width;
-// Desktop: campo leggibile e centrato, non largo quanto il monitor.
-const FW = Math.min(SCREEN_W - 32, 560);
+// Misura iniziale prima del primo layout; poi il campo si adatta all'area
+// reale (resize/rotazione/desktop con cap 560px) via fitField, e le
+// coordinate vengono riscalate in proporzione a ogni cambio misura.
+const INITIAL_DIMS: FieldDims = fitField(Dimensions.get("window").width, 0, "full");
 
-type FieldType = "full" | "half" | "threequarter";
 type DrawMode = "move" | "arrow" | "line";
 type TeamType = "home" | "away" | "ball";
 
@@ -85,12 +55,6 @@ interface FieldText {
   y: number;
   text: string;
 }
-
-const FH_MAP: Record<FieldType, number> = {
-  full: FW * 1.55,
-  half: FW * 0.85,
-  threequarter: FW * 1.18,
-};
 
 // ─── Formations ───────────────────────────────────────────────────────────────
 const FORMATIONS: Record<string, { label: string; positions: { x: number; y: number; label: string; color: string }[] }> = {
@@ -237,11 +201,11 @@ function normalizeLabel(label: string): string {
   const map: Record<string, string> = { MCB: "MCD", MCO: "TRQ", MC: "CC", MED: "MCD", AC: "PC", AT: "PC" };
   return map[label] ?? label;
 }
-function buildPlayers(formKey: string, fh: number): PlayerToken[] {
+function buildPlayers(formKey: string, dims: FieldDims): PlayerToken[] {
   return FORMATIONS[formKey].positions.map((p, i) => ({
     id: i,
-    x: p.x * FW,
-    y: p.y * fh,
+    x: p.x * dims.w,
+    y: p.y * dims.h,
     label: p.label,
     color: p.color, // colore per linea come nel campo Formazione
     team: "home" as TeamType,
@@ -363,7 +327,7 @@ export default function TacticalScreen() {
 
   const [fieldType, setFieldType] = useState<FieldType>("full");
   const [formation, setFormation] = useState("4-3-3");
-  const [players, setPlayers] = useState<PlayerToken[]>(() => buildPlayers("4-3-3", FW * 1.55));
+  const [players, setPlayers] = useState<PlayerToken[]>(() => buildPlayers("4-3-3", INITIAL_DIMS));
   const [lines, setLines] = useState<DrawnLine[]>([]);
   const [drawMode, setDrawMode] = useState<DrawMode>("move");
   const [preview, setPreview] = useState<{ x1: number; y1: number; x2: number; y2: number; type: "arrow" | "line" } | null>(null);
@@ -385,6 +349,7 @@ export default function TacticalScreen() {
   const [currentBoardName, setCurrentBoardName] = useState<string>("");
   const [boardNotes, setBoardNotes] = useState<string>("");
   const [boardCategory, setBoardCategory] = useState<string | undefined>(undefined);
+  const [boardFavorite, setBoardFavorite] = useState(false);
   // Modal salva in libreria
   const [saveLibraryModalVisible, setSaveLibraryModalVisible] = useState(false);
   const [libraryForm, setLibraryForm] = useState({ name: "", category: "tattica", description: "", duration: "30", players: "", intensity: "media", materials: "" });
@@ -397,64 +362,78 @@ export default function TacticalScreen() {
   const [newTextValue, setNewTextValue] = useState("");
   const [editingText, setEditingText] = useState<{ id: number; text: string } | null>(null);
 
-  // Dynamic field dimensions: fit field into available area preserving aspect ratio
-  const RATIO_MAP: Record<FieldType, number> = { full: 1.55, half: 0.85, threequarter: 1.18 };
-  const ratio = RATIO_MAP[fieldType];
-  const fw = fieldAreaWidth > 0 ? fieldAreaWidth : FW;
-  // Height based on width; if it overflows available height, constrain by height instead
-  const fhByWidth = fw * ratio;
-  const fh = fieldAreaHeight > 0 && fhByWidth > fieldAreaHeight
-    ? fieldAreaHeight
-    : fhByWidth > 0 ? fhByWidth : FW * ratio;
-  // If constrained by height, recalc width
-  const fwFinal = fieldAreaHeight > 0 && fhByWidth > fieldAreaHeight ? fieldAreaHeight / ratio : fw;
-  // Use these as the actual field dimensions
-  // (reassign for clarity)
-  // fw -> fwFinal, fh already correct
-  const scale = 1; // no CSS scale needed anymore
+  // Misura reale del campo: entra nell'area disponibile preservando il
+  // rapporto d'aspetto (se l'altezza è poca si restringe la larghezza,
+  // mai campo schiacciato). Prima del primo layout: misura iniziale.
+  const dims: FieldDims = fieldAreaWidth > 0 || fieldAreaHeight > 0
+    ? fitField(fieldAreaWidth, fieldAreaHeight, fieldType)
+    : fieldType === "full" ? INITIAL_DIMS : fitField(INITIAL_DIMS.w + 32, 0, fieldType);
+  const fw = dims.w;
+  const fh = dims.h;
 
   const drawModeRef = useRef<DrawMode>("move");
   const playersRef = useRef(players);
   const linesRef = useRef(lines);
-  const fhRef = useRef(fh);
+  const dimsRef = useRef<FieldDims>(dims);
   const lineCounter = useRef(1000);
-  const drawStartRef = useRef<{ x: number; y: number } | null>(null);
-  const dragStart = useRef({ ox: 0, oy: 0 });
+  const drawStartRef = useRef<{ nx: number; ny: number } | null>(null);
+  // Partenza drag normalizzata (0..1): immune ai cambi misura a metà gesto.
+  const dragStart = useRef({ nx: 0, ny: 0 });
   // Absolute position of the field view on screen (for pageX/Y → local coord conversion)
   const fieldViewRef = useRef<View>(null);
   const fieldOrigin = useRef({ x: 0, y: 0 });
-  const scaleRef = useRef(1);
   const draggingId = useRef<number | null>(null);
   const playerPRs = useRef<Record<number, ReturnType<typeof PanResponder.create>>>({});
 
-  type Snapshot = { players: PlayerToken[]; lines: DrawnLine[]; fieldTexts: FieldText[] };
+  type Snapshot = { players: PlayerToken[]; lines: DrawnLine[]; fieldTexts: FieldText[]; dims: FieldDims };
   const undoStack = useRef<Snapshot[]>([]);
 
-  const pushUndo = useCallback((snap: Snapshot) => {
-    undoStack.current = [...undoStack.current.slice(-49), snap];
+  const pushUndo = useCallback((snap: Omit<Snapshot, "dims">) => {
+    undoStack.current = [...undoStack.current.slice(-49), { ...snap, dims: dimsRef.current }];
   }, []);
 
   const undo = useCallback(() => {
     if (undoStack.current.length === 0) return;
     const prev = undoStack.current[undoStack.current.length - 1];
     undoStack.current = undoStack.current.slice(0, -1);
-    setPlayers(prev.players);
-    setLines(prev.lines);
-    setFieldTexts(prev.fieldTexts);
+    // Lo snapshot può essere di una misura campo precedente (resize nel
+    // frattempo): riscalalo sulla misura attuale, niente salti.
+    setPlayers(rescalePoints(prev.players, prev.dims, dimsRef.current));
+    setLines(rescaleLines(prev.lines, prev.dims, dimsRef.current));
+    setFieldTexts(rescalePoints(prev.fieldTexts, prev.dims, dimsRef.current));
     playerPRs.current = {};
   }, []);
 
   useEffect(() => { drawModeRef.current = drawMode; }, [drawMode]);
   useEffect(() => { playersRef.current = players; }, [players]);
   useEffect(() => { linesRef.current = lines; }, [lines]);
-  useEffect(() => { fhRef.current = fh; }, [fh]);
-  useEffect(() => { scaleRef.current = scale; }, [scale]);
-  // Re-measure field origin whenever scale changes (transform shifts visual position)
+  // Resize/rotazione/cambio tipo campo: riscalo pedine, frecce e testi in
+  // proporzione alla nuova misura. Le posizioni relative sul campo restano
+  // identiche a qualsiasi larghezza (telefono, desktop cap 560px, rotazione).
+  const prevDimsRef = useRef<FieldDims | null>(null);
   useEffect(() => {
+    const prev = prevDimsRef.current;
+    prevDimsRef.current = dims;
+    dimsRef.current = dims;
+    if (!prev || (Math.abs(prev.w - dims.w) < 0.5 && Math.abs(prev.h - dims.h) < 0.5)) return;
+    setPlayers(cur => rescalePoints(cur, prev, dims));
+    setLines(cur => rescaleLines(cur, prev, dims));
+    setFieldTexts(cur => rescalePoints(cur, prev, dims));
+    setPreview(cur => cur ? rescaleLines([cur], prev, dims)[0] : cur);
+    // Origine schermo del campo: cambia con la misura, rimisurala.
     fieldViewRef.current?.measure((_x, _y, _w, _h, px, py) => {
       fieldOrigin.current = { x: px, y: py };
     });
-  }, [scale]);
+  }, [dims.w, dims.h]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Ritorno rete/focus: ritenta la coda offline degli schemi.
+  useFocusEffect(useCallback(() => { flushSyncQueue().catch(() => {}); }, []));
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.addEventListener) return;
+    const retry = () => { flushSyncQueue().catch(() => {}); };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, []);
 
   useEffect(() => {
     if (params.boardData) {
@@ -463,20 +442,27 @@ export default function TacticalScreen() {
         setFieldType(board.fieldType ?? "full");
         setFormation(board.formation ?? "4-3-3");
         // Riscala le coordinate salvate sul campo attuale e uniforma codici/colore per linea.
-        const srcW = board.fieldW ?? FW;
-        const srcH = board.fieldH ?? FW * 1.55;
-        const dstH = FW * (board.fieldType === "half" ? 0.85 : board.fieldType === "threequarter" ? 1.18 : 1.55);
-        const sx = FW / srcW, sy = dstH / srcH;
-        setPlayers((board.players ?? []).map((pl: any) => {
+        const ft: FieldType = board.fieldType ?? "full";
+        const src: FieldDims = {
+          w: board.fieldW > 0 ? board.fieldW : INITIAL_DIMS.w,
+          h: board.fieldH > 0 ? board.fieldH : (board.fieldW > 0 ? board.fieldW : INITIAL_DIMS.w) * FIELD_RATIOS[ft],
+        };
+        const dst = fitField(dimsRef.current.w + 32, dimsRef.current.h, ft);
+        setPlayers(rescalePoints((board.players ?? []).map((pl: any) => {
           const label = normalizeLabel(pl.label ?? "");
-          return { ...pl, label, x: (pl.x ?? 0) * sx, y: (pl.y ?? 0) * sy, color: pl.team === "home" ? colorForLabel(label) : pl.color };
-        }));
-        setLines((board.lines ?? []).map((l: any) => ({ ...l, x1: l.x1 * sx, y1: l.y1 * sy, x2: l.x2 * sx, y2: l.y2 * sy })));
-        setFieldTexts((board.fieldTexts ?? []).map((ft: any) => ({ ...ft, x: ft.x * sx, y: ft.y * sy })));
+          return { ...pl, label, x: pl.x ?? 0, y: pl.y ?? 0, color: pl.team === "home" ? colorForLabel(label) : pl.color };
+        }), src, dst));
+        setLines(rescaleLines(board.lines ?? [], src, dst));
+        setFieldTexts(rescalePoints(board.fieldTexts ?? [], src, dst));
+        // Le coordinate caricate sono già a misura dst: l'effetto resize deve
+        // riscalare da dst alla misura reale, non dalla misura precedente.
+        prevDimsRef.current = dst;
+        dimsRef.current = dst;
         setCurrentBoardId(board.id);
         setCurrentBoardName(board.name);
         setBoardNotes(board.notes ?? "");
         setBoardCategory(board.category ?? undefined);
+        setBoardFavorite(!!board.favorite);
         playerPRs.current = {};
         undoStack.current = [];
       } catch { /* ignore */ }
@@ -487,19 +473,18 @@ export default function TacticalScreen() {
   const changeFormation = (f: string) => {
     undoStack.current = [];
     setFormation(f);
-    setPlayers(buildPlayers(f, fh));
+    setPlayers(buildPlayers(f, dims));
     setLines([]);
     setPreview(null);
     playerPRs.current = {};
   };
 
   const changeField = (ft: FieldType) => {
+    if (ft === fieldType) return;
     undoStack.current = [];
-    const oldFH = FH_MAP[fieldType];
-    const newFH = FH_MAP[ft];
     setFieldType(ft);
-    // Rescale existing player Y coords proportionally to new field height
-    setPlayers(prev => prev.map(p => ({ ...p, y: (p.y / oldFH) * newFH })));
+    // Pedine e testi vengono riscalati in proporzione dall'effetto resize
+    // (la nuova misura dipende da area e rapporto del nuovo tipo campo).
     setLines([]);
     setPreview(null);
     playerPRs.current = {};
@@ -513,8 +498,8 @@ export default function TacticalScreen() {
     const row = Math.floor(homeManual / 5);
     setPlayers(prev => [...prev, {
       id: newId,
-      x: FW * (0.15 + col * 0.175),
-      y: fhRef.current * (0.75 - row * 0.18),
+      x: dimsRef.current.w * (0.15 + col * 0.175),
+      y: dimsRef.current.h * (0.75 - row * 0.18),
       label: "",
       color: HOME_MANUAL_COLOR,
       team: "home",
@@ -531,8 +516,8 @@ export default function TacticalScreen() {
     const row = Math.floor(awayCount / 6);
     setPlayers(prev => [...prev, {
       id: newId,
-      x: FW * (0.08 + col * 0.165),
-      y: fhRef.current * (0.12 + row * 0.10),
+      x: dimsRef.current.w * (0.08 + col * 0.165),
+      y: dimsRef.current.h * (0.12 + row * 0.10),
       label: "",
       color: AWAY_COLOR,
       team: "away",
@@ -542,19 +527,19 @@ export default function TacticalScreen() {
   const addBall = () => {
     pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current });
     const newId = Date.now() + 1;
-    setPlayers(prev => [...prev, { id: newId, x: FW / 2, y: fhRef.current * 0.50, label: "⚽", color: "#ffffff", team: "ball" }]);
+    setPlayers(prev => [...prev, { id: newId, x: dimsRef.current.w / 2, y: dimsRef.current.h * 0.50, label: "⚽", color: "#ffffff", team: "ball" }]);
   };
 
   const addFieldText = (text: string) => {
     if (!text.trim()) return;
     pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current });
     const newId = Date.now() + 2;
-    setFieldTexts(prev => [...prev, { id: newId, x: FW / 2, y: fhRef.current * 0.50, text: text.trim() }]);
+    setFieldTexts(prev => [...prev, { id: newId, x: dimsRef.current.w / 2, y: dimsRef.current.h * 0.50, text: text.trim() }]);
   };
 
   const getTextPR = useCallback((tid: number) => {
     if (!textPRs.current[tid]) {
-      const dragStart = { ox: 0, oy: 0 };
+      const dragStart = { nx: 0, ny: 0 };
       let longPressTimer: ReturnType<typeof setTimeout> | null = null;
       let moved = false;
       const clearLongPress = () => {
@@ -570,7 +555,10 @@ export default function TacticalScreen() {
         onPanResponderGrant: () => {
           moved = false;
           const t = fieldTextsRef.current.find(t => t.id === tid);
-          if (t) { dragStart.ox = t.x; dragStart.oy = t.y; }
+          if (t) {
+            dragStart.nx = normalizeCoord(t.x, dimsRef.current.w);
+            dragStart.ny = normalizeCoord(t.y, dimsRef.current.h);
+          }
           clearLongPress();
           longPressTimer = setTimeout(() => {
             const current = fieldTextsRef.current.find(t => t.id === tid);
@@ -579,8 +567,8 @@ export default function TacticalScreen() {
         },
         onPanResponderMove: (_: GestureResponderEvent, g: PanResponderGestureState) => {
           if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) { moved = true; clearLongPress(); }
-          const nx = Math.max(0, Math.min(FW, dragStart.ox + g.dx));
-          const ny = Math.max(0, Math.min(fhRef.current, dragStart.oy + g.dy));
+          const nx = dragCoord(dragStart.nx, g.dx, dimsRef.current.w, 0);
+          const ny = dragCoord(dragStart.ny, g.dy, dimsRef.current.h, 0);
           setFieldTexts(prev => prev.map(t => t.id === tid ? { ...t, x: nx, y: ny } : t));
         },
         onPanResponderRelease: clearLongPress,
@@ -615,7 +603,10 @@ export default function TacticalScreen() {
           setDraggingIdState(pid);
           const pl = playersRef.current.find(p => p.id === pid);
           if (pl) {
-            dragStart.current = { ox: pl.x, oy: pl.y };
+            dragStart.current = {
+              nx: normalizeCoord(pl.x, dimsRef.current.w),
+              ny: normalizeCoord(pl.y, dimsRef.current.h),
+            };
             pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current });
           }
           clearLongPress();
@@ -628,9 +619,8 @@ export default function TacticalScreen() {
         },
         onPanResponderMove: (_: GestureResponderEvent, g: PanResponderGestureState) => {
           if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) { moved = true; clearLongPress(); }
-          const maxY = fhRef.current - 14;
-          const nx = Math.max(14, Math.min(FW - 14, dragStart.current.ox + g.dx));
-          const ny = Math.max(14, Math.min(maxY, dragStart.current.oy + g.dy));
+          const nx = dragCoord(dragStart.current.nx, g.dx, dimsRef.current.w, 14);
+          const ny = dragCoord(dragStart.current.ny, g.dy, dimsRef.current.h, 14);
           setPlayers(prev => prev.map(p => p.id === pid ? { ...p, x: nx, y: ny } : p));
         },
         onPanResponderRelease: finishDrag,
@@ -640,18 +630,12 @@ export default function TacticalScreen() {
     return playerPRs.current[pid];
   }, []);
 
-  // Convert a raw touch event to field-local coordinates, accounting for scale transform.
-  // pageX/Y are absolute screen coords; fieldOrigin is the unscaled top-left of the field view.
-  // Because we apply CSS scale from the center, the visual origin is shifted:
-  //   visualOriginX = fieldOrigin.x - (FW * (1 - s) / 2)
-  //   localX = (pageX - visualOriginX) / s
+  // pageX/Y (coordinate schermo) → coordinate locali del campo, usando
+  // l'origine misurata e la misura attuale: corretto a ogni resize.
   const toFieldCoords = useCallback((pageX: number, pageY: number): { x: number; y: number } => {
-    const s = scaleRef.current;
-    const ox = fieldOrigin.current.x - (FW * (1 - s)) / 2;
-    const oy = fieldOrigin.current.y - (fhRef.current * (1 - s)) / 2;
     return {
-      x: Math.max(0, Math.min(FW, (pageX - ox) / s)),
-      y: Math.max(0, Math.min(fhRef.current, (pageY - oy) / s)),
+      x: Math.max(0, Math.min(dimsRef.current.w, pageX - fieldOrigin.current.x)),
+      y: Math.max(0, Math.min(dimsRef.current.h, pageY - fieldOrigin.current.y)),
     };
   }, []);
 
@@ -665,7 +649,10 @@ export default function TacticalScreen() {
       onPanResponderGrant: (e: GestureResponderEvent) => {
         const { pageX, pageY } = e.nativeEvent;
         const { x, y } = toFieldCoords(pageX, pageY);
-        drawStartRef.current = { x, y };
+        drawStartRef.current = {
+          nx: normalizeCoord(x, dimsRef.current.w),
+          ny: normalizeCoord(y, dimsRef.current.h),
+        };
         const mode = drawModeRef.current as "arrow" | "line";
         setPreview({ x1: x, y1: y, x2: x, y2: y, type: mode });
       },
@@ -674,18 +661,23 @@ export default function TacticalScreen() {
         const { pageX, pageY } = e.nativeEvent;
         const { x: x2, y: y2 } = toFieldCoords(pageX, pageY);
         const mode = drawModeRef.current as "arrow" | "line";
-        setPreview({ x1: drawStartRef.current.x, y1: drawStartRef.current.y, x2, y2, type: mode });
+        setPreview({
+          x1: drawStartRef.current.nx * dimsRef.current.w,
+          y1: drawStartRef.current.ny * dimsRef.current.h,
+          x2, y2, type: mode,
+        });
       },
       onPanResponderRelease: (e: GestureResponderEvent) => {
         if (!drawStartRef.current) return;
         const { pageX, pageY } = e.nativeEvent;
         const { x: x2, y: y2 } = toFieldCoords(pageX, pageY);
-        const dx = x2 - drawStartRef.current.x;
-        const dy = y2 - drawStartRef.current.y;
+        const dx = x2 - drawStartRef.current.nx * dimsRef.current.w;
+        const dy = y2 - drawStartRef.current.ny * dimsRef.current.h;
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist > 8) {
           const mode = drawModeRef.current as "arrow" | "line";
-          const { x: x1, y: y1 } = drawStartRef.current;
+          const x1 = drawStartRef.current.nx * dimsRef.current.w;
+          const y1 = drawStartRef.current.ny * dimsRef.current.h;
           pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current });
           setLines(prev => [...prev, { id: lineCounter.current++, x1, y1, x2, y2, type: mode }]);
         }
@@ -723,7 +715,7 @@ export default function TacticalScreen() {
         <circle cx="${pW / 2}" cy="${pH / 2}" r="${pW * 0.13}" fill="none" stroke="${lc}" stroke-width="1.2"/>
       ` : ""}
     `;
-    const scaleX = pW / FW;
+    const scaleX = pW / fw;
     const scaleY = pH / fh;
     const playerTokens = players.map(p => {
       const px = p.x * scaleX; const py = p.y * scaleY;
@@ -802,7 +794,7 @@ export default function TacticalScreen() {
         players: players.map(pl => ({ x: pl.x, y: pl.y, label: pl.label, color: pl.color, team: pl.team })),
         lines: lines.map(l => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2, type: l.type })),
         fieldTexts: fieldTexts.map(ft => ({ x: ft.x, y: ft.y, text: ft.text })),
-        fieldW: FW,
+        fieldW: fw,
         fieldH: fh,
       }
     );
@@ -816,11 +808,13 @@ export default function TacticalScreen() {
       formation,
       fieldType,
       category: boardCategory,
+      // Senza questo, risalvare uno schema preferito lo de-preferiva.
+      favorite: boardFavorite,
       notes: boardNotes.trim() || undefined,
       players: players.map(pl => ({ ...pl })),
       lines: lines.map(l => ({ ...l })),
       fieldTexts: fieldTexts.map(ft => ({ ...ft })),
-      fieldW: FW,
+      fieldW: fw,
       fieldH: fh,
       savedAt: Date.now(),
     };
@@ -828,9 +822,11 @@ export default function TacticalScreen() {
     setCurrentBoardId(saved.id);
     setCurrentBoardName(saved.name);
     setSaveModalVisible(false);
-    showToast(saved.pendingSync
-      ? t(`Salvato sul dispositivo, si sincronizzerà appena torna la rete`, `Saved on device, will sync when back online`)
-      : t(`Salvato sul server ✓ "${saved.name}"`, `Saved to server ✓ "${saved.name}"`));
+    showToast(saved.syncError
+      ? t(`Salvato solo sul dispositivo: ${saved.syncError}`, `Saved on device only: ${saved.syncError}`)
+      : saved.pendingSync
+        ? t(`Salvato sul dispositivo, si sincronizzerà appena torna la rete`, `Saved on device, will sync when back online`)
+        : t(`Salvato sul server ✓ "${saved.name}"`, `Saved to server ✓ "${saved.name}"`));
   };
 
   return (
@@ -1115,7 +1111,7 @@ export default function TacticalScreen() {
             <Text style={{ fontSize: 15, fontWeight: "800", color: c.text, marginBottom: 8 }}>{t("Azioni", "Actions")}</Text>
             {[
               { label: t("Annulla ultima azione", "Undo last action"), icon: <ArrowCounterClockwise color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); undo(); } },
-              { label: t("Pulisci campo", "Clear pitch"), icon: <Eraser color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current }); setLines([]); setPlayers(buildPlayers(formation, fh)); setFieldTexts([]); playerPRs.current = {}; textPRs.current = {}; } },
+              { label: t("Pulisci campo", "Clear pitch"), icon: <Eraser color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); pushUndo({ players: playersRef.current, lines: linesRef.current, fieldTexts: fieldTextsRef.current }); setLines([]); setPlayers(buildPlayers(formation, dims)); setFieldTexts([]); playerPRs.current = {}; textPRs.current = {}; } },
               { label: t("Libreria schemi (server)", "Scheme library (server)"), icon: <FolderOpen color={c.textMuted} size={19} />, fn: () => { setMenuOpen(false); router.push({ pathname: "/tactical-library", params: { from: "tactical" } } as any); } },
               { label: t("PDF di questo schema", "PDF of this scheme"), icon: <FilePdf color="#D4AF37" size={19} weight="fill" />, fn: () => { setMenuOpen(false); handleExportPdf(); } },
               { label: t("Libro schemi PDF (tutti gli schemi)", "Scheme book PDF (all schemes)"), icon: <BookOpen color="#D4AF37" size={19} weight="fill" />, fn: () => { setMenuOpen(false); router.push({ pathname: "/tactical-library", params: { from: "tactical", select: "1" } } as any); } },
@@ -1185,21 +1181,16 @@ export default function TacticalScreen() {
       {/* Field — fixed, no scroll, scales to fit available height */}
       <View
         style={s.fieldArea}
-        onLayout={(e: LayoutChangeEvent) => setFieldAreaHeight(e.nativeEvent.layout.height)}
+        onLayout={(e: LayoutChangeEvent) => {
+          setFieldAreaWidth(e.nativeEvent.layout.width);
+          setFieldAreaHeight(e.nativeEvent.layout.height);
+        }}
       >
         {fieldAreaHeight > 0 && (
-          <View style={[
-            s.fieldScaler,
-            {
-              width: FW,
-              height: fh,
-              transform: [{ scale }],
-              marginTop: scale < 1 ? -(fh * (1 - scale)) / 2 : 0,
-            },
-          ]}>
+          <View style={[s.fieldScaler, { width: fw, height: fh }]}>
             <View
               ref={fieldViewRef}
-              style={[s.field, { width: FW, height: fh }]}
+              style={[s.field, { width: fw, height: fh }]}
               onLayout={() => {
                 fieldViewRef.current?.measure((_x, _y, _w, _h, px, py) => {
                   fieldOrigin.current = { x: px, y: py };
@@ -1207,7 +1198,7 @@ export default function TacticalScreen() {
               }}
               {...(drawMode !== "move" ? fieldPR.panHandlers : {})}
             >
-              <Svg width={FW} height={fh} style={StyleSheet.absoluteFill} pointerEvents="none">
+              <Svg width={fw} height={fh} style={StyleSheet.absoluteFill} pointerEvents="none">
                 {renderField()}
                 <DrawnLines lines={lines} preview={preview} />
               </Svg>
