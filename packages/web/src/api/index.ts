@@ -87,6 +87,15 @@ type AuthEnv = { Variables: { userId: string; userRole: string; subscriptionExpi
 // superadmin → proprietario: pieni poteri, gestisce anche gli admin
 const STAFF_ROLES = ['admin', 'superadmin'];
 const isStaffRole = (r: string | null | undefined) => !!r && STAFF_ROLES.includes(r);
+// Unica definizione di scadenza: stato 'expired' OPPURE data passata.
+// Login, /auth/me, middleware e admin devono dare sempre la stessa risposta,
+// altrimenti l'app può mostrare "licenza scaduta" a chi non lo è (o viceversa).
+const isSubscriptionExpired = (
+  role: string | null | undefined,
+  status: string | null | undefined,
+  expiry: number | null | undefined,
+  now = Date.now(),
+) => !isStaffRole(role) && (status === 'expired' || (!!expiry && now > expiry));
 
 // ADMIN_EMAILS: lista separata da virgole. La prima email è il superadmin,
 // le altre sono admin. Fallback: la vecchia ADMIN_EMAIL singola (= superadmin).
@@ -118,7 +127,7 @@ function recordAuthFailure(key: string) {
 // cambio password. Nel DB resta solo l'esito (tipo/stato/id provider), mai
 // destinatario, contenuto, token o chiave.
 async function deliverEmail(kind: EmailKind, to: string, message: { subject: string; text: string; html: string }, idempotencyKey?: string) {
-  const result = await sendEmail({ to, ...message, idempotencyKey });
+  const result = await sendEmail({ to, ...message, idempotencyKey, kind });
   try {
     await db.insert(emailEvents).values({
       id: randomUUID(),
@@ -167,10 +176,7 @@ const authMiddleware = async (c: any, next: any) => {
   // Abbonamento scaduto (solo coach): lettura e login restano possibili,
   // le scritture sono bloccate lato server. Admin/superadmin esenti.
   // Unica eccezione: il cambio password, per non intrappolare chi ha la provvisoria.
-  const subscriptionExpired = !isStaffRole(dbUser.role) && (
-    dbUser.subscriptionStatus === 'expired' ||
-    (!!dbUser.subscriptionExpiry && Date.now() > dbUser.subscriptionExpiry)
-  );
+  const subscriptionExpired = isSubscriptionExpired(dbUser.role, dbUser.subscriptionStatus, dbUser.subscriptionExpiry);
   c.set('subscriptionExpired', subscriptionExpired);
   const method = c.req.method;
   const isWrite = method !== 'GET' && method !== 'HEAD';
@@ -895,7 +901,7 @@ const app = new Hono()
       }
     }
     const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
-    const subscriptionExpired = !isStaffRole(user.role) && !!subExpiry && now > subExpiry;
+    const subscriptionExpired = isSubscriptionExpired(user.role, subStatus, subExpiry, now);
     return c.json({
       token,
       role: user.role,
@@ -1070,7 +1076,7 @@ const app = new Hono()
     }).from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
-    const subscriptionExpired = !isStaffRole(user.role) && !!user.subscriptionExpiry && now > user.subscriptionExpiry;
+    const subscriptionExpired = isSubscriptionExpired(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
     const { stripeSubscriptionId, ...publicUser } = user as any;
     return c.json({
       ...publicUser,
@@ -1497,7 +1503,7 @@ const app = new Hono()
         ...u,
         blocked: !!u.blocked,
         mustChangePassword: !!u.mustChangePassword,
-        subscriptionExpired: !isStaffRole(u.role) && !!u.subscriptionExpiry && now > u.subscriptionExpiry,
+        subscriptionExpired: isSubscriptionExpired(u.role, u.subscriptionStatus, u.subscriptionExpiry, now),
       }))
       .sort((a, b) => (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
     return c.json(result, 200);
