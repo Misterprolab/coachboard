@@ -4,7 +4,7 @@
 // negativo senza lanciare eccezioni: registrazione e recupero non devono mai
 // rompersi per colpa dell'email.
 
-export type EmailKind = "welcome" | "password_reset" | "password_changed" | "test";
+export type EmailKind = "welcome" | "password_reset" | "password_changed" | "email_verification" | "email_changed" | "test";
 
 export type EmailResult = {
   sent: boolean;
@@ -230,6 +230,65 @@ export function passwordChangedEmail() {
      ${button(`${APP_URL}/login`, "Accedi a CoachBoard")}
      <p style="font-size:14px;line-height:1.6;color:#4c5a50;margin:0">Se non sei stato tu, contatta subito MisterProLab su Instagram a <strong>@misterprolab</strong>.</p>`,
     "Ricevi questa email perché la password del tuo account CoachBoard è stata modificata.",
+  );
+  return { subject, text, html };
+}
+
+export function verifyEmailEmail(verifyUrl: string, username: string | null) {
+  const subject = "Verifica l'email del tuo account CoachBoard";
+  const usernameLine = username
+    ? `Il tuo account resta lo stesso, con tutti i tuoi dati: potrai accedere sia con questa email sia con il tuo username ${username}.`
+    : "Il tuo account resta lo stesso, con tutti i tuoi dati.";
+  const text = [
+    "Hai chiesto di collegare questa email al tuo account CoachBoard.",
+    "",
+    `Conferma entro 60 minuti: ${verifyUrl}`,
+    "",
+    usernameLine,
+    "Da quel momento potrai recuperare la password da solo con il link via email, senza scrivere all'assistenza.",
+    "",
+    "Il link vale una sola volta. Se non hai fatto tu la richiesta, ignora questa email: il tuo account resta invariato.",
+    "",
+    "Ricevi questa email perché è stato chiesto di collegare questo indirizzo a un account CoachBoard.",
+    "MisterProLab — CoachBoard · misterprolab.it",
+  ].join("\n");
+  const html = layout(
+    "Verifica la tua email",
+    `<p style="font-size:16px;line-height:1.6;margin:0">Hai chiesto di collegare questa email al tuo account CoachBoard. Il link vale <strong>60 minuti</strong> e può essere usato una sola volta.</p>
+     ${button(verifyUrl, "Collega questa email")}
+     <p style="font-size:15px;line-height:1.6;margin:0 0 12px">${escapeHtml(usernameLine)}</p>
+     <p style="font-size:15px;line-height:1.6;margin:0 0 12px">Da quel momento potrai recuperare la password da solo con il link via email, senza scrivere all'assistenza.</p>
+     <p style="font-size:14px;line-height:1.6;color:#4c5a50;margin:0">Se non hai fatto tu la richiesta, ignora questa email: il tuo account resta invariato.</p>`,
+    "Ricevi questa email perché è stato chiesto di collegare questo indirizzo a un account CoachBoard.",
+  );
+  return { subject, text, html };
+}
+
+export function emailChangedEmail(newEmail: string, username: string | null) {
+  const subject = "Email CoachBoard collegata";
+  const loginLine = username
+    ? `Ora puoi accedere a CoachBoard con questa email oppure con il tuo username ${username}: account e dati sono gli stessi di prima.`
+    : "Ora puoi accedere a CoachBoard con questa email: account e dati sono gli stessi di prima.";
+  const text = [
+    `L'email ${newEmail} è ora collegata al tuo account CoachBoard.`,
+    "",
+    loginLine,
+    `Accedi a CoachBoard: ${APP_URL}/login`,
+    "",
+    "Se dimentichi la password, dalla schermata di accesso puoi chiedere il link di recupero via email.",
+    "",
+    "Se non sei stato tu, contatta subito MisterProLab su Instagram a @misterprolab.",
+    "",
+    "Ricevi questa email perché l'email del tuo account CoachBoard è stata collegata o aggiornata.",
+    "MisterProLab — CoachBoard · misterprolab.it",
+  ].join("\n");
+  const html = layout(
+    "Email collegata",
+    `<p style="font-size:16px;line-height:1.6;margin:0">L'email <strong>${escapeHtml(newEmail)}</strong> è ora collegata al tuo account CoachBoard.</p>
+     <p style="font-size:15px;line-height:1.6;margin:12px 0 0">${escapeHtml(loginLine)}</p>
+     ${button(`${APP_URL}/login`, "Accedi a CoachBoard")}
+     <p style="font-size:14px;line-height:1.6;color:#4c5a50;margin:0">Se non sei stato tu, contatta subito MisterProLab su Instagram a <strong>@misterprolab</strong>.</p>`,
+    "Ricevi questa email perché l'email del tuo account CoachBoard è stata collegata o aggiornata.",
   );
   return { subject, text, html };
 }
