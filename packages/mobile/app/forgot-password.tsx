@@ -98,7 +98,7 @@ export default function ForgotPasswordScreen() {
         )}
 
         <Text style={[styles.helpText, { color: colors.textDim }]}>
-          {t("Hai un vecchio account con solo username, senza email? Scrivici: un amministratore ti genera una password provvisoria personale da cambiare al primo accesso.", "Do you have an old username-only account, with no email? Message us: an admin will generate a personal provisional password to change at first sign-in.")}
+          {t("Hai un vecchio account con solo username, senza email? Se riesci ancora ad accedere, aggiungi la tua email da Impostazioni → Email e recupero password: account e dati restano gli stessi. Se sei fuori, scrivici: un amministratore ti genera una password provvisoria personale da cambiare al primo accesso.", "Do you have an old username-only account, with no email? If you can still sign in, add your email from Settings → Email and password recovery: your account and data stay the same. If you are locked out, message us: an admin will generate a personal provisional password to change at first sign-in.")}
         </Text>
         <TouchableOpacity
           style={[styles.buttonOutline, { borderColor: colors.primary }]}
