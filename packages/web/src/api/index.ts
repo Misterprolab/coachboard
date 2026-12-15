@@ -40,12 +40,25 @@ function safeParseJSON(val: any, fallback: any = []): any {
 }
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
-// Segreto stabile tra deploy: JWT_SECRET se presente, altrimenti derivato
-// dal token DB (già segreto in Render). Mai effimero: invaliderebbe le sessioni.
-const derivedJwtSecret = createHash('sha256')
-  .update('coachboard-jwt:' + (process.env.DATABASE_AUTH_TOKEN || process.env.DATABASE_URL || ''))
+// Segreti JWT stabili tra deploy e rotazioni. Mai effimeri: invaliderebbero
+// tutte le sessioni. Firmiamo con il segreto primario; in verifica accettiamo
+// anche segreti precedenti e le derivazioni storiche, così una rotazione di
+// JWT_SECRET o del token DB non slogga chi è già dentro.
+const derivedJwtSecret = (material: string) => createHash('sha256')
+  .update('coachboard-jwt:' + material)
   .digest('hex');
-const getJwtSecret = () => new TextEncoder().encode(process.env.JWT_SECRET || derivedJwtSecret);
+function jwtSecrets(): Uint8Array[] {
+  const explicit = [process.env.JWT_SECRET, process.env.JWT_SECRET_PREVIOUS,
+    ...(process.env.JWT_SECRETS ?? '').split(',')]
+    .map(v => v?.trim()).filter(Boolean) as string[];
+  const derived = [process.env.DATABASE_URL, process.env.DATABASE_AUTH_TOKEN]
+    .filter(Boolean).map(v => derivedJwtSecret(v as string));
+  // Compatibilità con la derivazione storica (token DB, altrimenti URL).
+  derived.push(derivedJwtSecret(process.env.DATABASE_AUTH_TOKEN || process.env.DATABASE_URL || ''));
+  const all = [...explicit, ...derived];
+  return [...new Set(all)].map(v => new TextEncoder().encode(v));
+}
+const getJwtSecret = () => jwtSecrets()[0];
 
 type JwtPayload = { userId: string; email: string; role: string };
 
@@ -57,11 +70,14 @@ async function makeToken(payload: JwtPayload): Promise<string> {
     .sign(getJwtSecret());
 }
 
-async function verifyToken(token: string): Promise<JwtPayload | null> {
-  try {
-    const { payload } = await jwtVerify(token, getJwtSecret());
-    return payload as unknown as JwtPayload;
-  } catch { return null; }
+async function verifyToken(token: string): Promise<(JwtPayload & { iat?: number; exp?: number }) | null> {
+  for (const secret of jwtSecrets()) {
+    try {
+      const { payload } = await jwtVerify(token, secret);
+      return payload as unknown as JwtPayload & { iat?: number; exp?: number };
+    } catch { /* prova il prossimo segreto di rotazione */ }
+  }
+  return null;
 }
 
 // Password temporanea per il reset admin: 12 caratteri senza ambiguità visive (niente 0/O, 1/l/I).
@@ -79,7 +95,7 @@ function extractToken(authHeader: string | undefined): string | null {
 }
 
 // ─── Middleware types ─────────────────────────────────────────────────────────
-type AuthEnv = { Variables: { userId: string; userRole: string; subscriptionExpired: boolean } };
+type AuthEnv = { Variables: { userId: string; userRole: string; subscriptionExpired: boolean; tokenPayload: JwtPayload & { iat?: number; exp?: number } } };
 
 // ─── Ruoli ────────────────────────────────────────────────────────────────────
 // coach      → utente normale
@@ -87,15 +103,31 @@ type AuthEnv = { Variables: { userId: string; userRole: string; subscriptionExpi
 // superadmin → proprietario: pieni poteri, gestisce anche gli admin
 const STAFF_ROLES = ['admin', 'superadmin'];
 const isStaffRole = (r: string | null | undefined) => !!r && STAFF_ROLES.includes(r);
-// Unica definizione di scadenza: stato 'expired' OPPURE data passata.
-// Login, /auth/me, middleware e admin devono dare sempre la stessa risposta,
-// altrimenti l'app può mostrare "licenza scaduta" a chi non lo è (o viceversa).
+// Unica definizione di scadenza. Una data futura è una licenza valida anche
+// se lo stato è rimasto incoerentemente 'expired' dopo un rinnovo/estensione:
+// in quel caso mostrare "Licenza scaduta" sarebbe un falso positivo.
+// Senza data, invece, lo stato esplicito 'expired' resta autorevole.
 const isSubscriptionExpired = (
   role: string | null | undefined,
   status: string | null | undefined,
   expiry: number | null | undefined,
   now = Date.now(),
-) => !isStaffRole(role) && (status === 'expired' || (!!expiry && now > expiry));
+) => {
+  if (isStaffRole(role)) return false;
+  if (expiry) return now > expiry;
+  return status === 'expired';
+};
+const normalizedSubscriptionStatus = (
+  role: string | null | undefined,
+  status: string | null | undefined,
+  expiry: number | null | undefined,
+  now = Date.now(),
+) => {
+  if (isStaffRole(role)) return 'active';
+  if (expiry && now <= expiry && status === 'expired') return 'active';
+  if (expiry && now > expiry) return 'expired';
+  return status ?? 'trial';
+};
 
 // ADMIN_EMAILS: lista separata da virgole. La prima email è il superadmin,
 // le altre sono admin. Fallback: la vecchia ADMIN_EMAIL singola (= superadmin).
@@ -161,18 +193,19 @@ function isEmailAddress(value: string): boolean {
 }
 const authMiddleware = async (c: any, next: any) => {
   const token = extractToken(c.req.header('Authorization'));
-  if (!token) return c.json({ error: 'Non autenticato' }, 401);
+  if (!token) return c.json({ error: 'Non autenticato', code: 'SESSION_INVALID' }, 401);
   const payload = await verifyToken(token);
-  if (!payload) return c.json({ error: 'Token non valido' }, 401);
+  if (!payload) return c.json({ error: 'Token non valido', code: 'SESSION_INVALID' }, 401);
   // Ruolo e blocco sempre dal DB: promozioni/declassamenti/blocchi hanno effetto immediato
   const [dbUser] = await db.select({
     role: users.role, blocked: users.blocked, mustChangePassword: users.mustChangePassword,
     subscriptionStatus: users.subscriptionStatus, subscriptionExpiry: users.subscriptionExpiry,
   }).from(users).where(eq(users.id, payload.userId));
-  if (!dbUser) return c.json({ error: 'Utente non trovato' }, 401);
-  if (dbUser.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.' }, 403);
+  if (!dbUser) return c.json({ error: 'Utente non trovato', code: 'SESSION_INVALID' }, 401);
+  if (dbUser.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.', code: 'ACCOUNT_BLOCKED' }, 403);
   c.set('userId', payload.userId);
   c.set('userRole', dbUser.role);
+  c.set('tokenPayload', payload);
   // Abbonamento scaduto (solo coach): lettura e login restano possibili,
   // le scritture sono bloccate lato server. Admin/superadmin esenti.
   // Unica eccezione: il cambio password, per non intrappolare chi ha la provvisoria.
@@ -181,11 +214,12 @@ const authMiddleware = async (c: any, next: any) => {
   const method = c.req.method;
   const isWrite = method !== 'GET' && method !== 'HEAD';
   if ((dbUser as any).mustChangePassword && isWrite && !c.req.path.endsWith('/auth/change-password')) {
-    return c.json({ error: 'Devi cambiare la password provvisoria prima di continuare.', mustChangePassword: true }, 403);
+    return c.json({ error: 'Devi cambiare la password provvisoria prima di continuare.', code: 'MUST_CHANGE_PASSWORD', mustChangePassword: true }, 403);
   }
   if (subscriptionExpired && isWrite && !c.req.path.endsWith('/auth/change-password') && !c.req.path.endsWith('/onboarding') && !c.req.path.endsWith('/billing/checkout') && !c.req.path.endsWith('/billing/portal') && !c.req.path.endsWith('/billing/sync')) {
     return c.json({
       error: 'Abbonamento scaduto: puoi consultare i tuoi dati, ma per salvare modifiche rinnova l\'abbonamento.',
+      code: 'SUBSCRIPTION_EXPIRED',
       subscriptionExpired: true,
     }, 403);
   }
@@ -194,13 +228,13 @@ const authMiddleware = async (c: any, next: any) => {
 
 // admin o superadmin
 const staffMiddleware = async (c: any, next: any) => {
-  if (!isStaffRole(c.get('userRole'))) return c.json({ error: 'Accesso negato' }, 403);
+  if (!isStaffRole(c.get('userRole'))) return c.json({ error: 'Accesso negato', code: 'ACCESS_DENIED' }, 403);
   await next();
 };
 
 // solo superadmin
 const superadminMiddleware = async (c: any, next: any) => {
-  if (c.get('userRole') !== 'superadmin') return c.json({ error: 'Accesso negato: serve il super admin' }, 403);
+  if (c.get('userRole') !== 'superadmin') return c.json({ error: 'Accesso negato: serve il super admin', code: 'ACCESS_DENIED' }, 403);
   await next();
 };
 
@@ -860,6 +894,12 @@ function billingUnavailable(c: any) {
 const app = new Hono()
   .basePath('api')
   .use(cors({ origin: (origin) => origin ?? "*", credentials: true, exposeHeaders: ["set-auth-token"] }))
+  // Le risposte API dipendono da sessione/licenza: mai in cache HTTP/PWA.
+  // Una /auth/me vecchia potrebbe mostrare scaduta una licenza rinnovata.
+  .use('*', async (c, next) => {
+    await next();
+    c.header('Cache-Control', 'no-store');
+  })
   .onError((err, c) => {
     const msg = err?.message ?? '';
     if (msg.includes('JSON') || msg.includes('json')) {
@@ -881,7 +921,7 @@ const app = new Hono()
     if (!user) { recordAuthFailure('login:' + email.toLowerCase().trim()); return c.json({ error: 'Credenziali non valide' }, 401); }
     const valid = await Bun.password.verify(password, user.passwordHash);
     if (!valid) { recordAuthFailure('login:' + email.toLowerCase().trim()); return c.json({ error: 'Credenziali non valide' }, 401); }
-    if (user.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.' }, 403);
+    if (user.blocked) return c.json({ error: 'Account bloccato. Contatta l\'amministratore.', code: 'ACCOUNT_BLOCKED' }, 403);
     // Il proprietario è sempre superadmin (migrazione dai vecchi account 'admin')
     if (user.role !== 'superadmin' && (user.id === 'system-admin' || roleForEmail(user.email) === 'superadmin')) {
       await db.update(users).set({ role: 'superadmin' }).where(eq(users.id, user.id));
@@ -892,12 +932,10 @@ const app = new Hono()
     let subStatus = user.subscriptionStatus ?? 'trial';
     let subExpiry = user.subscriptionExpiry ?? null;
     if (!isStaffRole(user.role)) {
-      if (subExpiry && now > subExpiry) {
-        // Auto-aggiorna status a expired se non già
-        if (subStatus !== 'expired') {
-          await db.update(users).set({ subscriptionStatus: 'expired' }).where(eq(users.id, user.id));
-          subStatus = 'expired';
-        }
+      const normalized = normalizedSubscriptionStatus(user.role, subStatus, subExpiry, now);
+      if (normalized !== subStatus) {
+        await db.update(users).set({ subscriptionStatus: normalized }).where(eq(users.id, user.id));
+        subStatus = normalized;
       }
     }
     const token = await makeToken({ userId: user.id, email: user.email, role: user.role });
@@ -1077,9 +1115,22 @@ const app = new Hono()
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     const now = Date.now();
     const subscriptionExpired = isSubscriptionExpired(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
+    const subscriptionStatus = normalizedSubscriptionStatus(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
     const { stripeSubscriptionId, ...publicUser } = user as any;
+    // Refresh scorrevole: un utente attivo non deve essere sloggato alla
+    // scadenza annuale del JWT. Riemettiamo il token se mancano <60 giorni
+    // o se è stato firmato da più di 30 giorni (anche per migrare i vecchi
+    // token sul segreto primario dopo una rotazione).
+    const payload = c.get('tokenPayload') as any;
+    const expMs = payload?.exp ? payload.exp * 1000 : 0;
+    const iatMs = payload?.iat ? payload.iat * 1000 : 0;
+    const refreshedToken = (!expMs || expMs - now < 60 * 24 * 60 * 60 * 1000 || !iatMs || now - iatMs > 30 * 24 * 60 * 60 * 1000)
+      ? await makeToken({ userId: user.id, email: user.email, role: user.role })
+      : undefined;
     return c.json({
       ...publicUser,
+      subscriptionStatus,
+      ...(refreshedToken ? { token: refreshedToken } : {}),
       billingCancelAtPeriodEnd: !!user.billingCancelAtPeriodEnd,
       billingEnabled: getStripeConfig().enabled,
       hasStripeSubscription: !!stripeSubscriptionId,
@@ -1503,6 +1554,7 @@ const app = new Hono()
         ...u,
         blocked: !!u.blocked,
         mustChangePassword: !!u.mustChangePassword,
+        subscriptionStatus: normalizedSubscriptionStatus(u.role, u.subscriptionStatus, u.subscriptionExpiry, now),
         subscriptionExpired: isSubscriptionExpired(u.role, u.subscriptionStatus, u.subscriptionExpiry, now),
       }))
       .sort((a, b) => (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
@@ -1545,6 +1597,11 @@ const app = new Hono()
       patch.billingOffer = body.billingOffer;
     }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessun dato' }, 400);
+    // Coerenza data/stato: una scadenza futura (o nessuna scadenza) senza
+    // uno stato esplicitamente 'expired' significa licenza attiva.
+    if (!('status' in body) && ('expiry' in body || body?.extendMonths)) {
+      patch.subscriptionStatus = patch.subscriptionExpiry && Date.now() > patch.subscriptionExpiry ? 'expired' : 'active';
+    }
     await db.update(users).set(patch).where(eq(users.id, id));
     return c.json({ success: true, subscriptionStatus: patch.subscriptionStatus ?? target.subscriptionStatus, subscriptionExpiry: patch.subscriptionExpiry ?? target.subscriptionExpiry, billingOffer: patch.billingOffer ?? (target as any).billingOffer ?? 'standard' }, 200);
   })
