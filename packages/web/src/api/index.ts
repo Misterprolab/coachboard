@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { db } from './database';
 import { exercises, players, sessions, sessionExercises, matches, matchConvocations, matchLineup, matchGoals, users, inviteCodes, tacticalSchemes, exerciseFavorites, sessionAttendance, matchComandi, comandiTemplates, stripeEvents } from './database/schema';
 import { eq, inArray, and, isNull, or } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
 import { SignJWT, jwtVerify } from 'jose';
 import {
   buildCheckoutParams,
@@ -31,8 +31,12 @@ function safeParseJSON(val: any, fallback: any = []): any {
 }
 
 // ─── Auth helpers ─────────────────────────────────────────────────────────────
-const ephemeralJwtSecret = crypto.randomUUID() + crypto.randomUUID();
-const getJwtSecret = () => new TextEncoder().encode(process.env.JWT_SECRET || ephemeralJwtSecret);
+// Segreto stabile tra deploy: JWT_SECRET se presente, altrimenti derivato
+// dal token DB (già segreto in Render). Mai effimero: invaliderebbe le sessioni.
+const derivedJwtSecret = createHash('sha256')
+  .update('coachboard-jwt:' + (process.env.DATABASE_AUTH_TOKEN || process.env.DATABASE_URL || ''))
+  .digest('hex');
+const getJwtSecret = () => new TextEncoder().encode(process.env.JWT_SECRET || derivedJwtSecret);
 
 type JwtPayload = { userId: string; email: string; role: string };
 
