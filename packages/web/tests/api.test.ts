@@ -1534,6 +1534,102 @@ describe("tema e personalizzazione squadra", () => {
   });
 });
 
+
+// ─── NOME/COGNOME: inversione autonoma profilo e rosa ────────────────────────
+describe("nome/cognome strutturati e inversione autonoma", () => {
+  let tok = "";
+  let marioId = "", lucaId = "";
+
+  test("profilo mister: nome/cognome separati, invertibili, name sincronizzato", async () => {
+    const codes = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const reg = await req("POST", "/auth/register", { email: "nomi@test.it", password: "nomi-password-1", inviteCode: codes.data.codes[0] });
+    expect(reg.status).toBe(201);
+    tok = reg.data.token;
+    const put = await req("PUT", "/profile", { firstName: "Christian", lastName: "Codognotto", nickname: "" }, tok);
+    expect(put.status).toBe(200);
+    let p = await req("GET", "/profile", undefined, tok);
+    expect(p.data.firstName).toBe("Christian");
+    expect(p.data.lastName).toBe("Codognotto");
+    expect(p.data.name).toBe("Christian Codognotto");
+    // Inversione campi dal form profilo
+    await req("PUT", "/profile", { firstName: "Codognotto", lastName: "Christian", nickname: "" }, tok);
+    p = await req("GET", "/profile", undefined, tok);
+    expect(p.data.name).toBe("Codognotto Christian");
+  });
+
+  test("giocatori: creazione strutturata e inversione singolo con cognome vero intatto", async () => {
+    const a = await req("POST", "/players", { firstName: "Mario", lastName: "De Rossi", role: "attaccante", number: 9 }, tok);
+    expect(a.status).toBe(201);
+    expect(a.data.name).toBe("Mario De Rossi");
+    expect(a.data.surname).toBe("De Rossi");
+    marioId = a.data.id;
+    const b = await req("POST", "/players", { name: "Luca Bianchi", role: "difensore", number: 4 }, tok);
+    expect(b.status).toBe(201);
+    lucaId = b.data.id;
+
+    const swap = await req("POST", "/players/swap-names", { playerIds: [marioId] }, tok);
+    expect(swap.status).toBe(200);
+    expect(swap.data.updated).toBe(1);
+    expect(swap.data.players[0].name).toBe("De Rossi Mario");
+    // Cognome per Comandi/PDF/ordinamento: resta De Rossi, non Mario.
+    expect(swap.data.players[0].surname).toBe("De Rossi");
+    expect(swap.data.players[0].firstName).toBe("Mario");
+    expect(swap.data.players[0].lastName).toBe("De Rossi");
+
+    const list = await req("GET", "/players", undefined, tok);
+    const luca = list.data.find((x: any) => x.id === lucaId);
+    expect(luca.name).toBe("Luca Bianchi"); // singolo: gli altri non si toccano
+  });
+
+  test("inversione tutta la rosa e ritorno, isolamento altri coach", async () => {
+    const bulk = await req("POST", "/players/swap-names", { all: true }, tok);
+    expect(bulk.status).toBe(200);
+    expect(bulk.data.updated).toBe(2);
+    let list = await req("GET", "/players", undefined, tok);
+    const byId = Object.fromEntries(list.data.map((x: any) => [x.id, x]));
+    expect(byId[marioId].name).toBe("Mario De Rossi"); // reinvertito
+    expect(byId[lucaId].name).toBe("Bianchi Luca");
+    expect(byId[lucaId].surname).toBe("Bianchi");
+
+    // Un altro coach non può invertire i giocatori altrui
+    const other = await req("POST", "/players/swap-names", { playerIds: [lucaId] }, coachToken);
+    expect(other.status).toBe(404);
+    list = await req("GET", "/players", undefined, tok);
+    expect(list.data.find((x: any) => x.id === lucaId).name).toBe("Bianchi Luca");
+  });
+
+  test("modifica scheda: campi nome/cognome e ordine Cognome Nome", async () => {
+    const put = await req("PUT", `/players/${lucaId}`, { firstName: "Luca", lastName: "Bianchi", nameOrder: "last-first" }, tok);
+    expect(put.status).toBe(200);
+    const list = await req("GET", "/players", undefined, tok);
+    const luca = list.data.find((x: any) => x.id === lucaId);
+    expect(luca.name).toBe("Bianchi Luca");
+    expect(luca.surname).toBe("Bianchi");
+    expect((await req("PUT", `/players/${lucaId}`, { nameOrder: "cognome-nome" }, tok)).status).toBe(400);
+  });
+
+  test("rosa salvata Cognome Nome: correggi cognome senza cambiare scritta; import idem", async () => {
+    // Vecchio salvataggio testo libero "Rossi Mario": senza correzione il
+    // cognome calcolato sarebbe Mario (il nome) nei Comandi piazzati.
+    const legacy = await req("POST", "/players", { name: "Rossi Mario", role: "attaccante", number: 10 }, tok);
+    expect(legacy.status).toBe(201);
+    const fix = await req("POST", "/players/swap-names", { playerIds: [legacy.data.id], mode: "reinterpret" }, tok);
+    expect(fix.status).toBe(200);
+    expect(fix.data.players[0].name).toBe("Rossi Mario");
+    expect(fix.data.players[0].firstName).toBe("Mario");
+    expect(fix.data.players[0].lastName).toBe("Rossi");
+    expect(fix.data.players[0].surname).toBe("Rossi");
+
+    const imp = await req("POST", "/players/import", { rows: [{ name: "Verdi Paolo", number: 8, role: "centrocampista" }] }, tok);
+    expect(imp.status).toBe(201);
+    const list = await req("GET", "/players", undefined, tok);
+    const verdi = list.data.find((x: any) => x.name === "Verdi Paolo");
+    expect(verdi.firstName).toBe("Paolo");
+    expect(verdi.lastName).toBe("Verdi");
+    expect(verdi.surname).toBe("Verdi");
+  });
+});
+
 // ─── STRIPE BILLING: feature flag e offerta AIAC ─────────────────────────────
 describe("Stripe Billing", () => {
   test("billing disattivato: checkout 503 senza bloccare l'app", async () => {
