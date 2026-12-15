@@ -18,7 +18,13 @@ import {
 import { SignJWT, jwtVerify } from 'jose';
 import {
   buildCheckoutParams,
+  cancelStripeSubscription,
   getStripeConfig,
+  isBlockingStripeSubscription,
+  isStripeResourceMissing,
+  isTerminalStripeSubscriptionStatus,
+  listCustomerStripeSubscriptions,
+  pickBlockingStripeSubscription,
   stripeConfigDiagnostic,
   stripeRequest,
   stripeDiagnostic,
@@ -921,6 +927,135 @@ async function syncStripeSubscription(subscription: any) {
   return user;
 }
 
+/**
+ * Verifica fresca su Stripe prima di aprire un checkout (anti doppio pago).
+ *
+ * Lo stato locale non basta: un webhook perso può lasciare in locale
+ * "canceled"/null mentre su Stripe l'abbonamento è attivo, e la chiave di
+ * idempotenza a bucket di 30 minuti non protegge un secondo checkout
+ * aperto ore dopo. Quindi, se l'utente ha già un cliente (o un
+ * abbonamento) Stripe, interroghiamo Stripe adesso:
+ * - esiste un abbonamento non terminale → lo sincronizziamo in locale e
+ *   rispondiamo 409 use_portal (il client apre il portale);
+ * - esistono solo abbonamenti terminali → sincronizziamo quello locale
+ *   (se presente) e il checkout può partire;
+ * - la verifica fallisce → 502: nessun checkout alla cieca.
+ * Ritorna la risposta da inviare, oppure null se il checkout può partire.
+ */
+async function stripeCheckoutGuard(c: any, config: any, user: any): Promise<any | null> {
+  if (!user.stripeCustomerId && !user.stripeSubscriptionId) return null;
+  const usePortal = () => c.json(
+    { error: 'Hai già un abbonamento Stripe: gestiscilo dal portale pagamenti.', code: 'use_portal' },
+    409,
+  );
+  // Sincronizza senza mai trasformare un esito sicuro in un errore:
+  // se la sync locale fallisce, il 409 resta la risposta giusta.
+  const syncQuietly = async (subscription: any) => {
+    const metadataUserId = subscription?.metadata?.coachboard_user_id;
+    if (metadataUserId && metadataUserId !== user.id) return; // non toccare un altro utente
+    try { await syncStripeSubscription(subscription); }
+    catch (err) { console.error('[CoachBoard Stripe] Sync pre-checkout fallita:', err instanceof Error ? err.message : err); }
+  };
+  try {
+    if (user.stripeCustomerId) {
+      const subscriptions = await listCustomerStripeSubscriptions(config, user.stripeCustomerId);
+      const blocking = pickBlockingStripeSubscription(subscriptions);
+      if (blocking) {
+        await syncQuietly(blocking);
+        return usePortal();
+      }
+      const local = subscriptions.find((s: any) => s?.id === user.stripeSubscriptionId);
+      if (local) {
+        // Terminale su Stripe (es. disdetta con webhook perso): allinea
+        // lo stato locale, poi il nuovo checkout è legittimo.
+        await syncQuietly(local);
+        return null;
+      }
+      if (!user.stripeSubscriptionId || isTerminalStripeSubscriptionStatus(user.stripeSubscriptionStatus)) {
+        return null;
+      }
+      // In locale risulta un abbonamento non terminale che non è sotto
+      // questo cliente Stripe: verifica diretta prima di decidere.
+    }
+    // Nessun cliente locale, oppure abbonamento locale da verificare diretto.
+    try {
+      const subscription = await stripeRequest(
+        config, 'GET', `/subscriptions/${encodeURIComponent(user.stripeSubscriptionId)}`,
+      );
+      if (isBlockingStripeSubscription(subscription)) {
+        await syncQuietly(subscription);
+        return usePortal();
+      }
+      await syncQuietly(subscription);
+      return null;
+    } catch (err) {
+      // Abbonamento inesistente su Stripe: nessun doppio addebito possibile.
+      if (isStripeResourceMissing(err)) return null;
+      throw err;
+    }
+  } catch (err) {
+    console.error('[CoachBoard Stripe] Verifica pre-checkout fallita:', JSON.stringify(stripeDiagnostic(err)));
+    return c.json({
+      error: 'Non riesco a verificare il tuo abbonamento Stripe. Riprova tra qualche minuto: nessun pagamento è stato avviato.',
+      code: 'stripe_verify_failed',
+      ...(config.mode === 'test' ? { diagnostic: stripeDiagnostic(err) } : {}),
+    }, 502);
+  }
+}
+
+/**
+ * Cancella su Stripe ogni abbonamento non terminale dell'utente, PRIMA
+ * che l'account venga eliminato: un coach cancellato con abbonamento
+ * attivo continuerebbe a essere addebitato senza più un account.
+ * Copre anche l'abbonamento mai arrivato in locale (webhook perso):
+ * se c'è un cliente Stripe, elenchiamo i suoi abbonamenti.
+ * Lancia se la cancellazione/verifica non è riuscita — chi chiama NON
+ * deve eliminare l'utente. Già cancellato/inesistente (404 /
+ * resource_missing, o stato terminale riletto) non è un errore.
+ */
+async function cancelStripeSubscriptionsForUser(user: any): Promise<void> {
+  const config = getStripeConfig();
+  const localTerminal = isTerminalStripeSubscriptionStatus(user.stripeSubscriptionStatus);
+  // Solo un abbonamento locale già terminale e nessun cliente da
+  // controllare: niente da cancellare né da verificare su Stripe.
+  if (!user.stripeCustomerId && (!user.stripeSubscriptionId || localTerminal)) return;
+  if (!config.enabled) {
+    throw new Error('Pagamenti Stripe non configurati: impossibile cancellare/verificare l\'abbonamento collegato');
+  }
+  const toCancel = new Set<string>();
+  if (user.stripeSubscriptionId && !localTerminal) toCancel.add(user.stripeSubscriptionId);
+  if (user.stripeCustomerId) {
+    try {
+      const subscriptions = await listCustomerStripeSubscriptions(config, user.stripeCustomerId);
+      for (const s of subscriptions) {
+        if (isBlockingStripeSubscription(s)) toCancel.add(s.id);
+      }
+    } catch (err) {
+      // Cliente già rimosso su Stripe: i suoi abbonamenti sono cancellati
+      // con lui. L'eventuale abbonamento locale resta da tentare sotto.
+      if (!isStripeResourceMissing(err)) throw err;
+    }
+  }
+  for (const subscriptionId of toCancel) {
+    try {
+      await cancelStripeSubscription(config, subscriptionId);
+    } catch (err) {
+      if (isStripeResourceMissing(err)) continue;
+      // Già cancellato su Stripe ma con errore diverso dal 404 (es. retry
+      // dopo una cancellazione riuscita con risposta persa): rileggi e
+      // accetta solo se risulta davvero terminale.
+      let fresh: any = null;
+      try {
+        fresh = await stripeRequest(config, 'GET', `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+      } catch (readErr) {
+        if (isStripeResourceMissing(readErr)) continue;
+        throw err;
+      }
+      if (!isTerminalStripeSubscriptionStatus(fresh?.status)) throw err;
+    }
+  }
+}
+
 function billingUnavailable(c: any) {
   return c.json({
     error: 'Pagamenti online non ancora attivi. Contatta MisterProLab per attivare o rinnovare CoachBoard.',
@@ -1359,10 +1494,15 @@ const app = new Hono()
     if (user.billingOffer === 'aiac' && !config.aiacCouponId && !config.aiacPromotionCodeId) {
       return c.json({ error: 'Promozione AIAC non ancora configurata. Contatta MisterProLab.', code: 'aiac_promo_missing' }, 503);
     }
-    const activeStripeStatuses = ['active', 'trialing', 'past_due', 'unpaid', 'incomplete'];
-    if (user.stripeSubscriptionId && activeStripeStatuses.includes(user.stripeSubscriptionStatus ?? '')) {
-      return c.json({ error: 'Hai già un abbonamento Stripe: gestiscilo dal portale pagamenti.', code: 'use_portal' }, 409);
-    }
+    // Anti doppio pago: verifica fresca su Stripe, non solo stato locale
+    // (webhook perso = locale non attivo ma abbonamento Stripe attivo).
+    const guardResponse = await stripeCheckoutGuard(c, config, user);
+    if (guardResponse) return guardResponse;
+    // Il guard può aver sincronizzato lo stato locale (es. disdetta con
+    // webhook perso): rileggi la riga, così trial/offerta usati per il
+    // checkout sono quelli aggiornati e non quelli stantii in memoria.
+    const [freshUser] = await db.select().from(users).where(eq(users.id, userId));
+    if (freshUser) Object.assign(user, freshUser);
     try {
       if (user.billingOffer === 'aiac' && config.aiacCouponId) {
         const coupon = await stripeRequest(config, 'GET', `/coupons/${encodeURIComponent(config.aiacCouponId)}`);
@@ -1894,6 +2034,20 @@ const app = new Hono()
     const target = await loadTargetUser(id);
     if (!target) return c.json({ error: 'Utente non trovato' }, 404);
     if (!canManageTarget(c.get('userRole'), target.role)) return c.json({ error: 'Accesso negato: puoi eliminare solo account coach' }, 403);
+
+    // Prima Stripe, poi il database: se l'abbonamento non si cancella (o
+    // non si può verificare) l'utente NON viene eliminato, altrimenti
+    // continuerebbe a essere addebitato senza più un account CoachBoard.
+    try {
+      await cancelStripeSubscriptionsForUser(target);
+    } catch (err) {
+      console.error('[DELETE /admin/users/:id] Cancellazione Stripe fallita:', JSON.stringify(stripeDiagnostic(err)));
+      return c.json({
+        error: 'Non riesco a cancellare l\'abbonamento Stripe collegato: utente NON eliminato. Riprova, oppure cancella prima l\'abbonamento dalla dashboard Stripe.',
+        code: 'stripe_cancel_failed',
+        ...(getStripeConfig().mode === 'test' ? { diagnostic: stripeDiagnostic(err) } : {}),
+      }, 502);
+    }
 
     try {
       // 1. Nullifica invite_codes.used_by (FK senza cascade)
