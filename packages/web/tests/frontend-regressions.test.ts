@@ -11,6 +11,8 @@ const alert = read("../../mobile/lib/alert.ts");
 const layout = read("../../mobile/app/_layout.tsx");
 const rootIndex = read("../../mobile/app/index.tsx");
 const login = read("../../mobile/app/login.tsx");
+const forgotPassword = read("../../mobile/app/forgot-password.tsx");
+const resetPassword = read("../../mobile/app/reset-password.tsx");
 
 describe("QA frontend A1-A5 (15 dic 2026)", () => {
   test("A1: alert/confirm web non sono no-op", () => {
@@ -82,5 +84,16 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     // Il campo password è condiviso dalle due modalità; cambiando scheda si richiude.
     expect(login).toContain('setMode("login"); setShowPassword(false);');
     expect(login).toContain('setMode("register"); setShowPassword(false);');
+  });
+
+  test("A8: recupero password via email con pagina pubblica e occhietto", () => {
+    expect(forgotPassword).toContain('fetch("/api/auth/forgot-password"');
+    expect(forgotPassword).toContain("Mandami il link di recupero");
+    expect(forgotPassword).toContain("vecchio account con solo username");
+    expect(resetPassword).toContain('fetch("/api/auth/reset-password"');
+    expect(resetPassword).toContain("secureTextEntry={!showPassword}");
+    expect(resetPassword).toContain("Mostra password");
+    expect(layout).toContain('segments[0] === "reset-password"');
+    expect(login).toContain("benvenuto, il recupero password");
   });
 });
