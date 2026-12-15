@@ -67,7 +67,9 @@ async function checkSubscriptionServerOnce(tokenSnapshot: string): Promise<Subsc
       window.history.replaceState(null, "", clean);
     }
   }
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  // Conferma lunga (~30s) prima di dichiarare la sessione morta: durante un
+  // deploy/riavvio 401 e 502 transitori non devono sloggare chi è dentro.
+  for (let attempt = 1; attempt <= 5; attempt++) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
@@ -79,8 +81,8 @@ async function checkSubscriptionServerOnce(tokenSnapshot: string): Promise<Subsc
       const data = await res.json().catch(() => ({}));
       // Deploy/restart transitori possono dare un 401/502 isolato: riprova
       // prima di dichiarare la sessione morta (stessa regola di apiRequest).
-      if (((res.status === 401 && (!data.code || data.code === "SESSION_INVALID")) || res.status >= 502) && attempt < 3) {
-        await new Promise((r) => setTimeout(r, 2000 * attempt));
+      if (((res.status === 401 && (!data.code || data.code === "SESSION_INVALID")) || res.status >= 502) && attempt < 5) {
+        await new Promise((r) => setTimeout(r, Math.min(2000 * 2 ** (attempt - 1), 16000)));
         continue;
       }
       if (res.status === 401 && (!data.code || data.code === "SESSION_INVALID")) return { ...base, sessionInvalid: true };
