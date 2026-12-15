@@ -457,4 +457,136 @@ describe("template export PDF", () => {
     expect(html).toContain("Pagina 28 di 28");
     expect(html).toContain("Schema 25");
   });
+
+  // ─── Note lunghissime: mai tagliate, paginano ─────────────────────────────
+  const filler = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      `Osservazione ${i + 1}: mantenere le distanze tra i reparti e attaccare la profondita sul lato debole con tempi giusti.`).join("\n");
+  const extremeNotes = `INIZIONOTE prima riga del mister.\n${filler(60)}\nCENTRONOTE verifica intermedia.\n${filler(60)}\nFINE NOTE ultima riga da non perdere mai.`;
+
+  test("helper wrapping/paginazione: parole lunghe spezzate, nessuna perdita", () => {
+    const longWord = "x".repeat(250);
+    const lines = pdf.wrapPdfNoteLines(`prima ${longWord} ultima`, 80);
+    expect(lines.every((l) => l.length <= 80)).toBe(true);
+    expect(lines.join(" ").replace(/ /g, "")).toContain(longWord);
+    const chunks = pdf.paginatePdfNoteLines(lines, 2, 2);
+    expect(chunks.flat()).toEqual(lines);
+    // Paragrafi e righe vuote preservati
+    expect(pdf.wrapPdfNoteLines("uno\n\ndue", 80)).toEqual(["uno", "", "due"]);
+  });
+
+  test("Comandi: note estreme paginano in continuazione, prima pagina nel budget", () => {
+    const data = {
+      opponent: "Avversario", date: "12 dic 2026",
+      sections: [
+        { title: "Corner offensivi", rows: [{ label: "Treno", players: "Rossi/Neri" }] },
+        { title: "Rigoristi", rows: [{ label: "Rigorista 1", players: "Rossi" }] },
+      ],
+      matchNotes: extremeNotes,
+    } as any;
+    const L = pdf.computeComandiLayout(data);
+    expect(L.notesOverflow).toBe(true);
+    expect(L.estHeightPx).toBeLessThanOrEqual(1000);
+    expect(L.textLines).toBeGreaterThan(L.notesLines);
+    const html = pdf.buildComandiPdfHtml(header as any, data);
+    for (const marker of ["INIZIONOTE", "CENTRONOTE", "FINE NOTE"]) expect(html).toContain(marker);
+    expect(html).toContain('class="pdf-cont-page"');
+    expect(html).toContain("Note partita (continua)");
+    expect(html).toContain("page-break-before: always");
+    // Box note: min-height e niente overflow hidden che taglia
+    const rule = html.split(".comandi-notes-body")[1].split("}")[0];
+    expect(rule).toContain("min-height:");
+    expect(rule).not.toContain("overflow:hidden");
+    expect(rule).toContain("overflow-wrap:anywhere");
+    // Caso normale: nessuna pagina di continuazione
+    const normal = pdf.buildComandiPdfHtml(header as any, { ...data, matchNotes: "Occhio al loro 9." });
+    expect(normal).not.toContain('class="pdf-cont-page"');
+    expect(pdf.computeComandiLayout({ ...data, matchNotes: "Occhio al loro 9." }).notesOverflow).toBe(false);
+  });
+
+  test("Foglio Partita: eventi+note estremi paginano, marcatori presenti", () => {
+    const starters = Array.from({ length: 11 }, (_, i) => ({
+      name: `Giocatore${i + 1} Cognome${i + 1}`, number: i + 1,
+      role: i === 0 ? "portiere" : "difensore", posRole: "DC", posX: 50, posY: 50,
+    }));
+    const data = {
+      opponent: "Avversario", date: "2026-12-12", homeAway: "home", formation: "4-3-3",
+      starters, bench: [], notes: extremeNotes,
+      events: Array.from({ length: 30 }, (_, i) => `${i + 1}' Evento registrato numero ${i + 1} con descrizione abbastanza lunga da avvolgere`),
+    } as any;
+    const L = pdf.computeMatchLayout(data);
+    expect(L.notesOverflow).toBe(true);
+    expect(L.estHeightPx).toBeLessThanOrEqual(1006);
+    const html = pdf.buildMatchPdfHtml(header as any, data);
+    for (const marker of ["INIZIONOTE", "CENTRONOTE", "FINE NOTE", "Evento registrato numero 30"])
+      expect(html).toContain(marker);
+    expect(html).toContain('class="pdf-cont-page"');
+    expect(html).toContain("Note partita / eventi (continua)");
+    const rule = html.split(".fp-notes-body")[1].split("}")[0];
+    expect(rule).toContain("min-height:");
+    expect(rule).not.toContain("overflow:hidden");
+  });
+
+  test("Schema: note oltre 10 righe continuano su altre pagine, conteggio reale", () => {
+    const scheme = demoScheme("Schema note lunghe", { notes: extremeNotes }) as any;
+    const layout = pdf.computeSchemeNotesLayout(scheme);
+    expect(layout.wrappedLines).toBeGreaterThan(38);
+    expect(layout.continuationPages).toBeGreaterThanOrEqual(2);
+    const html = pdf.buildSchemePdfHtml(header as any, scheme);
+    expect(html).toContain(`data-pdf-pages="${1 + layout.continuationPages}"`);
+    for (const marker of ["INIZIONOTE", "CENTRONOTE", "FINE NOTE"]) expect(html).toContain(marker);
+    expect(html).toContain("Note (continua)");
+    const pageRule = html.split(".scheme-page {")[1].split("}")[0];
+    expect(pageRule).toContain("min-height: 1040px");
+    expect(pageRule).not.toContain("overflow: hidden");
+    const notesRule = html.split(".scheme-notes-body")[1].split("}")[0];
+    expect(notesRule).not.toContain("overflow: hidden");
+    // Note normali: sempre una pagina
+    expect(pdf.buildSchemePdfHtml(header as any, demoScheme("Normale") as any)).toContain('data-pdf-pages="1"');
+  });
+
+  test("Libro schemi: continuazioni conteggiate in totale e indice", () => {
+    const schemes = [
+      demoScheme("Primo lungo", { notes: extremeNotes }),
+      demoScheme("Secondo normale"),
+    ] as any;
+    const firstPages = pdf.countSchemePdfPages(schemes[0]);
+    expect(firstPages).toBeGreaterThan(1);
+    const total = 1 + 1 + firstPages + 1; // copertina + indice + primo(+cont) + secondo
+    const html = pdf.buildSchemiBookPdfHtml(header as any, schemes, { dateLabel: "13 dicembre 2026" });
+    expect(html).toContain(`data-pdf-pages="${total}"`);
+    expect(html).toContain(`Pagina ${total} di ${total}`);
+    // Indice: il secondo schema parte dopo le continuazioni del primo
+    expect(html).toContain(`<span class="book-index-page">${total}</span>`);
+    for (const marker of ["INIZIONOTE", "FINE NOTE"]) expect(html).toContain(marker);
+    const pageDivs = html.match(/class="scheme-page/g) ?? [];
+    expect(pageDivs.length).toBe(total);
+  });
+
+  test("Seduta e Convocazione: note estreme a capo, a capo forzato, marcatori presenti", async () => {
+    const sessionHtml = await capture(() =>
+      pdf.exportSessionPdf(header, {
+        title: "Seduta lunga", date: "11 dic 2026", duration: 90, notes: extremeNotes,
+        exercises: [{ order: 1, name: "Rondo", category: "possesso", categoryLabel: "Possesso",
+          categoryColor: "#0E5A3C", duration: 15, description: extremeNotes, notes: extremeNotes }],
+      } as any)
+    );
+    for (const marker of ["INIZIONOTE", "CENTRONOTE", "FINE NOTE"]) expect(sessionHtml).toContain(marker);
+    const notesRule = sessionHtml.split(".notes-box {")[1].split("}")[0];
+    expect(notesRule).toContain("white-space: pre-wrap");
+    expect(notesRule).toContain("overflow-wrap: anywhere");
+    const exNotesRule = sessionHtml.split(".ex-notes {")[1].split("}")[0];
+    expect(exNotesRule).toContain("overflow-wrap: anywhere");
+    // Testi lunghi spezzati in blocchi non affettabili a metà riga
+    expect((sessionHtml.match(/pdf-text-chunk/g) ?? []).length).toBeGreaterThan(3);
+    expect(sessionHtml).toContain("page-break-inside:auto");
+
+    const convHtml = await capture(() =>
+      pdf.exportConvocationPdf(header, {
+        opponent: "Avversario", date: "2026-12-12", homeAway: "home",
+        players: [{ name: "Rocchi", role: "difensore", number: 3 }], notes: extremeNotes,
+      } as any)
+    );
+    for (const marker of ["INIZIONOTE", "FINE NOTE"]) expect(convHtml).toContain(marker);
+  });
 });
