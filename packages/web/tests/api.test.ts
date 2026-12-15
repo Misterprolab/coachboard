@@ -25,7 +25,7 @@ process.env.ADMIN_EMAILS = "super@test.it,admin@test.it";
 const SCHEMA_SQL = `
 CREATE TABLE users (
   id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
-  plain_password TEXT, must_change_password INTEGER DEFAULT 0,
+  plain_password TEXT, must_change_password INTEGER DEFAULT 0, token_version INTEGER NOT NULL DEFAULT 0,
   role TEXT NOT NULL DEFAULT 'coach', blocked INTEGER DEFAULT 0,
   name TEXT, team_name TEXT, logo_url TEXT, created_at INTEGER NOT NULL,
   subscription_status TEXT NOT NULL DEFAULT 'trial', subscription_expiry INTEGER
@@ -175,8 +175,11 @@ describe("codici invito e registrazioni", () => {
   test("admin e coach si registrano con i codici", async () => {
     const a = await req("POST", "/auth/register", { ...ADMIN, inviteCode: inviteCodes[1] });
     expect(a.status).toBe(201);
-    expect(a.data.role).toBe("admin");
-    adminToken = a.data.token;
+    expect(a.data.role).toBe("coach"); // email staff non verificata: niente admin automatico
+    const promoted = await req("POST", "/admin/users/promote", { email: ADMIN.email }, superToken);
+    expect(promoted.status).toBe(200);
+    const adminLogin = await req("POST", "/auth/login", ADMIN);
+    adminToken = adminLogin.data.token;
     const c = await req("POST", "/auth/register", { ...COACH, inviteCode: inviteCodes[2] });
     expect(c.status).toBe(201);
     expect(c.data.role).toBe("coach");
