@@ -2,7 +2,7 @@ import React, { useState, useRef, useCallback, useEffect, useMemo } from "react"
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
   PanResponder, GestureResponderEvent, PanResponderGestureState, Dimensions,
-  Modal, TextInput, Alert, LayoutChangeEvent,
+  Modal, TextInput, LayoutChangeEvent,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -20,6 +20,7 @@ import { DotsThreeVertical } from "phosphor-react-native";
 import { useDiagramStore } from "../lib/diagramStore";
 import Svg, { Circle, Line, Rect, Path, G } from "react-native-svg";
 import { showToast } from "../lib/toastStore";
+import { showAlert } from "../lib/alert";
 
 // ─── Storage helpers ──────────────────────────────────────────────────────────
 function getTacticalStorageKey(): string {
@@ -770,7 +771,7 @@ export default function TacticalScreen() {
       setLibraryForm({ name: "", category: "tattica", description: "", duration: "30", players: "", intensity: "media", materials: "" });
       router.replace("/(tabs)/library" as any);
     } catch {
-      Alert.alert(t("Errore", "Error"), t("Impossibile salvare nella libreria.", "Could not save to library."));
+      showAlert(t("Errore", "Error"), t("Impossibile salvare nella libreria.", "Could not save to library."));
     } finally {
       setSavingLibrary(false);
     }
