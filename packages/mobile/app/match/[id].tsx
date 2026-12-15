@@ -20,7 +20,7 @@ import { DateField, TimeField } from "../../components/DateTimeFields";
 import { formatDateIt } from "../../lib/dateUtils";
 import { copyFromPreviousMatch, getPreviousMatchCandidate } from "../../lib/db/queries";
 import { useProfile } from "../../lib/profile";
-import { compareBySurname, sortByJerseyNumber } from "../../lib/playerSort";
+import { comparePlayersBySurname, playerSurname, sortByJerseyNumber } from "../../lib/playerSort";
 import { effectiveRoles, type RoleSlot } from "../../lib/formationRoles";
 
 import { showToast } from "../../lib/toastStore";
@@ -32,7 +32,7 @@ import {
   addLineupPlayer as dbAddLineupPlayer, removeLineupPlayer as dbRemoveLineupPlayer, replaceGoals as dbReplaceGoals,
 } from "../../lib/db/queries";
 
-type Player = { id: string; name: string; number?: number; role: string };
+type Player = { id: string; name: string; firstName?: string | null; lastName?: string | null; nameOrder?: string | null; surname?: string; number?: number; role: string };
 type LineupPlayer = {
   playerId: string; positionRole: string; roleManual?: boolean | null; jerseyNumber: number | null;
   isCaptain: boolean; isViceCaptain: boolean; isFreekickTaker: boolean;
@@ -544,7 +544,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   }, []);
 
   const toggle = (pid: string) => { setSelected(prev => { const n = new Set(prev); n.has(pid) ? n.delete(pid) : n.add(pid); return n; }); scheduleAutoSave(); };
-  const sorted = [...allPlayers].sort((a, b) => { const ro = { portiere: 0, difensore: 1, centrocampista: 2, attaccante: 3 }; const d = (ro[a.role as keyof typeof ro] ?? 4) - (ro[b.role as keyof typeof ro] ?? 4); return d !== 0 ? d : compareBySurname(a.name, b.name); });
+  const sorted = [...allPlayers].sort((a, b) => { const ro = { portiere: 0, difensore: 1, centrocampista: 2, attaccante: 3 }; const d = (ro[a.role as keyof typeof ro] ?? 4) - (ro[b.role as keyof typeof ro] ?? 4); return d !== 0 ? d : comparePlayersBySurname(a, b); });
   const ROLE_LABELS: Record<string,string> = { portiere:"Portieri", difensore:"Difensori", centrocampista:"Centrocampisti", attaccante:"Attaccanti" };
   const groups: { role: string; players: Player[] }[] = [];
   sorted.forEach(p => { let g = groups.find(x => x.role === p.role); if (!g) { g = { role: p.role, players: [] }; groups.push(g); } g.players.push(p); });
@@ -998,7 +998,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
               const player = getPlayer(lp.playerId);
               const color = player ? (ROLE_COLORS[player.role] ?? "#888") : "#888";
               const num = benchNums[lp.playerId] || lp.jerseyNumber || player?.number?.toString() || "?";
-              const name = player?.name?.split(" ").pop() ?? "?";
+              const name = playerSurname(player) || "?";
               return (
                 <DraggableToken
                   key={`pitch-modal-${lp.playerId}-${slotIdx}`}
@@ -1058,7 +1058,7 @@ function FormazioneSection({ match, allPlayers, id, qc, c, scrollRef }: { match:
             const player = getPlayer(lp.playerId);
             const color = player ? (ROLE_COLORS[player.role] ?? "#888") : "#888";
             const num = benchNums[lp.playerId] || lp.jerseyNumber || player?.number?.toString() || "?";
-            const name = player?.name?.split(" ").pop() ?? "?";
+            const name = playerSurname(player) || "?";
             return (
               <View
                 key={`preview-${lp.playerId}-${slotIdx}`}
@@ -1326,7 +1326,7 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
               <View style={{ flex: 1 }}>
                 <Text style={[s2.specTitle, { color }]}>{t(it, en)}</Text>
                 {role.kind === "exclusive" && currentPlayer && <Text style={s2.specCurrent}>{currentPlayer.name}</Text>}
-                {role.kind === "multi" && selectedIds.length > 0 && <Text style={s2.specCurrent}>{selectedIds.map(i => getPlayer(i)?.name.split(" ").pop()).join(", ")}</Text>}
+                {role.kind === "multi" && selectedIds.length > 0 && <Text style={s2.specCurrent}>{selectedIds.map(i => playerSurname(getPlayer(i))).join(", ")}</Text>}
               </View>
               {(role.kind === "exclusive" ? !!currentId : selectedIds.length > 0) && (
                 <TouchableOpacity onPress={() => role.kind === "exclusive" ? setExclusive(field, null) : clearMulti(field)} hitSlop={{ top:8,bottom:8,left:8,right:8 }}>
@@ -1347,7 +1347,7 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
                         {orderNum ? `${orderNum}°` : (benchNums[lp.playerId] || lp.jerseyNumber || (p.number != null ? String(p.number) : "?"))}
                       </Text>
                     </View>
-                    <Text style={[s2.specChipName, isSelected && { color }]} numberOfLines={1}>{p.name.split(" ").pop()}</Text>
+                    <Text style={[s2.specChipName, isSelected && { color }]} numberOfLines={1}>{playerSurname(p)}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -1375,7 +1375,7 @@ function SpecialistiSection({ match, allPlayers, id, qc, c }: { match: Match; al
                 <View style={[s2.specChipNum, { backgroundColor: inWall ? c.textMuted : ROLE_COLORS[p.role] + "40" }]}>
                   <Text style={{ fontSize: 9, fontWeight: "900", color: inWall ? "#fff" : c.textDim }}>{inWall ? `${posInWall + 1}°` : (benchNums[lp.playerId] || lp.jerseyNumber || (p.number != null ? String(p.number) : "?"))}</Text>
                 </View>
-                <Text style={[s2.specChipName, inWall && { color: c.text }]} numberOfLines={1}>{p.name.split(" ").pop()}</Text>
+                <Text style={[s2.specChipName, inWall && { color: c.text }]} numberOfLines={1}>{playerSurname(p)}</Text>
                 {inWall && <View style={{ backgroundColor: c.primary, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 1 }}><Text style={{ fontSize: 8, fontWeight: "900", color: "#000" }}>#{posInWall+1}</Text></View>}
               </TouchableOpacity>
             );
@@ -1629,7 +1629,7 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
             <View style={[s2.goalDot, { backgroundColor: GOAL_TYPE_COLORS[g.type] }]} />
             <View style={s2.goalInfo}>
               <Text style={s2.goalPlayer}>{scorer ? scorer.name : t("Autore sconosciuto","Unknown scorer")}{g.minute ? <Text style={s2.goalMin}> {g.minute}'</Text> : null}</Text>
-              <Text style={[s2.goalType, { color: GOAL_TYPE_COLORS[g.type] }]}>{t(GOAL_TYPE_LABELS[g.type].it, GOAL_TYPE_LABELS[g.type].en)}{g.assistPlayerId ? ` · ${t("assist","assist")} ${allPlayers.find(p => p.id === g.assistPlayerId)?.name?.split(" ").pop() ?? ""}` : ""}</Text>
+              <Text style={[s2.goalType, { color: GOAL_TYPE_COLORS[g.type] }]}>{t(GOAL_TYPE_LABELS[g.type].it, GOAL_TYPE_LABELS[g.type].en)}{g.assistPlayerId ? ` · ${t("assist","assist")} ${playerSurname(allPlayers.find(p => p.id === g.assistPlayerId))}` : ""}</Text>
               {g.notes ? <Text style={s2.goalNotes}>{g.notes}</Text> : null}
             </View>
             <TouchableOpacity onPress={() => { setGoals(prev => prev.filter((_, i) => i !== idx)); scheduleResultAutoSave(); }} hitSlop={{ top:8,bottom:8,left:8,right:8 }}><X color={c.danger} size={16} /></TouchableOpacity>
@@ -1653,9 +1653,9 @@ function RisultatoSection({ match, allPlayers, id, qc, c }: { match: Match; allP
             <ArrowsLeftRight color={c.primary} size={20} weight="bold" />
             <View style={s2.goalInfo}>
               <Text style={s2.goalPlayer}>
-                <Text style={{ color: c.danger }}>↓ {pOut?.name?.split(" ").pop() ?? "?"}</Text>
+                <Text style={{ color: c.danger }}>↓ {playerSurname(pOut) || "?"}</Text>
                 {"  "}
-                <Text style={{ color: c.primary }}>↑ {pIn?.name?.split(" ").pop() ?? "?"}</Text>
+                <Text style={{ color: c.primary }}>↑ {playerSurname(pIn) || "?"}</Text>
                 {s.minute ? <Text style={s2.goalMin}>  {s.minute}'</Text> : null}
               </Text>
             </View>
@@ -1941,6 +1941,9 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       const pos = pdfFinalPos[l.playerId] ?? { x: 50, y: 50 };
       return {
         name: p?.name ?? "?",
+        firstName: p?.firstName ?? null,
+        lastName: p?.lastName ?? null,
+        nameOrder: p?.nameOrder ?? null,
         number: jerseyNum,
         role: p?.role ?? "difensore",
         posRole: pdfEffRoles.get(l.playerId) ?? l.positionRole ?? "",
@@ -1956,13 +1959,16 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
       .filter(p => convIds2.has(p.id) && !inLineup2.has(p.id))
       .map(p => ({
         name: p.name,
+        firstName: p.firstName ?? null,
+        lastName: p.lastName ?? null,
+        nameOrder: p.nameOrder ?? null,
         number: match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? "?",
         role: p.role,
       }));
     const specName = (pl: typeof match.lineup) =>
-      pl.map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?").join(", ");
+      pl.map(l => playerSurname(allPlayers.find(p => p.id === l.playerId)) || "?").join(", ");
     // Eventi registrati per la sezione "Note partita / eventi" del PDF
-    const surnameOf = (pid?: string | null) => allPlayers.find(p => p.id === pid)?.name?.split(" ").pop() ?? "?";
+    const surnameOf = (pid?: string | null) => playerSurname(allPlayers.find(p => p.id === pid)) || "?";
     const eventItems: Array<{ minute: number | null; text: string }> = [];
     if (match.goalsFor != null && match.goalsAgainst != null) {
       eventItems.push({ minute: -1, text: `Risultato: ${match.goalsFor} – ${match.goalsAgainst}` });
@@ -1995,10 +2001,10 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
         bench: benchList,
         captain: specName(match.lineup.filter(l => l.isCaptain)),
         viceCaptain: specName(match.lineup.filter(l => l.isViceCaptain)),
-        cornerTakers: [...match.lineup].filter(l => l.isCornerTaker).sort((a, b) => (a.cornerOrder ?? 0) - (b.cornerOrder ?? 0)).map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?"),
-        freekickTakers: [...match.lineup].filter(l => l.isFreekickTaker).sort((a, b) => (a.freekickOrder ?? 0) - (b.freekickOrder ?? 0)).map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?"),
-        penaltyTakers: [...match.lineup].filter(l => l.isPenaltyTaker).sort((a, b) => (a.penaltyOrder ?? 0) - (b.penaltyOrder ?? 0)).map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?"),
-        wallPlayers: [...match.lineup].filter(l => l.isWallPlayer).sort((a, b) => (a.wallOrder ?? 0) - (b.wallOrder ?? 0)).map(l => allPlayers.find(p => p.id === l.playerId)?.name?.split(" ").pop() ?? "?"),
+        cornerTakers: [...match.lineup].filter(l => l.isCornerTaker).sort((a, b) => (a.cornerOrder ?? 0) - (b.cornerOrder ?? 0)).map(l => playerSurname(allPlayers.find(p => p.id === l.playerId)) || "?"),
+        freekickTakers: [...match.lineup].filter(l => l.isFreekickTaker).sort((a, b) => (a.freekickOrder ?? 0) - (b.freekickOrder ?? 0)).map(l => playerSurname(allPlayers.find(p => p.id === l.playerId)) || "?"),
+        penaltyTakers: [...match.lineup].filter(l => l.isPenaltyTaker).sort((a, b) => (a.penaltyOrder ?? 0) - (b.penaltyOrder ?? 0)).map(l => playerSurname(allPlayers.find(p => p.id === l.playerId)) || "?"),
+        wallPlayers: [...match.lineup].filter(l => l.isWallPlayer).sort((a, b) => (a.wallOrder ?? 0) - (b.wallOrder ?? 0)).map(l => playerSurname(allPlayers.find(p => p.id === l.playerId)) || "?"),
         notes: match.notes,
         events: eventLines,
       }
@@ -2039,7 +2045,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
   });
 
   const specName = (pl: typeof starters) =>
-    pl.length === 0 ? "—" : pl.map(l => l.player?.name?.split(" ").pop() ?? "?").join(", ");
+    pl.length === 0 ? "—" : pl.map(l => playerSurname(l.player) || "?").join(", ");
 
   const homeAwayLabel = match.homeAway === "home"
     ? (lang === "it" ? "CASA" : "HOME")
@@ -2094,7 +2100,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
           const tokenLeft = Math.min(Math.max(px - 24, 2), PITCH_W2 - 50);
           const color = player ? (ROLE_COLORS[player.role] ?? "#888") : "#888";
           const num = convJerseyMap[player?.id ?? ""] != null ? String(convJerseyMap[player?.id ?? ""]) : jerseyNumber != null ? String(jerseyNumber) : (player?.number?.toString() ?? "?");
-          const surname = player?.name?.split(" ").pop() ?? "?";
+          const surname = playerSurname(player) || "?";
           return (
             <View key={slotIdx} style={{ position: "absolute", left: tokenLeft, top: tokenTop, width: 48, alignItems: "center" }}>
               <View style={{ width: 27, height: 27, borderRadius: 13.5, backgroundColor: color, borderWidth: 1.5, borderColor: "#fff", alignItems: "center", justifyContent: "center", elevation: 3 }}>
@@ -2172,7 +2178,7 @@ function RiepilogoSection({ match, allPlayers, id: _id, qc: _qc, c }: { match: M
         <View style={[s2.specHorizCellFull, s2.specHorizCellEven]}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}><Wall color={c.textMuted} size={15} weight="fill" /><Text style={s2.specHorizLabel}>{lang === "it" ? "Barriera" : "Wall"}</Text></View>
           <Text style={[s2.specHorizVal, { fontSize: 12, flexWrap: "wrap" }]} numberOfLines={4}>
-            {wallPlayers.length === 0 ? "—" : wallPlayers.map(l => l.player?.name?.split(" ").pop() ?? "?").join(", ")}
+            {wallPlayers.length === 0 ? "—" : wallPlayers.map(l => playerSurname(l.player) || "?").join(", ")}
           </Text>
         </View>
       </View>
