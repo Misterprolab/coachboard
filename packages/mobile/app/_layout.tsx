@@ -10,7 +10,7 @@ import { useTheme } from "../lib/themeStore";
 import { useDbInit } from "../lib/useDbInit";
 import { View, Text, ActivityIndicator, Platform } from "react-native";
 import { isDbStub } from "../lib/db/client";
-import { isLoggedIn, getRole, clearAuth, isStaffRole, mustChangePassword, setMustChangePassword, setAuth, getToken, getEmail } from "../lib/authStore";
+import { isLoggedIn, getRole, clearAuthIfToken, isStaffRole, mustChangePassword, setMustChangePassword, setAuth, getToken, getEmail } from "../lib/authStore";
 import SubscriptionExpiredScreen from "../components/SubscriptionExpiredScreen";
 import TutorialTour from "../components/TutorialTour";
 import { fetchOnboardingState, patchOnboarding } from "../lib/onboarding";
@@ -43,51 +43,92 @@ const hostname = applicationId ? `${applicationId}-mobile` : "localhost";
 // IMPORTANTE: 401 (sessione non valida) e 403 (account bloccato) NON sono
 // una licenza scaduta. Confonderli mostrava "Licenza scaduta" a utenti attivi
 // sloggati da un deploy, o bloccati dall'admin.
-type SubscriptionCheck = { expired: boolean; blocked: boolean; sessionInvalid: boolean; mustChange: boolean };
-const emptyCheck: SubscriptionCheck = { expired: false, blocked: false, sessionInvalid: false, mustChange: false };
-async function checkSubscriptionServer(): Promise<SubscriptionCheck> {
+type SubscriptionCheck = { expired: boolean; blocked: boolean; sessionInvalid: boolean; mustChange: boolean; token: string | null };
+const emptyCheck: SubscriptionCheck = { expired: false, blocked: false, sessionInvalid: false, mustChange: false, token: null };
+let subscriptionCheckInFlight: { token: string; promise: Promise<SubscriptionCheck> } | null = null;
+
+async function checkSubscriptionServerOnce(tokenSnapshot: string): Promise<SubscriptionCheck> {
+  const base = { ...emptyCheck, token: tokenSnapshot };
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 8000);
       const res = await fetch("/api/auth/me", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("cb_auth_token")}`, "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${tokenSnapshot}`, "Content-Type": "application/json" },
+        cache: "no-store",
         signal: ctrl.signal,
       }).finally(() => clearTimeout(timer));
+      const data = await res.json().catch(() => ({}));
       // Deploy/restart transitori possono dare un 401/502 isolato: riprova
       // prima di dichiarare la sessione morta (stessa regola di apiRequest).
-      if ((res.status === 401 || res.status >= 502) && attempt < 3) {
+      if (((res.status === 401 && (!data.code || data.code === "SESSION_INVALID")) || res.status >= 502) && attempt < 3) {
         await new Promise((r) => setTimeout(r, 2000 * attempt));
         continue;
       }
-      if (res.status === 401) return { ...emptyCheck, sessionInvalid: true };
-      if (res.status === 403) return { ...emptyCheck, blocked: true };
-      if (!res.ok) return emptyCheck; // errore di rete/server → non fare nulla
-      const data = await res.json();
+      if (res.status === 401 && (!data.code || data.code === "SESSION_INVALID")) return { ...base, sessionInvalid: true };
+      // Solo il codice esplicito del server significa account bloccato:
+      // un 403 generico non deve diventare una schermata di blocco/scadenza.
+      if (res.status === 403 && data.code === "ACCOUNT_BLOCKED") return { ...base, blocked: true };
+      if (!res.ok) return base; // errore di rete/server → non fare nulla
+      // Se nel frattempo c'è stato un nuovo login, questa risposta vecchia
+      // non deve sovrascrivere sessione/stato licenza del nuovo account.
+      if (getToken() !== tokenSnapshot) return base;
       const mustChange = data.mustChangePassword === true;
       setMustChangePassword(mustChange);
-      // Sincronizza lo stato abbonamento locale (banner e profilo lo leggono da qui)
-      const tok = getToken();
-      if (tok) {
-        setAuth(tok, data.role ?? getRole() ?? "coach", data.email ?? getEmail() ?? "", {
-          subscriptionExpired: data.subscriptionExpired === true,
-          subscriptionExpiry: data.subscriptionExpiry ?? null,
-          subscriptionStatus: data.subscriptionStatus ?? "trial",
-          mustChangePassword: mustChange,
-          billingEnabled: data.billingEnabled === true,
-          billingOffer: data.billingOffer ?? "standard",
-        });
-      }
-      return { ...emptyCheck, expired: data.subscriptionExpired === true, mustChange };
+      setAuth(data.token ?? tokenSnapshot, data.role ?? getRole() ?? "coach", data.email ?? getEmail() ?? "", {
+        subscriptionExpired: data.subscriptionExpired === true,
+        subscriptionExpiry: data.subscriptionExpiry ?? null,
+        subscriptionStatus: data.subscriptionStatus ?? "trial",
+        mustChangePassword: mustChange,
+        billingEnabled: data.billingEnabled === true,
+        billingOffer: data.billingOffer ?? "standard",
+      });
+      return { ...base, expired: data.subscriptionExpired === true, mustChange };
     } catch {
       if (attempt < 3) {
         await new Promise((r) => setTimeout(r, 1500 * attempt));
         continue;
       }
-      return emptyCheck; // rete assente → non bloccare e non sloggare
+      return base; // rete assente → non bloccare e non sloggare
     }
   }
-  return emptyCheck;
+  return base;
+}
+
+function checkSubscriptionServer(): Promise<SubscriptionCheck> {
+  const token = getToken();
+  if (!token) return Promise.resolve(emptyCheck);
+  if (subscriptionCheckInFlight?.token === token) return subscriptionCheckInFlight.promise;
+  const promise = checkSubscriptionServerOnce(token).finally(() => {
+    if (subscriptionCheckInFlight?.promise === promise) subscriptionCheckInFlight = null;
+  });
+  subscriptionCheckInFlight = { token, promise };
+  return promise;
+}
+
+// Una PWA ripresa dalla home può restare sul bundle vecchio anche con
+// index.html no-cache. Al rientro confrontiamo l'entry servita ora con
+// quella caricata e ricarichiamo una sola volta per versione: localStorage
+// (sessione inclusa) sopravvive al reload.
+let bundleCheckInFlight = false;
+async function checkForNewBundle() {
+  if (Platform.OS !== "web" || typeof window === "undefined" || bundleCheckInFlight) return;
+  const loaded = Array.from(document.querySelectorAll("script[src]"))
+    .map((el) => (el as HTMLScriptElement).src)
+    .find((src) => /\/entry-[0-9a-f]+\.js(?:\?|$)/.test(src));
+  if (!loaded) return;
+  bundleCheckInFlight = true;
+  try {
+    const res = await fetch("/", { cache: "no-store", headers: { Accept: "text/html" } });
+    if (!res.ok) return;
+    const html = await res.text();
+    const match = html.match(/entry-[0-9a-f]+\.js/);
+    if (!match || loaded.includes(match[0])) return;
+    if (sessionStorage.getItem("cb_bundle_reload") === match[0]) return;
+    sessionStorage.setItem("cb_bundle_reload", match[0]);
+    window.location.reload();
+  } catch { /* offline: si riprova al prossimo rientro */ }
+  finally { bundleCheckInFlight = false; }
 }
 
 function AuthGate({ children }: { children: React.ReactNode }) {
@@ -98,6 +139,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   const [blocked, setBlocked] = useState(false);
   const [expiredDismissed, setExpiredDismissed] = useState(false);
   const routerRef = useRef(router);
+  const lastCheckedTokenRef = useRef<string | null>(null);
   useEffect(() => { routerRef.current = router; }, [router]);
   const navigationContainerRef = useNavigationContainerRef();
 
@@ -124,16 +166,17 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   }, [navigationContainerRef]);
 
   // Check server-side: chiama /api/auth/me e verifica scadenza e cambio password obbligatorio
-  const checkExpiry = useCallback(async () => {
-    if (Platform.OS !== "web") return;
-    if (!isLoggedIn()) return;
-    const { expired, blocked, sessionInvalid, mustChange } = await checkSubscriptionServer();
+  const applySubscriptionCheck = useCallback(({ expired, blocked, sessionInvalid, mustChange, token }: SubscriptionCheck) => {
+    // Risposta di una sessione precedente: ignorala del tutto.
+    if (!token || getToken() !== token) return;
     if (sessionInvalid) {
       // Sessione davvero non più valida: logout pulito verso il login,
       // mai la schermata "Licenza scaduta".
-      clearAuth();
+      if (!clearAuthIfToken(token)) return;
+      lastCheckedTokenRef.current = null;
       setExpired(false);
       setBlocked(false);
+      setExpiredDismissed(false);
       replaceWhenReady("/login");
       return;
     }
@@ -141,15 +184,28 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     // Abbonamento scaduto: niente logout. L'utente resta in sola lettura
     // (il server blocca le scritture) e vede la schermata di scadenza.
     if (!isStaffRole(getRole()) && expired) setExpired(true);
-    else setExpired(false);
+    else { setExpired(false); setExpiredDismissed(false); }
     if (mustChange) replaceWhenReady("/change-password");
   }, [replaceWhenReady]);
 
-  // Timer: ogni 5 minuti controlla server-side
+  const checkExpiry = useCallback(async () => {
+    if (Platform.OS !== "web" || !isLoggedIn()) return;
+    applySubscriptionCheck(await checkSubscriptionServer());
+  }, [applySubscriptionCheck]);
+
+  // Timer + rientro in app: licenza/sessione fresche e bundle aggiornato.
   useEffect(() => {
     if (Platform.OS !== "web") return;
-    const timer = setInterval(checkExpiry, 5 * 60_000);
-    return () => clearInterval(timer);
+    const refresh = () => { checkForNewBundle(); checkExpiry(); };
+    const timer = setInterval(refresh, 5 * 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [checkExpiry]);
 
   useEffect(() => {
@@ -179,24 +235,25 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     // cambio password si applicano appena la risposta arriva.
     if (loggedIn) {
       setChecked(true);
-      checkSubscriptionServer().then(({ expired, blocked, sessionInvalid, mustChange }) => {
-        if (sessionInvalid) {
-          clearAuth();
-          setExpired(false);
-          setBlocked(false);
-          replaceWhenReady("/login");
-          return;
-        }
-        setBlocked(blocked);
-        if (!isStaffRole(getRole()) && expired) setExpired(true);
-        else setExpired(false);
-        if (mustChange && !inChangePasswordPage) replaceWhenReady("/change-password");
-      });
+      const token = getToken();
+      // Non richiamare /auth/me a ogni cambio schermata: una volta per
+      // sessione all'avvio, poi timer/rientro in app.
+      if (token && lastCheckedTokenRef.current !== token) {
+        lastCheckedTokenRef.current = token;
+        checkForNewBundle();
+        checkSubscriptionServer().then((result) => {
+          if (result.mustChange && inChangePasswordPage) {
+            applySubscriptionCheck({ ...result, mustChange: false });
+          } else {
+            applySubscriptionCheck(result);
+          }
+        });
+      }
       return;
     }
 
     setChecked(true);
-  }, [segments, replaceWhenReady]);
+  }, [segments, replaceWhenReady, applySubscriptionCheck]);
 
   // Lo Slot (children) deve restare SEMPRE montato, anche durante il check
   // auth e con abbonamento scaduto: Expo Router vieta router.replace prima
