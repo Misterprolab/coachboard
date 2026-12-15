@@ -80,7 +80,9 @@ export default function SubscriptionBanner() {
         </Text>
         <Text style={[s.sub, { color: c.textMuted }]}>
           {t(
-            `Scade il ${formatTsIt(info.expiry)}. Attiva ora il rinnovo automatico con Stripe: il primo addebito parte solo a fine prova.`,
+            info.status === "trial"
+              ? `Scade il ${formatTsIt(info.expiry)}. Attiva ora il rinnovo automatico con Stripe: il primo addebito parte solo a fine prova.`
+              : `Scade il ${formatTsIt(info.expiry)}. Attiva ora il rinnovo automatico con Stripe: l'addebito parte subito e copre i prossimi 12 mesi.`,
             `Expires ${formatTsIt(info.expiry)}. Contact MisterProLab to renew.`
           )}
         </Text>
