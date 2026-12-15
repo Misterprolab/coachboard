@@ -156,7 +156,7 @@ export function validateAiacCoupon(coupon: any): string[] {
 
 export async function stripeRequest(
   config: StripeConfig,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   path: string,
   params?: Record<string, unknown>,
   idempotencyKey?: string,
@@ -180,6 +180,106 @@ export async function stripeRequest(
     throw new StripeApiError(message, res.status, data?.error?.code ?? null, data?.error?.param ?? null, data?.error?.type ?? null, res.headers.get("request-id"));
   }
   return data;
+}
+
+/**
+ * Stati abbonamento Stripe. Terminali: `canceled` e `incomplete_expired`
+ * (primo pagamento mai riuscito entro 23h: Stripe lo dichiara terminale,
+ * nessuna fattura futura). Tutti gli altri — inclusi `incomplete` (può
+ * ancora attivarsi col pagamento), `paused` (riattivabile), `past_due` e
+ * `unpaid` (Stripe può ancora incassare/riprovare) — sono "bloccanti":
+ * aprirci sopra un secondo checkout, o cancellare l'utente lasciandoli
+ * vivi, rischia un doppio addebito. Uno stato sconosciuto/futuro è trattato
+ * come bloccante per prudenza: meglio un 409/502 in più che un doppio pago.
+ */
+export const TERMINAL_STRIPE_SUBSCRIPTION_STATUSES = ["canceled", "incomplete_expired"] as const;
+export const NON_TERMINAL_STRIPE_SUBSCRIPTION_STATUSES = [
+  "active", "trialing", "past_due", "unpaid", "paused", "incomplete",
+] as const;
+
+export function isTerminalStripeSubscriptionStatus(status: string | null | undefined): boolean {
+  return (TERMINAL_STRIPE_SUBSCRIPTION_STATUSES as readonly string[]).includes(status ?? "");
+}
+
+export function isBlockingStripeSubscription(subscription: any): boolean {
+  return !!subscription?.id && !isTerminalStripeSubscriptionStatus(subscription?.status);
+}
+
+/**
+ * Tra gli abbonamenti bloccanti di un cliente sceglie quello da
+ * sincronizzare in locale: prima chi dà davvero accesso/incassa
+ * (active/trialing), poi past_due/unpaid/paused, per ultimo incomplete
+ * (mai attivato). Sincronizzare un incomplete recente sopra un active più
+ * vecchio farebbe risultare scaduto un coach che sta pagando.
+ */
+export function pickBlockingStripeSubscription(subscriptions: any[]): any | null {
+  const priority = NON_TERMINAL_STRIPE_SUBSCRIPTION_STATUSES as readonly string[];
+  const blocking = (subscriptions ?? []).filter(isBlockingStripeSubscription);
+  if (!blocking.length) return null;
+  const rank = (s: any) => {
+    const i = priority.indexOf(s?.status ?? "");
+    return i === -1 ? priority.length : i;
+  };
+  return [...blocking].sort((a, b) => rank(a) - rank(b))[0];
+}
+
+/** Risorsa Stripe inesistente/già rimossa: 404 o code `resource_missing`. */
+export function isStripeResourceMissing(err: unknown): boolean {
+  return err instanceof StripeApiError && (err.status === 404 || err.code === "resource_missing");
+}
+
+/**
+ * Tutti gli abbonamenti di un cliente (status=all: anche i cancellati,
+ * così si distingue "mai abbonato" da "abbonamento finito"), paginando.
+ * Se la lista non si può leggere per intero lancia: chi chiama non deve
+ * decidere alla cieca (checkout o cancellazione utente).
+ */
+export async function listCustomerStripeSubscriptions(
+  config: StripeConfig,
+  customerId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<any[]> {
+  const all: any[] = [];
+  let startingAfter: string | null = null;
+  // Tetto di sicurezza: 20 pagine × 100. Oltre, errore esplicito invece
+  // di una lista parziale scambiata per completa.
+  for (let page = 0; page < 20; page++) {
+    const query = new URLSearchParams({ customer: customerId, status: "all", limit: "100" });
+    if (startingAfter) query.set("starting_after", startingAfter);
+    const result = await stripeRequest(config, "GET", `/subscriptions?${query.toString()}`, undefined, undefined, fetchImpl);
+    const data = Array.isArray(result?.data) ? result.data : [];
+    all.push(...data);
+    if (!result?.has_more) return all;
+    startingAfter = data[data.length - 1]?.id ?? null;
+    if (!startingAfter) throw new Error("Lista abbonamenti Stripe incompleta");
+  }
+  throw new Error("Lista abbonamenti Stripe troppo lunga");
+}
+
+/**
+ * Cancella subito un abbonamento (DELETE /subscriptions/:id).
+ * Chiave di idempotenza stabile per abbonamento: un retry dopo una
+ * risposta persa ripete la stessa cancellazione, non ne crea un'altra.
+ * Se Stripe risponde con uno stato ancora non terminale è un errore:
+ * chi chiama non deve dare la cancellazione per riuscita.
+ */
+export async function cancelStripeSubscription(
+  config: StripeConfig,
+  subscriptionId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<any> {
+  const subscription = await stripeRequest(
+    config,
+    "DELETE",
+    `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    undefined,
+    `coachboard-cancel-${subscriptionId}`,
+    fetchImpl,
+  );
+  if (subscription?.status && !isTerminalStripeSubscriptionStatus(subscription.status)) {
+    throw new Error(`Abbonamento Stripe non cancellato (stato ${subscription.status})`);
+  }
+  return subscription;
 }
 
 export interface CheckoutUser {
