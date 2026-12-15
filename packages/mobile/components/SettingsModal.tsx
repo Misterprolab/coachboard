@@ -4,7 +4,7 @@ import {
   ScrollView, StyleSheet, Image, Platform, Linking, Clipboard,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown, Sparkle, EnvelopeSimple, Eye, EyeSlash } from 'phosphor-react-native';
+import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown, Sparkle, EnvelopeSimple, Eye, EyeSlash, ArrowsLeftRight } from 'phosphor-react-native';
 import { useTutorialStore } from '../lib/tutorialStore';
 import { useTheme, PRESET_GREEN, PRESET_DARK, PRESET_LIGHT } from '../lib/themeStore';
 import type { ThemeColors, ThemeId } from '../lib/themeStore';
@@ -383,7 +383,15 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
     reader.readAsDataURL(file);
   };
 
-  const saveProfile = () => { setCoach({ firstName: firstName.trim(), lastName: lastName.trim(), nickname: nickname.trim() }); setSection('menu'); showToast(t('Salvato ✓', 'Saved ✓')); };
+  const [savingProfile, setSavingProfile] = useState(false);
+  const saveProfile = async () => {
+    if (savingProfile) return;
+    setSavingProfile(true);
+    const ok = await setCoach({ firstName: firstName.trim(), lastName: lastName.trim(), nickname: nickname.trim() });
+    setSavingProfile(false);
+    if (ok) { setSection('menu'); showToast(t('Salvato ✓', 'Saved ✓')); }
+    else showToast(t('Salvataggio non riuscito: controlla la connessione e riprova', 'Save failed: check connection and retry'));
+  };
   const saveTeam = () => {
     if (!teamName.trim()) return;
     if (editingTeamId) { updateTeam(editingTeamId, { name: teamName.trim(), season: teamSeason.trim(), logoUri: teamLogoUri }); }
@@ -568,10 +576,25 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       <TextInput style={s.input} value={lastName} onChangeText={setLastName} placeholder={t('Rossi', 'Rossi')} placeholderTextColor={c.textDim} />
       <Text style={s.fieldLabel}>{t('Soprannome (facoltativo)', 'Nickname (optional)')}</Text>
       <TextInput style={s.input} value={nickname} onChangeText={setNickname} placeholder={t('Il Mister', 'The Coach')} placeholderTextColor={c.textDim} />
+      <TouchableOpacity
+        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: c.primary + '66', backgroundColor: c.primary + '12', marginBottom: 12 }}
+        onPress={() => { const f = firstName; setFirstName(lastName); setLastName(f); }}
+        activeOpacity={0.8}
+        accessibilityLabel={t('Inverti nome e cognome', 'Swap first and last name')}
+      >
+        <ArrowsLeftRight color={c.primary} size={17} weight="bold" />
+        <Text style={{ color: c.primary, fontWeight: '800', fontSize: 13 }}>{t('Inverti nome/cognome', 'Swap first/last name')}</Text>
+      </TouchableOpacity>
+      {(firstName.trim() || lastName.trim() || nickname.trim()) ? (
+        <Text style={s.hint}>
+          {t('Si vedrà così:', 'Shown as:')}{' '}
+          <Text style={{ fontWeight: '800', color: c.text }}>{nickname.trim() || [firstName.trim(), lastName.trim()].filter(Boolean).join(' ')}</Text>
+        </Text>
+      ) : null}
       <Text style={s.hint}>{t('Se inserito, il soprannome viene mostrato al posto di nome e cognome.', 'If set, nickname is shown instead of full name.')}</Text>
-      <TouchableOpacity style={s.saveBtn} onPress={saveProfile}>
+      <TouchableOpacity style={[s.saveBtn, savingProfile && { opacity: 0.6 }]} onPress={saveProfile} disabled={savingProfile}>
         <Check color={c.bg} size={18} weight="bold" />
-        <Text style={s.saveBtnText}>{t('Salva', 'Save')}</Text>
+        <Text style={s.saveBtnText}>{savingProfile ? t('Salvo…', 'Saving…') : t('Salva', 'Save')}</Text>
       </TouchableOpacity>
     </ScrollView>
   );
