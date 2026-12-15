@@ -15,6 +15,12 @@ export const users = sqliteTable("users", {
   role: text("role").notNull().default("coach"), // coach | admin | superadmin
   blocked: integer("blocked", { mode: "boolean" }).default(false),
   name: text("name"),
+  // Profilo strutturato (15 dic 2026): nome/cognome/soprannome separati sul
+  // server, così il coach li modifica in autonomia da qualsiasi dispositivo
+  // (anche invertendoli) e `name` resta il nome visualizzato sincronizzato.
+  firstName: text("first_name"),
+  lastName: text("last_name"),
+  nickname: text("nickname"),
   teamName: text("team_name"),
   logoUrl: text("logo_url"),
   createdAt: integer("created_at").notNull(),
@@ -111,6 +117,13 @@ export const players = sqliteTable("players", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().default("system-admin"),
   name: text("name").notNull(),
+  // Nome/cognome strutturati + ordine di visualizzazione (15 dic 2026):
+  // il mister può invertire nome e cognome in autonomia, singolo o tutta
+  // la rosa, senza rompere ordinamento per cognome, Comandi e PDF.
+  // `name` resta la stringa visualizzata nell'ordine scelto.
+  firstName: text("first_name"),
+  lastName: text("last_name"),
+  nameOrder: text("name_order").notNull().default("first-last"), // first-last | last-first
   number: integer("number"),
   role: text("role").notNull(), // portiere, difensore, centrocampista, attaccante
   subRole: text("sub_role"), // es. CDC, TT, ALA-S, PC, ecc.
