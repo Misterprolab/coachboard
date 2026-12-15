@@ -13,6 +13,7 @@ const rootIndex = read("../../mobile/app/index.tsx");
 const login = read("../../mobile/app/login.tsx");
 const forgotPassword = read("../../mobile/app/forgot-password.tsx");
 const resetPassword = read("../../mobile/app/reset-password.tsx");
+const expiredScreen = read("../../mobile/components/SubscriptionExpiredScreen.tsx");
 
 describe("QA frontend A1-A5 (15 dic 2026)", () => {
   test("A1: alert/confirm web non sono no-op", () => {
@@ -105,5 +106,18 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     // Se la prima registrazione era riuscita ma la risposta si è persa,
     // il ritentativo entra con le stesse credenziali.
     expect(login).toContain('postJson("/api/auth/login", { email: body.email, password })');
+  });
+
+  test("A10: sessione invalida/blocco non sono licenza scaduta", () => {
+    // 15/12/2026: amico sloggato con schermata "Licenza scaduta".
+    // 401 = sessione morta (logout pulito), 403 = account bloccato,
+    // scadenza solo dal campo subscriptionExpired del server.
+    expect(layout).not.toContain("res.status === 401 || res.status === 403) return { expired: true");
+    expect(layout).toContain("if (res.status === 401) return { ...emptyCheck, sessionInvalid: true };");
+    expect(layout).toContain("if (res.status === 403) return { ...emptyCheck, blocked: true };");
+    expect(layout).toContain("expired: data.subscriptionExpired === true");
+    expect(layout).toContain("blocked={blocked}");
+    expect(expiredScreen).toContain('t("Account bloccato", "Account blocked")');
+    expect(expiredScreen).toContain("Non è un problema di scadenza");
   });
 });
