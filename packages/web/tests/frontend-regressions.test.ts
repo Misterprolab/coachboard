@@ -10,6 +10,7 @@ const billing = read("../../mobile/lib/billing.ts");
 const alert = read("../../mobile/lib/alert.ts");
 const layout = read("../../mobile/app/_layout.tsx");
 const rootIndex = read("../../mobile/app/index.tsx");
+const login = read("../../mobile/app/login.tsx");
 
 describe("QA frontend A1-A5 (15 dic 2026)", () => {
   test("A1: alert/confirm web non sono no-op", () => {
@@ -69,5 +70,17 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     // La root da sloggati non monta le tab protette: dritta al login.
     expect(rootIndex).toContain('Platform.OS === "web" && !isLoggedIn()');
     expect(rootIndex).toContain('<Redirect href="/login" />');
+  });
+
+  test("A7: occhietto mostra/nascondi password in login e registrazione", () => {
+    expect(login).toContain("const [showPassword, setShowPassword] = useState(false);");
+    expect(login).toContain("secureTextEntry={!showPassword}");
+    expect(login).toContain('accessibilityLabel={showPassword ? "Nascondi password" : "Mostra password"}');
+    expect(login).toContain("setShowPassword((visible) => !visible)");
+    expect(login).toContain("<EyeSlash");
+    expect(login).toContain("<Eye ");
+    // Il campo password è condiviso dalle due modalità; cambiando scheda si richiude.
+    expect(login).toContain('setMode("login"); setShowPassword(false);');
+    expect(login).toContain('setMode("register"); setShowPassword(false);');
   });
 });
