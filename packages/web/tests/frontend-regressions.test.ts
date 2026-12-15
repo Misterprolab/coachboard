@@ -1,0 +1,51 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const read = (rel: string) => readFileSync(join(import.meta.dir, rel), "utf8");
+const match = read("../../mobile/app/match/[id].tsx");
+const comandi = read("../../mobile/components/ComandiSection.tsx");
+const settings = read("../../mobile/components/SettingsModal.tsx");
+const billing = read("../../mobile/lib/billing.ts");
+const alert = read("../../mobile/lib/alert.ts");
+
+describe("QA frontend A1-A5 (15 dic 2026)", () => {
+  test("A1: alert/confirm web non sono no-op", () => {
+    expect(alert).toContain("window.confirm(text)");
+    expect(alert).toContain("window.alert(text)");
+    expect(settings).toContain("showAlert(t('Elimina squadra'");
+    expect(settings).not.toContain("Alert.alert(");
+    expect(billing).toContain("showAlert(");
+    expect(billing).not.toContain("Alert.alert(");
+  });
+
+  test("A2: copia convocati riallinea la selezione locale", () => {
+    expect(match).toContain("serverConvSignature");
+    expect(match).toContain("pendingAutoSaveRef.current = false");
+    expect(match).toContain("selectedRef.current = nextSelected");
+    expect(match).toContain("setSelected(nextSelected)");
+  });
+
+  test("A3: input numero panchina fuori dal touchable che schiera", () => {
+    const benchStart = match.indexOf("{bench.map(p => (");
+    const benchEnd = match.indexOf("{bench.length === 0 && eligible.length > 0", benchStart);
+    const bench = match.slice(benchStart, benchEnd);
+    expect(bench).toContain("<View key={p.id} style={s2.benchCard}>");
+    expect(bench.indexOf("</TouchableOpacity>")).toBeLessThan(bench.indexOf("<TextInput"));
+    expect(bench).not.toContain("<TouchableOpacity key={p.id} style={s2.benchCard}");
+  });
+
+  test("A4: Risultato salva allo smontaggio solo se dirty", () => {
+    expect(match).toContain("if (!resultDirtyRef.current) return;");
+    expect(match).toContain("if (resultDirtyRef.current) persistResult();");
+    expect(match).not.toContain("    persistResult();\n    // eslint-disable-next-line react-hooks/exhaustive-deps\n  }, []);");
+  });
+
+  test("A5: copia Comandi conferma e GET fallita blocca salvataggi", () => {
+    expect(comandi).toContain("copyNeedsConfirm");
+    expect(comandi).toContain("(match.convocations?.length ?? 0) > 0");
+    expect(comandi).toContain("comandiLoadFailed");
+    expect(comandi).toContain("if (!loadedRef.current)");
+    expect(comandi).toContain("comandiQ.refetch()");
+  });
+});
