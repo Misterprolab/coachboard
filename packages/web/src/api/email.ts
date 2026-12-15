@@ -14,6 +14,7 @@ export type EmailResult = {
 };
 
 const APP_URL = "https://app.misterprolab.it";
+const SITE_URL = "https://misterprolab.it";
 const DEFAULT_FROM = "CoachBoard MisterProLab <coachboard@misterprolab.it>";
 
 function escapeHtml(value: string): string {
@@ -52,6 +53,7 @@ type EmailMessage = {
   text: string;
   html: string;
   idempotencyKey?: string;
+  kind?: EmailKind;
 };
 
 export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
@@ -76,6 +78,12 @@ export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
         subject: message.subject,
         text: message.text,
         html: message.html,
+        // Header transazionali onesti: niente risposte automatiche innescate
+        // dalle nostre email di servizio. Categoria per le statistiche Resend.
+        headers: { "X-Auto-Response-Suppress": "All" },
+        ...(message.kind
+          ? { tags: [{ name: "category", value: message.kind }] }
+          : {}),
       }),
       signal: controller.signal,
     });
@@ -109,7 +117,7 @@ export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
   }
 }
 
-function layout(title: string, bodyHtml: string): string {
+function layout(title: string, bodyHtml: string, reason?: string): string {
   return `<!doctype html>
 <html lang="it">
   <body style="margin:0;background:#f4f6f8;font-family:Arial,Helvetica,sans-serif;color:#17251b">
@@ -122,8 +130,9 @@ function layout(title: string, bodyHtml: string): string {
         <h1 style="font-size:22px;line-height:1.25;margin:0 0 16px">${escapeHtml(title)}</h1>
         ${bodyHtml}
         <p style="font-size:13px;line-height:1.55;color:#647067;margin:24px 0 0">
+          ${reason ? `${escapeHtml(reason)}<br>` : ""}
           MisterProLab — Allenare i dilettanti come professionisti.<br>
-          Questa è un'email automatica di CoachBoard.
+          <a href="${SITE_URL}" style="color:#1a8a4a">misterprolab.it</a> · Email automatica di CoachBoard, non serve rispondere.
         </p>
       </div>
     </div>
@@ -163,7 +172,8 @@ export function welcomeEmail(trialExpiry: number | null) {
     "",
     "Serve aiuto? Scrivici su Instagram a @misterprolab oppure nel gruppo Telegram MisterProLab.",
     "",
-    "MisterProLab — Allenare i dilettanti come professionisti.",
+    "Ricevi questa email perché hai creato un account CoachBoard con questo indirizzo.",
+    "MisterProLab — Allenare i dilettanti come professionisti · misterprolab.it",
   ].join("\n");
   const html = layout(
     "Benvenuto in CoachBoard, Mister",
@@ -175,6 +185,7 @@ export function welcomeEmail(trialExpiry: number | null) {
      <p style="font-size:15px;line-height:1.6;margin:0 0 12px"><strong>Da dove partire</strong><br>
      Crea la rosa, prepara la prima seduta con le esercitazioni e inserisci la prossima partita.</p>
      <p style="font-size:15px;line-height:1.6;margin:0">Serve aiuto? Scrivici su Instagram a <strong>@misterprolab</strong> oppure nel gruppo Telegram MisterProLab.</p>`,
+    "Ricevi questa email perché hai creato un account CoachBoard con questo indirizzo.",
   );
   return { subject, text, html };
 }
@@ -188,13 +199,15 @@ export function passwordResetEmail(resetUrl: string) {
     "",
     "Il link vale una sola volta. Se non hai fatto tu la richiesta, ignora questa email: la tua password resta invariata.",
     "",
-    "MisterProLab — CoachBoard",
+    "Ricevi questa email perché è stato chiesto il recupero password per questo account CoachBoard.",
+    "MisterProLab — CoachBoard · misterprolab.it",
   ].join("\n");
   const html = layout(
     "Reimposta la password",
     `<p style="font-size:16px;line-height:1.6;margin:0">Hai chiesto di reimpostare la password del tuo account CoachBoard. Il link vale <strong>60 minuti</strong> e può essere usato una sola volta.</p>
      ${button(resetUrl, "Scegli una nuova password")}
      <p style="font-size:14px;line-height:1.6;color:#4c5a50;margin:0">Se non hai fatto tu la richiesta, ignora questa email: la tua password resta invariata.</p>`,
+    "Ricevi questa email perché è stato chiesto il recupero password per questo account CoachBoard.",
   );
   return { subject, text, html };
 }
@@ -208,13 +221,15 @@ export function passwordChangedEmail() {
     "",
     "Se non sei stato tu, contatta subito MisterProLab su Instagram a @misterprolab.",
     "",
-    "MisterProLab — CoachBoard",
+    "Ricevi questa email perché la password del tuo account CoachBoard è stata modificata.",
+    "MisterProLab — CoachBoard · misterprolab.it",
   ].join("\n");
   const html = layout(
     "Password aggiornata",
     `<p style="font-size:16px;line-height:1.6;margin:0">La password del tuo account CoachBoard è stata aggiornata.</p>
      ${button(`${APP_URL}/login`, "Accedi a CoachBoard")}
      <p style="font-size:14px;line-height:1.6;color:#4c5a50;margin:0">Se non sei stato tu, contatta subito MisterProLab su Instagram a <strong>@misterprolab</strong>.</p>`,
+    "Ricevi questa email perché la password del tuo account CoachBoard è stata modificata.",
   );
   return { subject, text, html };
 }
