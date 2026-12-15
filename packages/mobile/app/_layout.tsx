@@ -127,8 +127,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const loggedIn = isLoggedIn();
     const inLoginPage = segments[0] === "login";
     const inChangePasswordPage = segments[0] === "change-password";
-    // Pagina pubblica "Password dimenticata?": accessibile senza login
-    const inPublicResetPage = segments[0] === "forgot-password";
+    // Pagine pubbliche di recupero password: accessibili senza login
+    const inPublicResetPage = segments[0] === "forgot-password" || segments[0] === "reset-password";
 
     if (!loggedIn && !inLoginPage && !inPublicResetPage) {
       setChecked(true);
@@ -199,7 +199,7 @@ function TutorialHost({ segments }: { segments: string[] }) {
   const replayOpen = useTutorialStore((s) => s.replayOpen);
   const closeReplay = useTutorialStore((s) => s.closeReplay);
 
-  const blockedPage = segments[0] === "login" || segments[0] === "change-password" || segments[0] === "forgot-password";
+  const blockedPage = segments[0] === "login" || segments[0] === "change-password" || segments[0] === "forgot-password" || segments[0] === "reset-password";
 
   useEffect(() => {
     if (decidedRef.current || blockedPage || !isLoggedIn() || mustChangePassword()) return;
