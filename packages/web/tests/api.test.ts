@@ -221,7 +221,7 @@ describe("guardie di ruolo", () => {
   test("l'admin non gestisce ruoli né promozioni", async () => {
     expect((await req("PUT", `/admin/users/${coachId}/role`, { role: "admin" }, adminToken)).status).toBe(403);
     expect((await req("POST", "/admin/users/promote", { email: COACH.email }, adminToken)).status).toBe(403);
-    expect((await req("DELETE", `/admin/users/${coachId}`, undefined, adminToken)).status).toBe(403);
+    expect((await req("DELETE", `/admin/users/${superId}`, undefined, adminToken)).status).toBe(403);
   });
 
   test("il superadmin non può declassare o eliminare se stesso", async () => {
