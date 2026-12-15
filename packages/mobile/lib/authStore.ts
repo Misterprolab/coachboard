@@ -197,7 +197,10 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
   // GET/PUT/PATCH/DELETE sono idempotenti in CoachBoard. POST: niente retry
   // cieco su rete/5xx (potrebbe duplicare), solo sul 401 di sessione, che il
   // server rifiuta prima di eseguire l'operazione.
-  const maxAttempts = 3;
+  // 401 di sessione: conferma lunga (~30s) prima del logout. Un deploy con
+  // riavvio può rispondere 401/502 per diversi secondi mentre le istanze si
+  // scambiano: sloggare dopo ~6s buttava fuori utenti con sessione valida.
+  const maxAttempts = 5;
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -206,13 +209,12 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
       const data = await parseJsonSafe(res);
       const code = typeof (data as any)?.code === "string" ? (data as any).code : undefined;
       if (res.status === 401 && (code === "SESSION_INVALID" || !code)) {
-        // Deploy/restart transitori possono dare un 401 isolato: riprova prima del logout.
         // Un 401 con altro codice (es. password attuale errata) non slogga.
-        if (attempt < 3) { await sleep(2000 * attempt); continue; }
+        if (attempt < maxAttempts) { await sleep(Math.min(2000 * 2 ** (attempt - 1), 16000)); continue; }
         handleUnauthorized(tokenSnapshot);
         throw new ApiError("Sessione scaduta. Accedi di nuovo.", 401, code ?? "SESSION_INVALID");
       }
-      if (RETRYABLE_STATUSES.has(res.status) && method !== "POST" && attempt < maxAttempts) {
+      if (RETRYABLE_STATUSES.has(res.status) && method !== "POST" && attempt < 3) {
         await sleep(1500 * attempt);
         continue;
       }
@@ -228,7 +230,7 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
       if (e instanceof ApiError) throw e;
       // Timeout o rete assente: riprova con attesa crescente
       lastError = e;
-      if (method !== "POST" && attempt < maxAttempts) {
+      if (method !== "POST" && attempt < 3) {
         await sleep(1500 * attempt);
         continue;
       }
