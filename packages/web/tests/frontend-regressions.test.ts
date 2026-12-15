@@ -18,6 +18,9 @@ const expiredScreen = read("../../mobile/components/SubscriptionExpiredScreen.ts
 const authStore = read("../../mobile/lib/authStore.ts");
 const subscriptionBanner = read("../../mobile/components/SubscriptionBanner.tsx");
 const server = read("../src/server.ts");
+const expoIndex = read("../expo-dist/index.html");
+const manifest = JSON.parse(read("../../mobile/public/manifest.json"));
+const mobilePkg = JSON.parse(read("../../mobile/package.json"));
 
 describe("QA frontend A1-A5 (15 dic 2026)", () => {
   test("A1: alert/confirm web non sono no-op", () => {
@@ -153,5 +156,21 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(verifyEmail).toContain("non viene creato nessun nuovo account");
     expect(layout).toContain('segments[0] === "verify-email"');
     expect(forgotPassword).toContain("Impostazioni → Email e recupero password");
+  });
+
+  test("A13: icona schermata Home iOS/Android (niente miniatura pagina)", () => {
+    // 15/12/2026: manifest e icone rispondevano con index.html (fallback),
+    // quindi iOS/Android usavano una miniatura della pagina come icona.
+    expect(expoIndex).toContain('<link rel="manifest" href="/manifest.json" />');
+    expect(expoIndex).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png" />');
+    expect(expoIndex).toContain('apple-mobile-web-app-title');
+    expect(manifest.short_name).toBe("CoachBoard");
+    expect(manifest.display).toBe("standalone");
+    const sizes = manifest.icons.map((i: any) => `${i.sizes}:${i.purpose}`);
+    expect(sizes).toContain("192x192:any");
+    expect(sizes).toContain("512x512:any");
+    expect(sizes).toContain("512x512:maskable");
+    // La build deve reiniettare i tag a ogni export, non solo una volta.
+    expect(mobilePkg.scripts["build:web"]).toContain("inject-pwa-head.mjs");
   });
 });
