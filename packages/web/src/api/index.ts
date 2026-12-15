@@ -1440,6 +1440,7 @@ const app = new Hono()
       billingCancelAtPeriodEnd: users.billingCancelAtPeriodEnd,
       blocked: users.blocked,
       mustChangePassword: users.mustChangePassword,
+      tokenVersion: users.tokenVersion,
       onboardingCompletedAt: users.onboardingCompletedAt,
       onboardingDismissedAt: users.onboardingDismissedAt,
       onboardingLibrarySeenAt: users.onboardingLibrarySeenAt,
@@ -1449,7 +1450,7 @@ const app = new Hono()
     const now = Date.now();
     const subscriptionExpired = isSubscriptionExpired(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
     const subscriptionStatus = normalizedSubscriptionStatus(user.role, user.subscriptionStatus, user.subscriptionExpiry, now);
-    const { stripeSubscriptionId, ...publicUser } = user as any;
+    const { stripeSubscriptionId, tokenVersion: _tv, ...publicUser } = user as any;
     // Email in attesa di verifica (link non ancora aperto), se presente.
     let pendingEmail: string | null = null;
     try {
@@ -1813,6 +1814,18 @@ const app = new Hono()
     ops.push(db.delete(exercises).where(and(eq(exercises.userId, userId), eq(exercises.isCustom, true))));
     await db.batch(ops as any);
     return c.json({ success: true }, 200);
+  })
+
+  // Diagnostica sessioni solo staff: quale fonte di segreto JWT è attiva,
+  // mai il valore. Se manca JWT_SECRET e manca il token DB, i token non
+  // sono firmati in modo stabile tra deploy: va visto subito, non dai logout.
+  .get('/admin/session-diagnostic', authMiddleware, staffMiddleware, async (c) => {
+    return c.json({
+      jwtSecretConfigured: !!process.env.JWT_SECRET?.trim(),
+      jwtSecretPreviousConfigured: !!process.env.JWT_SECRET_PREVIOUS?.trim(),
+      derivedFromDbToken: !!process.env.DATABASE_AUTH_TOKEN,
+      acceptedSecretCount: jwtSecrets().length,
+    }, 200);
   })
 
   // Diagnostica billing solo staff: problemi di configurazione, nessun segreto.
