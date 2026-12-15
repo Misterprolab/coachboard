@@ -840,7 +840,12 @@ async function runMigrations() {
     if (sa) await db.$client.execute({ sql: `UPDATE users SET role='superadmin' WHERE lower(email) = ?`, args: [sa] });
   } catch (_) { /* ignore */ }
 }
-runMigrations();
+// QA 15 dic: mai servire query auth prima che le colonne nuove esistano.
+// Health/ping restano immediati; le altre API aspettano le migrazioni
+// (con tetto di sicurezza per non bloccare l'app se Turso è lento).
+const migrationsReady = runMigrations().catch((err) => {
+  console.error('[CoachBoard API] Migrazioni fallite:', err);
+});
 
 // ─── Onboarding: passi ricavati dai dati reali + completamento persistito ────
 async function onboardingSteps(userId: string, librarySeenAt: number | null) {
@@ -913,12 +918,33 @@ function billingUnavailable(c: any) {
 
 const app = new Hono()
   .basePath('api')
-  .use(cors({ origin: (origin) => origin ?? "*", credentials: true, exposeHeaders: ["set-auth-token"] }))
+  .use(cors({
+    origin: (origin) => {
+      if (!origin) return origin;
+      try {
+        const host = new URL(origin).hostname;
+        return ['app.misterprolab.it', 'misterprolab.it', 'www.misterprolab.it', 'localhost', '127.0.0.1'].includes(host)
+          ? origin : null;
+      } catch { return null; }
+    },
+    credentials: true,
+    exposeHeaders: ["set-auth-token"],
+  }))
   // Le risposte API dipendono da sessione/licenza: mai in cache HTTP/PWA.
   // Una /auth/me vecchia potrebbe mostrare scaduta una licenza rinnovata.
   .use('*', async (c, next) => {
+    const path = new URL(c.req.url).pathname;
+    if (!path.endsWith('/api/health') && !path.endsWith('/api/ping')) {
+      await Promise.race([
+        migrationsReady,
+        new Promise((resolve) => setTimeout(resolve, 15000)),
+      ]);
+    }
     await next();
     c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
   })
   .onError((err, c) => {
     const msg = err?.message ?? '';
