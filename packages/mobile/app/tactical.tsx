@@ -56,7 +56,8 @@ async function saveBoardToStorage(board: TacticBoard): Promise<void> {
 
 // ─── Dimensions ───────────────────────────────────────────────────────────────
 const SCREEN_W = Dimensions.get("window").width;
-const FW = SCREEN_W - 32;
+// Desktop: campo leggibile e centrato, non largo quanto il monitor.
+const FW = Math.min(SCREEN_W - 32, 560);
 
 type FieldType = "full" | "half" | "threequarter";
 type DrawMode = "move" | "arrow" | "line";
