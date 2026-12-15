@@ -1547,3 +1547,279 @@ describe("Stripe Billing", () => {
     expect(r.status).toBe(503);
   });
 });
+
+// ─── STRIPE: doppio checkout (webhook perso) e cancellazione coach ──────────
+// Stripe è mockato sostituendo fetch globale ed env di test solo dentro
+// ogni test: nessuna chiamata reale, billing torna disattivato dopo.
+describe("Stripe: guard checkout e cancellazione coach", () => {
+  const periodEnd = Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60;
+  const jsonRes = (body: any, status = 200) => new Response(JSON.stringify(body), {
+    status, headers: { "content-type": "application/json" },
+  });
+  const subObj = (id: string, customer: string, status: string, userId: string) => ({
+    id, customer, status,
+    current_period_end: periodEnd,
+    ...(status === "canceled" ? { ended_at: Math.floor(Date.now() / 1000) } : {}),
+    metadata: { coachboard_user_id: userId },
+  });
+
+  async function withStripeMock(
+    handler: (url: string, method: string) => Response,
+    fn: (calls: { method: string; url: string }[]) => Promise<void>,
+  ) {
+    const env = {
+      STRIPE_BILLING_ENABLED: "true",
+      STRIPE_MODE: "test",
+      STRIPE_SECRET_KEY: "sk_test_mock",
+      STRIPE_PRICE_ID: "price_annual",
+      STRIPE_WEBHOOK_SECRET: "whsec_mock",
+      APP_BASE_URL: "https://app.misterprolab.it",
+    };
+    const previous = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    const calls: { method: string; url: string }[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, url: String(url) });
+      return handler(String(url), method);
+    }) as typeof fetch;
+    try {
+      await fn(calls);
+    } finally {
+      globalThis.fetch = originalFetch;
+      for (const [k, v] of Object.entries(previous)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  }
+
+  async function makeCoach(email: string) {
+    const codes = await req("POST", "/admin/invite-codes", { count: 1 }, superToken);
+    const reg = await req("POST", "/auth/register", {
+      email, password: "coach-password-1", inviteCode: codes.data.codes[0],
+    });
+    expect(reg.status).toBe(201);
+    const me = await req("GET", "/auth/me", undefined, reg.data.token);
+    return { id: me.data.id as string, token: reg.data.token as string };
+  }
+
+  async function setStripeFields(id: string, customer: string | null, sub: string | null, status: string | null) {
+    const client = createClient({ url: `file:${dbPath}` });
+    await client.execute({
+      sql: "UPDATE users SET stripe_customer_id = ?, stripe_subscription_id = ?, stripe_subscription_status = ? WHERE id = ?",
+      args: [customer, sub, status, id],
+    });
+    client.close();
+  }
+
+  async function getStripeFields(id: string) {
+    const client = createClient({ url: `file:${dbPath}` });
+    const r = await client.execute({
+      sql: "SELECT stripe_customer_id, stripe_subscription_id, stripe_subscription_status FROM users WHERE id = ?",
+      args: [id],
+    });
+    client.close();
+    return r.rows[0] as any;
+  }
+
+  async function userExists(id: string) {
+    const users = await req("GET", "/admin/users", undefined, superToken);
+    return users.data.some((u: any) => u.id === id);
+  }
+
+  test("checkout: webhook perso (locale canceled, Stripe active) → 409 use_portal e sync, nessun checkout", async () => {
+    const coach = await makeCoach("doppio-checkout@test.it");
+    await setStripeFields(coach.id, "cus_a", "sub_old", "canceled");
+    await withStripeMock(
+      (url) => url.includes("/subscriptions?")
+        ? jsonRes({ data: [subObj("sub_new", "cus_a", "active", coach.id)], has_more: false })
+        : jsonRes({ error: { message: "unexpected" } }, 500),
+      async (calls) => {
+        const r = await req("POST", "/billing/checkout", {}, coach.token);
+        expect(r.status).toBe(409);
+        expect(r.data.code).toBe("use_portal");
+        expect(calls.some((c) => c.url.includes("/checkout/sessions"))).toBe(false);
+        expect(calls[0].url).toContain("customer=cus_a");
+        expect(calls[0].url).toContain("status=all");
+      },
+    );
+    const fields = await getStripeFields(coach.id);
+    expect(fields.stripe_subscription_id).toBe("sub_new");
+    expect(fields.stripe_subscription_status).toBe("active");
+  });
+
+  test("checkout: verifica Stripe fallita → 502, nessun checkout alla cieca", async () => {
+    const coach = await makeCoach("verifica-fallita@test.it");
+    await setStripeFields(coach.id, "cus_b", null, null);
+    await withStripeMock(
+      () => jsonRes({ error: { message: "boom", code: "api_error" } }, 500),
+      async (calls) => {
+        const r = await req("POST", "/billing/checkout", {}, coach.token);
+        expect(r.status).toBe(502);
+        expect(r.data.code).toBe("stripe_verify_failed");
+        expect(calls.some((c) => c.url.includes("/checkout/sessions"))).toBe(false);
+      },
+    );
+  });
+
+  test("checkout: locale active stantio ma Stripe canceled → sync e checkout consentito", async () => {
+    const coach = await makeCoach("disdetta-webhook-perso@test.it");
+    await setStripeFields(coach.id, "cus_c", "sub_c", "active");
+    await withStripeMock(
+      (url, method) => {
+        if (url.includes("/subscriptions?")) {
+          return jsonRes({ data: [subObj("sub_c", "cus_c", "canceled", coach.id)], has_more: false });
+        }
+        if (method === "POST" && url.includes("/checkout/sessions")) {
+          return jsonRes({ url: "https://checkout.stripe.test/session" });
+        }
+        return jsonRes({ error: { message: "unexpected" } }, 500);
+      },
+      async (calls) => {
+        const r = await req("POST", "/billing/checkout", {}, coach.token);
+        expect(r.status).toBe(200);
+        expect(r.data.url).toContain("checkout.stripe.test");
+        expect(calls.filter((c) => c.url.includes("/checkout/sessions")).length).toBe(1);
+      },
+    );
+    expect((await getStripeFields(coach.id)).stripe_subscription_status).toBe("canceled");
+  });
+
+  test("checkout: nessun cliente Stripe → crea cliente e checkout senza lista", async () => {
+    const coach = await makeCoach("primo-checkout@test.it");
+    await withStripeMock(
+      (url, method) => {
+        if (method === "POST" && url.endsWith("/customers")) return jsonRes({ id: "cus_new" });
+        if (method === "POST" && url.includes("/checkout/sessions")) {
+          return jsonRes({ url: "https://checkout.stripe.test/session" });
+        }
+        return jsonRes({ error: { message: "unexpected" } }, 500);
+      },
+      async (calls) => {
+        const r = await req("POST", "/billing/checkout", {}, coach.token);
+        expect(r.status).toBe(200);
+        expect(calls.some((c) => c.url.includes("/subscriptions?"))).toBe(false);
+      },
+    );
+  });
+
+  test("delete coach con abbonamento attivo: cancella su Stripe, poi elimina", async () => {
+    const coach = await makeCoach("delete-attivo@test.it");
+    await setStripeFields(coach.id, "cus_d", "sub_d", "active");
+    await withStripeMock(
+      (url, method) => {
+        if (url.includes("/subscriptions?")) {
+          return jsonRes({ data: [subObj("sub_d", "cus_d", "active", coach.id)], has_more: false });
+        }
+        if (method === "DELETE" && url.endsWith("/subscriptions/sub_d")) {
+          return jsonRes(subObj("sub_d", "cus_d", "canceled", coach.id));
+        }
+        return jsonRes({ error: { message: "unexpected" } }, 500);
+      },
+      async (calls) => {
+        const r = await req("DELETE", `/admin/users/${coach.id}`, undefined, adminToken);
+        expect(r.status).toBe(200);
+        expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/subscriptions/sub_d"))).toBe(true);
+      },
+    );
+    expect(await userExists(coach.id)).toBe(false);
+  });
+
+  test("delete coach: cancellazione Stripe fallita → 502 e utente NON eliminato", async () => {
+    const coach = await makeCoach("delete-stripe-fallisce@test.it");
+    await setStripeFields(coach.id, "cus_e", "sub_e", "active");
+    await withStripeMock(
+      (url, method) => {
+        if (url.includes("/subscriptions?")) {
+          return jsonRes({ data: [subObj("sub_e", "cus_e", "active", coach.id)], has_more: false });
+        }
+        if (method === "DELETE") return jsonRes({ error: { message: "boom", code: "api_error" } }, 500);
+        if (method === "GET" && url.endsWith("/subscriptions/sub_e")) {
+          return jsonRes(subObj("sub_e", "cus_e", "active", coach.id));
+        }
+        return jsonRes({ error: { message: "unexpected" } }, 500);
+      },
+      async () => {
+        const r = await req("DELETE", `/admin/users/${coach.id}`, undefined, adminToken);
+        expect(r.status).toBe(502);
+        expect(r.data.code).toBe("stripe_cancel_failed");
+      },
+    );
+    expect(await userExists(coach.id)).toBe(true);
+  });
+
+  test("delete coach: abbonamento inesistente su Stripe (404) → elimina comunque", async () => {
+    const coach = await makeCoach("delete-sub-inesistente@test.it");
+    await setStripeFields(coach.id, "cus_f", "sub_f", "active");
+    await withStripeMock(
+      (url, method) => {
+        if (url.includes("/subscriptions?")) return jsonRes({ data: [], has_more: false });
+        if (method === "DELETE") {
+          return jsonRes({ error: { message: "No such subscription", code: "resource_missing" } }, 404);
+        }
+        return jsonRes({ error: { message: "unexpected" } }, 500);
+      },
+      async () => {
+        const r = await req("DELETE", `/admin/users/${coach.id}`, undefined, adminToken);
+        expect(r.status).toBe(200);
+      },
+    );
+    expect(await userExists(coach.id)).toBe(false);
+  });
+
+  test("delete coach: solo cliente locale, abbonamento attivo mai sincronizzato → lo cancella", async () => {
+    const coach = await makeCoach("delete-webhook-perso@test.it");
+    await setStripeFields(coach.id, "cus_g", null, null);
+    await withStripeMock(
+      (url, method) => {
+        if (url.includes("/subscriptions?")) {
+          return jsonRes({ data: [subObj("sub_g", "cus_g", "trialing", coach.id)], has_more: false });
+        }
+        if (method === "DELETE" && url.endsWith("/subscriptions/sub_g")) {
+          return jsonRes(subObj("sub_g", "cus_g", "canceled", coach.id));
+        }
+        return jsonRes({ error: { message: "unexpected" } }, 500);
+      },
+      async (calls) => {
+        const r = await req("DELETE", `/admin/users/${coach.id}`, undefined, adminToken);
+        expect(r.status).toBe(200);
+        expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/subscriptions/sub_g"))).toBe(true);
+      },
+    );
+    expect(await userExists(coach.id)).toBe(false);
+  });
+
+  test("delete coach già canceled su Stripe: nessuna DELETE, elimina", async () => {
+    const coach = await makeCoach("delete-gia-canceled@test.it");
+    await setStripeFields(coach.id, "cus_i", "sub_i", "canceled");
+    await withStripeMock(
+      (url) => url.includes("/subscriptions?")
+        ? jsonRes({ data: [subObj("sub_i", "cus_i", "canceled", coach.id)], has_more: false })
+        : jsonRes({ error: { message: "unexpected" } }, 500),
+      async (calls) => {
+        const r = await req("DELETE", `/admin/users/${coach.id}`, undefined, adminToken);
+        expect(r.status).toBe(200);
+        expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+      },
+    );
+    expect(await userExists(coach.id)).toBe(false);
+  });
+
+  test("gerarchia: admin non elimina il superadmin e non tocca Stripe", async () => {
+    await setStripeFields(superId, "cus_h", "sub_h", "active");
+    try {
+      await withStripeMock(
+        () => jsonRes({ error: { message: "unexpected" } }, 500),
+        async (calls) => {
+          const r = await req("DELETE", `/admin/users/${superId}`, undefined, adminToken);
+          expect(r.status).toBe(403);
+          expect(calls.length).toBe(0);
+        },
+      );
+    } finally {
+      await setStripeFields(superId, null, null, null);
+    }
+    expect(await userExists(superId)).toBe(true);
+  });
+});
