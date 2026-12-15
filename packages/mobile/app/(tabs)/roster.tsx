@@ -5,11 +5,11 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "../../lib/themeStore";
 import type { ThemeColors } from "../../lib/themeStore";
 import { useI18n } from "../../lib/i18n";
-import { Plus, Trash, PencilSimple, X, User, ArrowsDownUp, ChartBar, FilePdf } from "phosphor-react-native";
+import { Plus, Trash, PencilSimple, X, User, ArrowsDownUp, ArrowsLeftRight, ChartBar, FilePdf } from "phosphor-react-native";
 import {
-  getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, computePlayerStats, getTopScorers, getAttendanceStats,
+  getPlayers, createPlayer, updatePlayer, deletePlayer as dbDeletePlayer, swapPlayerNames, computePlayerStats, getTopScorers, getAttendanceStats,
 } from "../../lib/db/queries";
-import { compareBySurname } from "../../lib/playerSort";
+import { comparePlayersBySurname, displayPlayerName, playerFirstName, playerLastName, swappedDisplayName } from "../../lib/playerSort";
 import { exportRosterPdf } from "../../lib/pdfExport";
 import { useProfile } from "../../lib/profile";
 import { SkeletonList } from "../../components/Skeleton";
@@ -92,6 +92,10 @@ function calcAge(dob: string | null | undefined): number | null {
 type Player = {
   id: string;
   name: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  nameOrder?: string | null;
+  surname?: string | null;
   number?: number | null;
   role: string;
   subRole?: string | null;
@@ -141,7 +145,7 @@ type PlayerStats = {
 type TopScorer = { playerId: string; name: string; role: string; number?: number | null; goals: number; assists: number; presenze: number; minutes: number; cleanSheets: number; avgRating: number | null };
 
 const emptyForm = () => ({
-  name: "", role: "centrocampista", number: "",
+  name: "", firstName: "", lastName: "", nameOrder: "first-last", role: "centrocampista", number: "",
   subRole: "", secondaryRole: "", secondarySubRole: "",
   notes: "", dateOfBirth: "", photoUrl: "", foot: "",
 });
@@ -153,9 +157,9 @@ function sortPlayers(list: Player[], sortBy: SortBy): Player[] {
       return arr.sort((a, b) => {
         const ro = (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9);
         if (ro !== 0) return ro;
-        return compareBySurname(a.name, b.name);
+        return comparePlayersBySurname(a, b);
       });
-    case "nome": return arr.sort((a, b) => compareBySurname(a.name, b.name));
+    case "nome": return arr.sort((a, b) => comparePlayersBySurname(a, b));
     case "inserimento": return arr.sort((a, b) => b.createdAt - a.createdAt);
   }
 }
@@ -230,6 +234,8 @@ export default function RosterScreen() {
   const [statsPlayerId, setStatsPlayerId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [importOpen, setImportOpen] = useState(false);
+  const [swapConfirm, setSwapConfirm] = useState<{ type: "all" } | { type: "one"; player: Player } | null>(null);
+  const [swapping, setSwapping] = useState(false);
   const { width: winW } = useWindowDimensions();
   const numCols = winW >= 1100 ? 3 : winW >= 720 ? 2 : 1;
 
@@ -270,6 +276,9 @@ export default function RosterScreen() {
     setEditing(p);
     setForm({
       name: p.name,
+      firstName: playerFirstName(p),
+      lastName: playerLastName(p),
+      nameOrder: p.nameOrder === "last-first" ? "last-first" : "first-last",
       role: p.role,
       number: p.number != null ? String(p.number) : "",
       subRole: p.subRole ?? "",
@@ -292,8 +301,8 @@ export default function RosterScreen() {
   };
 
   const save = async () => {
-    if (!form.name.trim()) {
-      setSaveError(t("Inserisci il nome", "Enter a name"));
+    if (!form.firstName.trim() && !form.lastName.trim()) {
+      setSaveError(t("Inserisci nome e cognome", "Enter first and last name"));
       return;
     }
     if (form.dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(form.dateOfBirth)) {
@@ -306,7 +315,10 @@ export default function RosterScreen() {
       return;
     }
     const data = {
-      name: form.name.trim(),
+      firstName: form.firstName.trim(),
+      lastName: form.lastName.trim(),
+      nameOrder: form.nameOrder,
+      name: displayPlayerName({ firstName: form.firstName, lastName: form.lastName, nameOrder: form.nameOrder }),
       role: form.role,
       number: parsedNumber,
       subRole: form.subRole.trim() || null,
@@ -350,6 +362,26 @@ export default function RosterScreen() {
     }
   };
 
+  const doSwapNames = async (mode: "toggle" | "reinterpret" = "toggle") => {
+    if (!swapConfirm || swapping) return;
+    setSwapping(true);
+    try {
+      const res: any = swapConfirm.type === "one"
+        ? await swapPlayerNames([swapConfirm.player.id], mode)
+        : await swapPlayerNames(undefined, mode);
+      setSwapConfirm(null);
+      await qc.refetchQueries({ queryKey: ["players"] });
+      const n = res?.updated ?? 0;
+      showToast(mode === "reinterpret"
+        ? t(`Cognomi corretti: ${n} giocatori ✓`, `Surnames fixed: ${n} players ✓`)
+        : n === 1
+          ? t("Nome invertito ✓", "Name swapped ✓")
+          : t(`Nomi invertiti: ${n} giocatori ✓`, `Names swapped: ${n} players ✓`));
+    } catch (err: any) {
+      showToast(err?.message ?? t("Inversione non riuscita. Riprova.", "Swap failed. Try again."));
+    } finally { setSwapping(false); }
+  };
+
   const all = players.data ?? [];
   const byRoleFilter = activeRole === "tutti" ? all : all.filter(p => p.role === activeRole);
   const filtered = search.trim()
@@ -385,7 +417,7 @@ export default function RosterScreen() {
       roleLabel: (lang === "it" ? ROLE_LABELS[role]?.it : ROLE_LABELS[role]?.en) ?? role,
       players: all
         .filter(p => p.role === role)
-        .sort((a, b) => compareBySurname(a.name, b.name))
+        .sort((a, b) => comparePlayersBySurname(a, b))
         .map(p => ({
           name: p.name,
           number: p.number ?? null,
@@ -506,6 +538,20 @@ export default function RosterScreen() {
           </TouchableOpacity>
         ))}
       </View>
+
+      {all.length > 0 && (
+        <TouchableOpacity
+          style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginHorizontal: 16, marginBottom: 12, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: c.primary + "66", backgroundColor: c.primary + "12" }}
+          onPress={() => setSwapConfirm({ type: "all" })}
+          activeOpacity={0.8}
+          accessibilityLabel={t("Inverti nome e cognome di tutta la rosa", "Swap first and last name for the whole roster")}
+        >
+          <ArrowsLeftRight color={c.primary} size={17} weight="bold" />
+          <Text style={{ color: c.primary, fontWeight: "800", fontSize: 13 }}>
+            {t("Inverti nome/cognome di tutta la rosa", "Swap first/last name for whole roster")}
+          </Text>
+        </TouchableOpacity>
+      )}
     </>
   );
 
@@ -580,6 +626,13 @@ export default function RosterScreen() {
             <>
               <TouchableOpacity onPress={() => { setStatsPlayerId(p.id); }} style={s.iconBtn}>
                 <ChartBar color={c.primary} size={18} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setSwapConfirm({ type: "one", player: p })}
+                style={s.iconBtn}
+                accessibilityLabel={t(`Inverti nome e cognome di ${p.name}`, `Swap first and last name of ${p.name}`)}
+              >
+                <ArrowsLeftRight color={c.primary} size={18} weight="bold" />
               </TouchableOpacity>
               <TouchableOpacity onPress={() => openEdit(p)} style={s.iconBtn}>
                 <PencilSimple color={c.textMuted} size={18} />
@@ -816,8 +869,55 @@ export default function RosterScreen() {
                 </TouchableOpacity>
               </View>
 
-              <Text style={s.fieldLabel}>{t("Nome e cognome *", "Full name *")}</Text>
-              <TextInput style={s.input} placeholder={t("Es. Marco Rossi", "E.g. John Smith")} placeholderTextColor={c.textDim} value={form.name} onChangeText={v => setForm(f => ({ ...f, name: v }))} autoCapitalize="words" />
+              <Text style={s.fieldLabel}>{t("Nome *", "First name *")}</Text>
+              <TextInput style={s.input} placeholder={t("Es. Marco", "E.g. John")} placeholderTextColor={c.textDim} value={form.firstName} onChangeText={v => setForm(f => ({ ...f, firstName: v }))} autoCapitalize="words" />
+              <Text style={s.fieldLabel}>{t("Cognome *", "Last name *")}</Text>
+              <TextInput style={s.input} placeholder={t("Es. Rossi", "E.g. Smith")} placeholderTextColor={c.textDim} value={form.lastName} onChangeText={v => setForm(f => ({ ...f, lastName: v }))} autoCapitalize="words" />
+              <Text style={s.fieldLabel}>{t("Ordine visualizzato", "Display order")}</Text>
+              <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
+                {[
+                  { key: "first-last", it: "Nome Cognome", en: "First Last" },
+                  { key: "last-first", it: "Cognome Nome", en: "Last First" },
+                ].map(o => {
+                  const active = form.nameOrder === o.key;
+                  return (
+                    <TouchableOpacity
+                      key={o.key}
+                      style={[s.roleChipSm, active && { backgroundColor: c.primary + "25", borderColor: c.primary }]}
+                      onPress={() => setForm(f => ({ ...f, nameOrder: o.key }))}
+                      activeOpacity={0.75}
+                    >
+                      <Text style={[s.roleTextSm, active && { color: c.primary }]}>{lang === "it" ? o.it : o.en}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                <TouchableOpacity
+                  style={[s.roleChipSm, { flexDirection: "row", alignItems: "center", gap: 5 }]}
+                  onPress={() => setForm(f => ({ ...f, nameOrder: f.nameOrder === "last-first" ? "first-last" : "last-first" }))}
+                  activeOpacity={0.75}
+                  accessibilityLabel={t("Inverti nome e cognome", "Swap first and last name")}
+                >
+                  <ArrowsLeftRight color={c.primary} size={14} weight="bold" />
+                  <Text style={[s.roleTextSm, { color: c.primary }]}>{t("Inverti", "Swap")}</Text>
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity
+                style={{ alignSelf: "flex-start", paddingVertical: 4, marginBottom: 8 }}
+                onPress={() => setForm(f => ({ ...f, firstName: f.lastName, lastName: f.firstName }))}
+                activeOpacity={0.75}
+              >
+                <Text style={{ fontSize: 12, fontWeight: "700", color: c.primary, textDecorationLine: "underline" }}>
+                  {t("Hai salvato Cognome Nome? Scambia i campi", "Saved as Last First? Swap the fields")}
+                </Text>
+              </TouchableOpacity>
+              {(form.firstName.trim() || form.lastName.trim()) ? (
+                <Text style={{ fontSize: 13, color: c.textMuted, marginBottom: 16 }}>
+                  {t("Si vedrà così:", "Shown as:")}{" "}
+                  <Text style={{ fontWeight: "800", color: c.text }}>
+                    {displayPlayerName({ firstName: form.firstName, lastName: form.lastName, nameOrder: form.nameOrder })}
+                  </Text>
+                </Text>
+              ) : null}
               <Text style={s.fieldLabel}>{t("Numero di maglia (di rosa)", "Shirt number (roster)")}</Text>
               <TextInput style={s.input} placeholder={t("Es. 10 — sarà proposto a ogni partita", "E.g. 10 — suggested every match")} placeholderTextColor={c.textDim} value={form.number} onChangeText={v => setForm(f => ({ ...f, number: v.replace(/[^0-9]/g, "") }))} keyboardType="number-pad" maxLength={2} />
               {(() => {
@@ -933,6 +1033,70 @@ export default function RosterScreen() {
             </View>
           </View>
         </KeyboardAvoidingView>
+      </Modal>
+      {/* Conferma inversione nome/cognome (singolo o tutta la rosa) */}
+      <Modal visible={!!swapConfirm} transparent animationType="slide" onRequestClose={() => setSwapConfirm(null)}>
+        <View style={s.overlay}>
+          <TouchableOpacity style={s.overlayBg} activeOpacity={1} onPress={() => !swapping && setSwapConfirm(null)} />
+          <View style={s.modalBox}>
+            <View style={s.modalHead}>
+              <Text style={s.modalTitle}>
+                {swapConfirm?.type === "one"
+                  ? t("Inverti nome e cognome", "Swap first and last name")
+                  : t("Inverti tutta la rosa", "Swap whole roster")}
+              </Text>
+              <TouchableOpacity onPress={() => setSwapConfirm(null)} style={{ padding: 8 }} disabled={swapping}>
+                <X color={c.textMuted} size={24} />
+              </TouchableOpacity>
+            </View>
+            {swapConfirm?.type === "one" ? (
+              <Text style={{ fontSize: 15, color: c.text, marginBottom: 8 }}>
+                {displayPlayerName(swapConfirm.player)}{"  →  "}
+                <Text style={{ fontWeight: "800" }}>{swappedDisplayName(swapConfirm.player)}</Text>
+              </Text>
+            ) : (
+              <>
+                <Text style={{ fontSize: 14, color: c.textMuted, marginBottom: 10 }}>
+                  {t(
+                    `Inverto nome e cognome di ${all.filter(pl => playerFirstName(pl) && playerLastName(pl)).length} giocatori. Esempio:`,
+                    `Swap first/last name for ${all.filter(pl => playerFirstName(pl) && playerLastName(pl)).length} players. Example:`
+                  )}
+                </Text>
+                {all.filter(pl => playerFirstName(pl) && playerLastName(pl)).slice(0, 3).map(pl => (
+                  <Text key={pl.id} style={{ fontSize: 14, color: c.text, marginBottom: 4 }}>
+                    {displayPlayerName(pl)}{"  →  "}<Text style={{ fontWeight: "800" }}>{swappedDisplayName(pl)}</Text>
+                  </Text>
+                ))}
+              </>
+            )}
+            <Text style={{ fontSize: 13, color: c.textDim, marginTop: 8, marginBottom: 16 }}>
+              {t("Ordinamento per cognome, Comandi e PDF restano corretti. Puoi reinvertire quando vuoi.", "Surname sorting, match commands and PDFs stay correct. You can swap back anytime.")}
+            </Text>
+            <TouchableOpacity
+              style={{ marginBottom: 14, minHeight: 48, borderRadius: 12, borderWidth: 1, borderColor: c.primary + "66", backgroundColor: c.primary + "12", alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 8 }}
+              onPress={() => doSwapNames("reinterpret")}
+              disabled={swapping}
+              activeOpacity={0.8}
+            >
+              <Text style={{ fontSize: 13, fontWeight: "800", color: c.primary, textAlign: "center" }}>
+                {t("Li ho salvati Cognome Nome: correggi il cognome", "Saved as Last First: fix the surname")}
+              </Text>
+              <Text style={{ fontSize: 11, color: c.textMuted, textAlign: "center", marginTop: 2 }}>
+                {t("La scritta resta uguale, Comandi e PDF mostrano il cognome vero.", "Display stays the same, Comandi and PDFs show the true surname.")}
+              </Text>
+            </TouchableOpacity>
+            <View style={s.modalFooter}>
+              <TouchableOpacity style={[s.saveBtn, swapping && { opacity: 0.6 }]} onPress={() => doSwapNames("toggle")} disabled={swapping} activeOpacity={0.8}>
+                {swapping ? <ActivityIndicator color={c.bg} /> : (
+                  <Text style={s.saveBtnText}>{t("Inverti", "Swap")}</Text>
+                )}
+              </TouchableOpacity>
+              <TouchableOpacity style={{ alignItems: "center", paddingVertical: 12 }} onPress={() => setSwapConfirm(null)} disabled={swapping}>
+                <Text style={{ color: c.textMuted, fontWeight: "700" }}>{t("Annulla", "Cancel")}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
       <RosterImport visible={importOpen} onClose={() => setImportOpen(false)} onDone={() => { qc.refetchQueries({ queryKey: ["players"] }); }} />
     </SafeAreaView>
