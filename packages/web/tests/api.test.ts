@@ -854,6 +854,29 @@ describe("sicurezza dati: proprietà e abbonamento lato server", () => {
     expect(me.data.token).not.toBe(previousToken);
     expect((await req("GET", "/auth/me", undefined, me.data.token)).status).toBe(200);
   });
+
+  test("refresh /auth/me conserva tokenVersion: niente logout dopo reset password", async () => {
+    // Chi ha resettato/cambiato password ha token_version > 0. Il token
+    // riemesso dal refresh deve portare lo stesso tv, altrimenti la
+    // chiamata successiva riceve SESSION_INVALID e l'app slogga.
+    const client = createClient({ url: `file:${dbPath}` });
+    await client.execute({ sql: "UPDATE users SET token_version=3 WHERE id=?", args: [coach2Id] });
+    try {
+      const oldIat = Math.floor((Date.now() - 31 * 24 * 60 * 60 * 1000) / 1000);
+      const oldToken = await new SignJWT({ userId: coach2Id, email: "coach2@test.it", role: "coach", tv: 3 } as any)
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt(oldIat)
+        .setExpirationTime(oldIat + 365 * 24 * 60 * 60)
+        .sign(new TextEncoder().encode(process.env.JWT_SECRET));
+      const me = await req("GET", "/auth/me", undefined, oldToken);
+      expect(me.status).toBe(200);
+      expect(typeof me.data.token).toBe("string");
+      expect((await req("GET", "/auth/me", undefined, me.data.token)).status).toBe(200);
+      expect((await req("GET", "/players", undefined, me.data.token)).status).toBe(200);
+    } finally {
+      await client.execute({ sql: "UPDATE users SET token_version=0 WHERE id=?", args: [coach2Id] });
+    }
+  });
 });
 
 // ─── Fase 2: sedute modificabili, schemi tattici, statistiche corrette ────────
