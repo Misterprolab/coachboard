@@ -38,8 +38,8 @@ export async function deletePlayer(id: string) {
   await apiDelete(`/players/${id}`);
 }
 // Inversione nome/cognome: un giocatore (ids con un elemento) o tutta la rosa.
-export async function swapPlayerNames(playerIds?: string[]) {
-  return apiPost("/players/swap-names", playerIds ? { playerIds } : { all: true });
+export async function swapPlayerNames(playerIds?: string[], mode: 'toggle' | 'reinterpret' = 'toggle') {
+  return apiPost("/players/swap-names", playerIds ? { playerIds, mode } : { all: true, mode });
 }
 
 // ─── EXERCISES ───────────────────────────────────────────────────────────────
