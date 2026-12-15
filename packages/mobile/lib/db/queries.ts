@@ -9,6 +9,7 @@ import {
 } from "./schema";
 import { eq, asc, desc } from "drizzle-orm";
 import { DEFAULT_COMANDI_STRUCTURE, cloneStructure } from "../comandi";
+import { playerFirstName, playerLastName } from "../playerSort";
 
 function uid() {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
@@ -44,7 +45,8 @@ export async function getPlayer(id: string) {
 }
 
 export async function createPlayer(data: {
-  name: string; role: string; number?: number | null;
+  name: string; firstName?: string | null; lastName?: string | null; nameOrder?: string;
+  role: string; number?: number | null;
   subRole?: string | null; secondaryRole?: string | null; secondarySubRole?: string | null;
   dateOfBirth?: string | null; foot?: string | null; photoUrl?: string | null; notes?: string | null;
 }) {
@@ -54,7 +56,8 @@ export async function createPlayer(data: {
 }
 
 export async function updatePlayer(id: string, data: Partial<{
-  name: string; role: string; number: number | null;
+  name: string; firstName: string | null; lastName: string | null; nameOrder: string;
+  role: string; number: number | null;
   subRole: string | null; secondaryRole: string | null; secondarySubRole: string | null;
   dateOfBirth: string | null; foot: string | null; photoUrl: string | null; notes: string | null;
 }>) {
@@ -64,6 +67,21 @@ export async function updatePlayer(id: string, data: Partial<{
 
 export async function deletePlayer(id: string) {
   await db.delete(players).where(eq(players.id, id));
+}
+// Inversione nome/cognome: un giocatore o tutta la rosa (toggle ordine).
+export async function swapPlayerNames(playerIds?: string[], mode: 'toggle' | 'reinterpret' = 'toggle') {
+  const all = await getPlayers();
+  const targets = playerIds ? all.filter((pl: any) => playerIds.includes(pl.id)) : all;
+  let updated = 0;
+  for (const pl of targets as any[]) {
+    const firstName = playerFirstName(pl), lastName = playerLastName(pl);
+    if (!firstName || !lastName) continue;
+    const nameOrder = pl.nameOrder === "last-first" ? "first-last" : "last-first";
+    const name = nameOrder === "last-first" ? `${lastName} ${firstName}` : `${firstName} ${lastName}`;
+    await db.update(players).set({ firstName, lastName, nameOrder, name }).where(eq(players.id, pl.id));
+    updated++;
+  }
+  return { success: true, updated, skipped: targets.length - updated };
 }
 
 // ─── EXERCISES ───────────────────────────────────────────────────────────────
