@@ -11,6 +11,7 @@ export const users = sqliteTable("users", {
   passwordHash: text("password_hash").notNull(),
   plainPassword: text("plain_password"), // DEPRECATA: mai più popolata, valori azzerati dalla migrazione
   mustChangePassword: integer("must_change_password", { mode: "boolean" }).default(false),
+  tokenVersion: integer("token_version").notNull().default(0),
   role: text("role").notNull().default("coach"), // coach | admin | superadmin
   blocked: integer("blocked", { mode: "boolean" }).default(false),
   name: text("name"),
