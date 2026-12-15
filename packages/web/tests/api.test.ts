@@ -1557,7 +1557,7 @@ describe("nome/cognome strutturati e inversione autonoma", () => {
     expect(p.data.name).toBe("Codognotto Christian");
   });
 
-  test("giocatori: creazione strutturata e inversione singolo con cognome vero intatto", async () => {
+  test("giocatori: inversione singolo scambia i campi, cognome Comandi si inverte", async () => {
     const a = await req("POST", "/players", { firstName: "Mario", lastName: "De Rossi", role: "attaccante", number: 9 }, tok);
     expect(a.status).toBe(201);
     expect(a.data.name).toBe("Mario De Rossi");
@@ -1571,10 +1571,12 @@ describe("nome/cognome strutturati e inversione autonoma", () => {
     expect(swap.status).toBe(200);
     expect(swap.data.updated).toBe(1);
     expect(swap.data.players[0].name).toBe("De Rossi Mario");
-    // Cognome per Comandi/PDF/ordinamento: resta De Rossi, non Mario.
-    expect(swap.data.players[0].surname).toBe("De Rossi");
-    expect(swap.data.players[0].firstName).toBe("Mario");
-    expect(swap.data.players[0].lastName).toBe("De Rossi");
+    // 15/12/2026: l'inversione scambia i campi veri, quindi anche il
+    // cognome per Comandi/formazione/PDF si inverte (prima restava quello
+    // vecchio e chi aveva salvato al contrario vedeva il nome nei Comandi).
+    expect(swap.data.players[0].surname).toBe("Mario");
+    expect(swap.data.players[0].firstName).toBe("De Rossi");
+    expect(swap.data.players[0].lastName).toBe("Mario");
 
     const list = await req("GET", "/players", undefined, tok);
     const luca = list.data.find((x: any) => x.id === lucaId);
@@ -1588,14 +1590,16 @@ describe("nome/cognome strutturati e inversione autonoma", () => {
     let list = await req("GET", "/players", undefined, tok);
     const byId = Object.fromEntries(list.data.map((x: any) => [x.id, x]));
     expect(byId[marioId].name).toBe("Mario De Rossi"); // reinvertito
+    expect(byId[marioId].surname).toBe("De Rossi");
     expect(byId[lucaId].name).toBe("Bianchi Luca");
-    expect(byId[lucaId].surname).toBe("Bianchi");
+    expect(byId[lucaId].surname).toBe("Luca"); // cognome invertito anche in massa
 
     // Un altro coach non può invertire i giocatori altrui
     const other = await req("POST", "/players/swap-names", { playerIds: [lucaId] }, coachToken);
     expect(other.status).toBe(404);
     list = await req("GET", "/players", undefined, tok);
     expect(list.data.find((x: any) => x.id === lucaId).name).toBe("Bianchi Luca");
+    expect(list.data.find((x: any) => x.id === lucaId).surname).toBe("Luca");
   });
 
   test("modifica scheda: campi nome/cognome e ordine Cognome Nome", async () => {
@@ -1619,6 +1623,19 @@ describe("nome/cognome strutturati e inversione autonoma", () => {
     expect(fix.data.players[0].firstName).toBe("Mario");
     expect(fix.data.players[0].lastName).toBe("Rossi");
     expect(fix.data.players[0].surname).toBe("Rossi");
+
+    // Caso amico 15/12/2026: salvato "Rossi Mario" (cognome al posto del
+    // nome), il semplice tasto Inverti deve portare Rossi nei Comandi.
+    const wrong = await req("POST", "/players", { firstName: "Rossi", lastName: "Mario", role: "attaccante", number: 11 }, tok);
+    expect(wrong.data.surname).toBe("Mario"); // prima: nei Comandi usciva il nome
+    const inv = await req("POST", "/players/swap-names", { playerIds: [wrong.data.id] }, tok);
+    expect(inv.data.players[0].name).toBe("Mario Rossi");
+    expect(inv.data.players[0].firstName).toBe("Mario");
+    expect(inv.data.players[0].lastName).toBe("Rossi");
+    expect(inv.data.players[0].surname).toBe("Rossi"); // ora Comandi/formazione/PDF: Rossi
+    const back = await req("POST", "/players/swap-names", { playerIds: [wrong.data.id] }, tok);
+    expect(back.data.players[0].name).toBe("Rossi Mario");
+    expect(back.data.players[0].surname).toBe("Mario"); // reinversione ripristina
 
     const imp = await req("POST", "/players/import", { rows: [{ name: "Verdi Paolo", number: 8, role: "centrocampista" }] }, tok);
     expect(imp.status).toBe(201);
