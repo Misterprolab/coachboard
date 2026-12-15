@@ -4,7 +4,7 @@ import {
   ScrollView, StyleSheet, Image, Platform, Linking, Clipboard,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown, Sparkle } from 'phosphor-react-native';
+import { X, User, UsersThree, Translate, PencilSimple, Trash, Plus, Check, CaretRight, Palette, Info, SignOut, Key, Crown, Sparkle, EnvelopeSimple, Eye, EyeSlash } from 'phosphor-react-native';
 import { useTutorialStore } from '../lib/tutorialStore';
 import { useTheme, PRESET_GREEN, PRESET_DARK, PRESET_LIGHT } from '../lib/themeStore';
 import type { ThemeColors, ThemeId } from '../lib/themeStore';
@@ -22,7 +22,7 @@ import { DateField } from "./DateTimeFields";
 import { formatTsIt, daysUntil } from "../lib/dateUtils";
 import { subscriptionInfo } from "./SubscriptionBanner";
 import { Copy, ShareNetwork, MagnifyingGlass, Warning, CheckCircle } from "phosphor-react-native";
-type Section = 'menu' | 'profile' | 'team' | 'language' | 'team-edit' | 'theme' | 'personalize' | 'info' | 'invite' | 'users';
+type Section = 'menu' | 'profile' | 'team' | 'language' | 'team-edit' | 'theme' | 'personalize' | 'info' | 'invite' | 'users' | 'email';
 
 interface Props {
   visible: boolean;
@@ -84,6 +84,66 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
   };
 
   const [section, setSection] = useState<Section>('menu');
+
+  // Email account / recupero password: i vecchi account con solo username
+  // aggiungono qui un'email verificata senza perdere account e dati.
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
+  const [accountUsername, setAccountUsername] = useState<string | null>(null);
+  const [accountHasEmail, setAccountHasEmail] = useState<boolean | null>(null);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [emailPasswordInput, setEmailPasswordInput] = useState('');
+  const [showEmailPassword, setShowEmailPassword] = useState(false);
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [emailMessage, setEmailMessage] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
+
+  const loadAccountEmail = async () => {
+    try {
+      const res = await fetch('/api/auth/me', { headers: authHeaders(), cache: 'no-store' as any });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => ({}));
+      setAccountEmail(typeof data.email === 'string' ? data.email : null);
+      setAccountUsername(typeof data.username === 'string' ? data.username : null);
+      setAccountHasEmail(data.hasEmail === true);
+      setPendingEmail(typeof data.pendingEmail === 'string' ? data.pendingEmail : null);
+      if (typeof data.pendingEmail === 'string') setNewEmailInput(data.pendingEmail);
+    } catch {}
+  };
+
+  const submitEmailRequest = async () => {
+    const email = newEmailInput.trim().toLowerCase();
+    setEmailError(null);
+    setEmailMessage(null);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setEmailError(t("Inserisci un'email valida, es. nome@email.it", 'Enter a valid email, e.g. name@email.com'));
+      return;
+    }
+    if (!emailPasswordInput) {
+      setEmailError(t('Inserisci la password attuale per confermare', 'Enter your current password to confirm'));
+      return;
+    }
+    setEmailLoading(true);
+    try {
+      const res = await fetch('/api/auth/email/request', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ email, currentPassword: emailPasswordInput }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setEmailError(data.error ?? t('Errore sconosciuto. Riprova.', 'Unknown error. Try again.'));
+        if (typeof data.pendingEmail === 'string') setPendingEmail(data.pendingEmail);
+        return;
+      }
+      setPendingEmail(data.pendingEmail ?? email);
+      setEmailPasswordInput('');
+      setShowEmailPassword(false);
+      setEmailMessage(data.message ?? t('Link di verifica inviato. Controlla anche spam e promozioni.', 'Verification link sent. Check spam and promotions too.'));
+    } catch {
+      setEmailError(t('Errore di rete. Riprova.', 'Network error. Try again.'));
+    } finally { setEmailLoading(false); }
+  };
 
   // Profile form
   const [firstName, setFirstName] = useState(coach.firstName);
@@ -293,6 +353,11 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       setNickname(coach.nickname);
       setCustomPrimaryInput(customPrimary);
       setCustomAccentInput(customAccent);
+      setEmailMessage(null);
+      setEmailError(null);
+      setEmailPasswordInput('');
+      setShowEmailPassword(false);
+      if (Platform.OS === 'web' && userEmail) loadAccountEmail();
     }
   }, [visible]);
 
@@ -443,7 +508,22 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       )}
 
       {Platform.OS === 'web' && userEmail && (
-        <TouchableOpacity style={[s.menuItem, { marginTop: 8, borderTopWidth: 1, borderTopColor: c.border }]} onPress={() => { onClose(); router.push('/change-password' as any); }}>
+        <TouchableOpacity style={[s.menuItem, { marginTop: 8, borderTopWidth: 1, borderTopColor: c.border }]} onPress={() => { loadAccountEmail(); setSection('email'); }}>
+          <View style={s.menuIcon}><EnvelopeSimple color="#1a8a4a" size={20} weight="fill" /></View>
+          <View style={s.menuText}>
+            <Text style={s.menuTitle}>{t('Email e recupero password', 'Email and password recovery')}</Text>
+            <Text style={s.menuSub}>{accountHasEmail
+              ? (accountEmail ?? userEmail)
+              : accountHasEmail === false
+                ? t('Aggiungi un\'email: account e dati restano gli stessi', 'Add an email: account and data stay the same')
+                : t('Collega un\'email al tuo account', 'Link an email to your account')}</Text>
+          </View>
+          <CaretRight color={c.textDim} size={16} />
+        </TouchableOpacity>
+      )}
+
+      {Platform.OS === 'web' && userEmail && (
+        <TouchableOpacity style={[s.menuItem, { borderTopWidth: 1, borderTopColor: c.border }]} onPress={() => { onClose(); router.push('/change-password' as any); }}>
           <View style={s.menuIcon}><Key color="#2980b9" size={20} weight="fill" /></View>
           <View style={s.menuText}>
             <Text style={s.menuTitle}>{t('Cambia password', 'Change password')}</Text>
@@ -740,6 +820,97 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
           </TouchableOpacity>
         </View>
       )}
+    </ScrollView>
+  );
+
+  const renderEmail = () => (
+    <ScrollView style={s.form} keyboardShouldPersistTaps="handled">
+      <View style={s.infoBlock}>
+        <Text style={s.infoLabel}>{t('Account', 'Account')}</Text>
+        {accountUsername && (
+          <View style={s.infoRow}>
+            <Text style={s.infoKey}>Username</Text>
+            <Text style={s.infoValue}>{accountUsername}</Text>
+          </View>
+        )}
+        <View style={s.infoRow}>
+          <Text style={s.infoKey}>Email</Text>
+          <Text style={s.infoValue}>{accountHasEmail ? (accountEmail ?? '—') : t('Non collegata', 'Not linked')}</Text>
+        </View>
+        {pendingEmail && (
+          <View style={s.infoRow}>
+            <Text style={s.infoKey}>{t('In attesa di verifica', 'Awaiting verification')}</Text>
+            <Text style={s.infoValue}>{pendingEmail}</Text>
+          </View>
+        )}
+      </View>
+
+      <Text style={s.hint}>
+        {accountHasEmail
+          ? t('Questa email serve per recuperare la password da solo e per le comunicazioni sull\'abbonamento. Puoi cambiarla: ti mandiamo un link di verifica alla nuova casella e l\'account resta lo stesso, con tutti i tuoi dati.', 'This email is used to reset your password yourself and for subscription messages. You can change it: we send a verification link to the new inbox and your account stays the same, with all your data.')
+          : t('Il tuo account è nato con solo username. Aggiungi un\'email per recuperare la password da solo, senza scrivere all\'assistenza: account, rosa, sedute, partite e licenza restano gli stessi, e potrai accedere anche con il tuo username.', 'Your account started with a username only. Add an email to reset your password yourself, without contacting support: account, squad, sessions, matches and license stay the same, and you can still sign in with your username.')}
+      </Text>
+      {pendingEmail && !emailMessage && (
+        <Text style={[s.hint, { color: c.primary, fontWeight: '700' }]}>
+          {t(`Link già inviato a ${pendingEmail}: aprilo entro 60 minuti e conferma. Controlla anche spam e promozioni. Se non arriva, richiedilo di nuovo qui sotto.`, `Link already sent to ${pendingEmail}: open it within 60 minutes and confirm. Check spam and promotions too. If it does not arrive, request it again below.`)}
+        </Text>
+      )}
+
+      <Text style={s.fieldLabel}>{accountHasEmail ? t('Nuova email', 'New email') : t('La tua email', 'Your email')}</Text>
+      <TextInput
+        style={s.input}
+        value={newEmailInput}
+        onChangeText={setNewEmailInput}
+        placeholder="nome@email.it"
+        placeholderTextColor={c.textDim}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="email-address"
+        autoComplete="email"
+        textContentType="emailAddress"
+      />
+      <Text style={s.fieldLabel}>{t('Password attuale', 'Current password')}</Text>
+      <View style={{ position: 'relative', justifyContent: 'center' }}>
+        <TextInput
+          style={[s.input, { paddingRight: 52 }]}
+          value={emailPasswordInput}
+          onChangeText={setEmailPasswordInput}
+          placeholder="••••••••"
+          placeholderTextColor={c.textDim}
+          secureTextEntry={!showEmailPassword}
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="current-password"
+          textContentType="password"
+        />
+        <TouchableOpacity
+          style={{ position: 'absolute', right: 4, width: 44, height: 44, alignItems: 'center', justifyContent: 'center', zIndex: 1 }}
+          onPress={() => setShowEmailPassword((visible) => !visible)}
+          accessibilityRole="button"
+          accessibilityLabel={showEmailPassword ? t('Nascondi password', 'Hide password') : t('Mostra password', 'Show password')}
+          accessibilityState={{ selected: showEmailPassword }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          {showEmailPassword
+            ? <EyeSlash color={c.textDim} size={22} weight="bold" />
+            : <Eye color={c.textDim} size={22} weight="bold" />}
+        </TouchableOpacity>
+      </View>
+      <Text style={s.hint}>{t('La password serve a confermare che sei tu: l\'email si collega solo dopo il clic sul link che ti mandiamo.', 'Your password confirms it is you: the email is linked only after you click the link we send you.')}</Text>
+      {emailError && <Text style={{ color: '#e74c3c', fontSize: 13, lineHeight: 18, marginTop: 14 }}>{emailError}</Text>}
+      {emailMessage && <Text style={{ color: c.primary, fontSize: 13.5, lineHeight: 19, fontWeight: '700', marginTop: 14 }}>{emailMessage}</Text>}
+      <TouchableOpacity
+        style={[s.saveBtn, { opacity: emailLoading ? 0.6 : 1 }]}
+        onPress={submitEmailRequest}
+        disabled={emailLoading}
+      >
+        <EnvelopeSimple color={c.bg} size={18} weight="bold" />
+        <Text style={s.saveBtnText}>{emailLoading
+          ? t('Invio in corso...', 'Sending...')
+          : pendingEmail
+            ? t('Mandami di nuovo il link', 'Send me the link again')
+            : t('Mandami il link di verifica', 'Send me the verification link')}</Text>
+      </TouchableOpacity>
     </ScrollView>
   );
 
@@ -1152,6 +1323,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
       case 'info':      return t('Informazioni', 'About');
       case 'invite':    return t('Codici Invito', 'Invite Codes');
       case 'users':     return t('Pannello Admin', 'Admin Panel');
+      case 'email':     return t('Email e recupero password', 'Email and password recovery');
       default:          return t('Impostazioni', 'Settings');
     }
   };
@@ -1185,6 +1357,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
           {section === 'info'      && renderInfo()}
           {section === 'invite'    && renderInvite()}
           {section === 'users'     && renderUsers()}
+          {section === 'email'     && renderEmail()}
         </View>
       </SafeAreaView>
 
