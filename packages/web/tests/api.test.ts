@@ -337,6 +337,10 @@ describe("email ufficiale Resend e recupero password", () => {
     expect(welcome.body.subject).toContain("Benvenuto in CoachBoard");
     expect(welcome.body.text).toContain("prova gratuita di 15 giorni");
     expect(welcome.headers["Idempotency-Key"]).toContain("coachboard-welcome-");
+    expect(welcome.body.text).toContain("Ricevi questa email perché hai creato un account CoachBoard");
+    expect(welcome.body.html).toContain("misterprolab.it");
+    expect(welcome.body.headers["X-Auto-Response-Suppress"]).toBe("All");
+    expect(welcome.body.tags).toEqual([{ name: "category", value: "welcome" }]);
     // Salva il secondo codice per il test di guasto email.
     inviteCodes.push(codes.data.codes[1]);
   });
@@ -657,6 +661,22 @@ describe("sicurezza dati: proprietà e abbonamento lato server", () => {
     // Riattivazione: le scritture tornano a funzionare
     expect((await req("PUT", `/admin/users/${coach2Id}/subscription`, { extendMonths: 12 }, adminToken)).status).toBe(200);
     expect((await req("POST", "/players", { name: "Sbloccato", role: "attaccante" }, coach2Token)).status).toBe(201);
+  });
+
+  test("stato expired con data futura: login e /auth/me concordano", async () => {
+    // Regressione 15/12/2026: middleware includeva lo stato 'expired',
+    // login e /auth/me guardavano solo la data → risposte incoerenti.
+    const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    expect((await req("PUT", `/admin/users/${coach2Id}/subscription`,
+      { status: "expired", expiry: future }, adminToken)).status).toBe(200);
+    const me = await req("GET", "/auth/me", undefined, coach2Token);
+    expect(me.status).toBe(200);
+    expect(me.data.subscriptionExpired).toBe(true);
+    const login = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
+    expect(login.status).toBe(200);
+    expect(login.data.subscriptionExpired).toBe(true);
+    // Ripristino per i test successivi
+    expect((await req("PUT", `/admin/users/${coach2Id}/subscription`, { extendMonths: 12 }, adminToken)).status).toBe(200);
   });
 });
 
