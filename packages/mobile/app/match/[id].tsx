@@ -441,14 +441,16 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     const teamName = profile.activeTeam()?.name || profile.displayName() || "MisterProLab";
     const logoUrl = profile.activeTeam()?.logoUri || null;
     const convIds2 = new Set(match.convocations.map(cv => cv.playerId));
-    const players = sortByJerseyNumber(
-      allPlayers.filter(p => convIds2.has(p.id)),
-      (p) => match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? null,
-      (p) => p.name,
-    ).map(p => ({
+    // Convocazione PDF: niente numeri di maglia (restano in formazione,
+    // foglio partita e Comandi); ordine alfabetico gestito dal PDF.
+    const players = allPlayers
+      .filter(p => convIds2.has(p.id))
+      .map(p => ({
         name: p.name,
+        firstName: p.firstName ?? null,
+        lastName: p.lastName ?? null,
+        nameOrder: p.nameOrder ?? null,
         role: p.role,
-        number: match.convocations.find(cv => cv.playerId === p.id)?.jerseyNumber ?? p.number ?? null,
       }));
     exportConvocationPdf(
       { teamName, logoUrl, accentColor: profile.activeTeam()?.color ?? null, title: "Convocazione", subtitle: `vs ${match.opponent}` },
