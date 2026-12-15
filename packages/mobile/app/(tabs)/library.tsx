@@ -1,6 +1,6 @@
 import {
   View, Text, ScrollView, StyleSheet, TouchableOpacity,
-  ActivityIndicator, TextInput, Modal, Alert,
+  ActivityIndicator, TextInput, Modal,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useState, useMemo, useCallback } from "react";
@@ -19,6 +19,7 @@ import { useDiagramStore } from "../../lib/diagramStore";
 import { SvgXml } from "react-native-svg";
 import { SkeletonList } from "../../components/Skeleton";
 import { showToast } from "../../lib/toastStore";
+import { showAlert } from "../../lib/alert";
 
 type Exercise = {
   id: string;
@@ -142,7 +143,7 @@ export default function LibraryScreen() {
       resetForm();
     },
     onError: (e: any) => {
-      Alert.alert(t("Errore", "Error"), e?.message || t("Impossibile salvare l'esercizio.", "Could not save the exercise."));
+      showAlert(t("Errore", "Error"), e?.message || t("Impossibile salvare l'esercizio.", "Could not save the exercise."));
     },
   });
 
@@ -171,7 +172,7 @@ export default function LibraryScreen() {
     },
     onError: (e: any) => {
       setDeleteTarget(null);
-      Alert.alert(t("Errore", "Error"), e?.message || t("Impossibile eliminare l'esercizio.", "Could not delete the exercise."));
+      showAlert(t("Errore", "Error"), e?.message || t("Impossibile eliminare l'esercizio.", "Could not delete the exercise."));
     },
   });
 
