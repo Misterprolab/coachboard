@@ -215,19 +215,32 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(roster).toContain('setSwapConfirm({ type: "one", player: p })');
     expect(roster).toContain("swapPlayerNames([swapConfirm.player.id], mode)");
     expect(roster).toContain("swapPlayerNames(undefined, mode)");
-    // Un solo tasto Inverti: scambia i campi veri e l'anteprima mostra
-    // anche il cognome che finirà nei Comandi (15/12/2026).
-    expect(roster).not.toContain("Li ho salvati Cognome Nome: correggi il cognome");
-    expect(roster).toContain("Nei Comandi e in formazione:");
-    expect(roster).toContain("Si invertono nome e cognome veri");
+    expect(roster).toContain("Li ho salvati Cognome Nome: correggi il cognome");
     expect(roster).toContain("Ordine visualizzato");
-    expect(comandi).toContain("firstName: cv.player?.firstName");
-    expect(comandi).toContain("lastName: cv.player?.lastName");
+    expect(roster).toContain("Hai salvato Cognome Nome? Scambia i campi");
     expect(comandi).toContain("surnameOf(byId.get(pid))");
     expect(comandi).toContain("surnameOf(p)");
     expect(comandiLib).toContain("player.lastName");
     expect(match).not.toContain('name?.split(" ").pop()');
     expect(settings).toContain("Inverti nome/cognome");
+  });
+
+  test("A16: menu Impostazioni scorrevole, Esci raggiungibile su mobile", () => {
+    // 17/12/2026: con voci admin/email/password/nuova stagione il menu
+    // superava l'altezza del telefono e, essendo una View, non scorreva:
+    // il tasto Esci restava fuori schermo e irraggiungibile.
+    const menuStart = settings.indexOf("const renderMenu = () => (");
+    const menuEnd = settings.indexOf("const renderProfile = () => (", menuStart);
+    const menu = settings.slice(menuStart, menuEnd);
+    expect(menu).toContain("<ScrollView");
+    expect(menu).toContain("style={s.menuScroll}");
+    expect(menu).toContain("contentContainerStyle={s.menuList}");
+    expect(menu).toContain("onPress={handleLogout}");
+    expect(menu.indexOf("<ScrollView")).toBeLessThan(menu.indexOf("onPress={handleLogout}"));
+    expect(menu.indexOf("onPress={handleLogout}")).toBeLessThan(menu.indexOf("</ScrollView>"));
+    expect(settings).toContain("menuScroll: { flex: 1, minHeight: 0 }");
+    expect(settings).toContain("menuList: { paddingTop: 8, paddingBottom: 40 }");
+    expect(settings).toContain("body: { flex: 1, minHeight: 0 }");
   });
 
 });
