@@ -434,7 +434,12 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
   // ── Render ───────────────────────────────────────────────────────────────────
 
   const renderMenu = () => (
-    <View style={s.menuList}>
+    <ScrollView
+      style={s.menuScroll}
+      contentContainerStyle={s.menuList}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
       <TouchableOpacity style={s.menuItem} onPress={() => setSection('profile')}>
         <View style={s.menuIcon}><User color={c.primary} size={20} weight="fill" /></View>
         <View style={s.menuText}>
@@ -565,7 +570,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         </TouchableOpacity>
       )}
 
-    </View>
+    </ScrollView>
   );
 
   const renderProfile = () => (
@@ -1455,9 +1460,10 @@ function mkStyles(c: ThemeColors) {
     backBtn: { minWidth: 80 },
     backText: { color: c.primary, fontSize: 14, fontWeight: '600' },
     closeBtn: { minWidth: 80, alignItems: 'flex-end' },
-    body: { flex: 1 },
+    body: { flex: 1, minHeight: 0 },
 
-    menuList: { paddingTop: 8 },
+    menuScroll: { flex: 1, minHeight: 0 },
+    menuList: { paddingTop: 8, paddingBottom: 40 },
     menuItem: {
       flexDirection: 'row', alignItems: 'center',
       paddingHorizontal: 20, paddingVertical: 18,
