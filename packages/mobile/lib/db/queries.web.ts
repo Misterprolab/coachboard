@@ -132,10 +132,13 @@ export async function deleteMatch(id: string) {
 
 // ─── CONVOCATIONS ─────────────────────────────────────────────────────────────
 export async function setConvocations(matchId: string, playerIds: { playerId: string; jerseyNumber?: number | null }[]) {
+  // Salvataggio leggero: timeout breve, nessun retry a catena. Se la rete
+  // resta appesa, l'app si sblocca in pochi secondi e l'utente puo riprovare
+  // con Salva; la selezione locale non viene mai toccata.
   await apiPut(`/matches/${matchId}/convocations`, {
     playerIds: playerIds.map(p => p.playerId),
     jerseyNumbers: Object.fromEntries(playerIds.map(p => [p.playerId, p.jerseyNumber?.toString() ?? ""])),
-  });
+  }, { timeoutMs: 8000, maxAttempts: 1, confirmSession: false });
 }
 export async function addConvocation(matchId: string, playerId: string, jerseyNumber?: number | null) {
   // Get current convocations and add this one
