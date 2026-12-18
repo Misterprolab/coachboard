@@ -28,7 +28,7 @@ export const users = sqliteTable("users", {
   subscriptionStatus: text("subscription_status").notNull().default("trial"), // trial | active | expired
   subscriptionExpiry: integer("subscription_expiry"), // Unix ms timestamp
   // Stripe Billing: ID tecnici, mai dati carta. billingOffer viene dal codice
-  // invito (standard | aiac) e decide la promozione applicata dal server.
+  // invito (standard | aiac | telegram) e decide la promozione applicata dal server.
   stripeCustomerId: text("stripe_customer_id"),
   stripeSubscriptionId: text("stripe_subscription_id"),
   stripeSubscriptionStatus: text("stripe_subscription_status"),
@@ -64,7 +64,7 @@ export const inviteCodes = sqliteTable("invite_codes", {
   usedBy: text("used_by").references(() => users.id),
   usedAt: integer("used_at"),
   createdAt: integer("created_at").notNull(),
-  offer: text("offer").notNull().default("standard"), // standard | aiac
+  offer: text("offer").notNull().default("standard"), // standard | aiac | telegram
 });
 
 // Token di recupero password: nel DB solo l'hash SHA-256, mai il token vero.
