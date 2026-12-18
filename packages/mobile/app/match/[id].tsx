@@ -471,18 +471,6 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     });
     return m;
   });
-  const saveMutation = useMutation({
-    mutationFn: () => {
-      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
-      pendingAutoSaveRef.current = false;
-      return setConvocations(id, [...selectedRef.current].map(pid => ({
-      playerId: pid,
-        jerseyNumber: convJerseysRef.current[pid] ? parseInt(convJerseysRef.current[pid]) : null,
-      })));
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["match", id] }),
-  });
-
   // Auto-save refs — keep latest state accessible without stale closures
   const selectedRef = useRef(selected);
   const convJerseysRef = useRef(convJerseys);
@@ -491,17 +479,42 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   const [autoSaving, setAutoSaving] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingAutoSaveRef = useRef(false);
-  const flushAutoSave = () => {
-    if (!pendingAutoSaveRef.current) return;
-    pendingAutoSaveRef.current = false;
-    const sel = selectedRef.current;
+  // Selezione locale non ancora confermata dal server: finche e dirty, un
+  // refetch (es. dopo l'autosave precedente) NON deve riallineare la
+  // selezione ai dati server, altrimenti i tocchi fatti nel frattempo
+  // vengono deselezionati da soli (bug convocazione 18 dic 2026).
+  const convDirtyRef = useRef(false);
+  const convSavingRef = useRef(0);
+  const sameSelection = (a: Set<string>, b: Set<string>) =>
+    a.size === b.size && [...a].every(pid => b.has(pid));
+  const persistConvocations = (sel: Set<string>) => {
     const jerseys = convJerseysRef.current;
-    setConvocations(id, [...sel].map(pid => ({
+    convSavingRef.current += 1;
+    return setConvocations(id, [...sel].map(pid => ({
       playerId: pid,
       jerseyNumber: jerseys[pid] ? parseInt(jerseys[pid]) : null,
     })))
-      .then(() => { qc.invalidateQueries({ queryKey: ["match", id] }); setAutoSaving(false); })
-      .catch(() => { setAutoSaving(false); });
+      .then(() => {
+        // Dirty si spegne solo se nel frattempo non ci sono nuovi tocchi.
+        if (sameSelection(selectedRef.current, sel)) convDirtyRef.current = false;
+        qc.invalidateQueries({ queryKey: ["match", id] });
+      })
+      .finally(() => { convSavingRef.current -= 1; });
+  };
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+      pendingAutoSaveRef.current = false;
+      return persistConvocations(new Set(selectedRef.current));
+    },
+  });
+
+  const flushAutoSave = () => {
+    if (!pendingAutoSaveRef.current) return;
+    pendingAutoSaveRef.current = false;
+    persistConvocations(new Set(selectedRef.current))
+      .then(() => setAutoSaving(false))
+      .catch(() => setAutoSaving(false));
   };
   const scheduleAutoSave = () => {
     setAutoSaving(true);
@@ -520,6 +533,10 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   useEffect(() => {
     if (serverConvSignature === lastServerConvRef.current) return;
     lastServerConvRef.current = serverConvSignature;
+    // Tocchi locali in attesa/in salvataggio: la selezione locale vince,
+    // il server si riallinea al prossimo autosave. Senza questa guardia il
+    // refetch post-autosave deselezionava i giocatori appena toccati.
+    if (convDirtyRef.current || pendingAutoSaveRef.current || convSavingRef.current > 0) return;
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     pendingAutoSaveRef.current = false;
     setAutoSaving(false);
@@ -545,7 +562,14 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggle = (pid: string) => { setSelected(prev => { const n = new Set(prev); n.has(pid) ? n.delete(pid) : n.add(pid); return n; }); scheduleAutoSave(); };
+  const toggle = (pid: string) => {
+    const n = new Set(selectedRef.current);
+    n.has(pid) ? n.delete(pid) : n.add(pid);
+    selectedRef.current = n;
+    convDirtyRef.current = true;
+    setSelected(n);
+    scheduleAutoSave();
+  };
   const sorted = [...allPlayers].sort((a, b) => { const ro = { portiere: 0, difensore: 1, centrocampista: 2, attaccante: 3 }; const d = (ro[a.role as keyof typeof ro] ?? 4) - (ro[b.role as keyof typeof ro] ?? 4); return d !== 0 ? d : comparePlayersBySurname(a, b); });
   const ROLE_LABELS: Record<string,string> = { portiere:"Portieri", difensore:"Difensori", centrocampista:"Centrocampisti", attaccante:"Attaccanti" };
   const groups: { role: string; players: Player[] }[] = [];
