@@ -13,6 +13,8 @@ import {
   stripeDiagnostic,
   StripeApiError,
   subscriptionPatch,
+  TELEGRAM_OFFER_END_MS,
+  TELEGRAM_OFFER_END_SECONDS,
   validateAiacCoupon,
   verifyStripeSignature,
 } from "../src/api/stripe";
@@ -93,6 +95,35 @@ describe("checkout CoachBoard", () => {
     expect(params.allow_promotion_codes).toBeUndefined();
     expect(params.subscription_data.trial_end).toBe(Math.floor(expiry / 1000));
     expect(params.client_reference_id).toBe("user-1");
+  });
+
+  test("Telegram: coupon 10 EUR, metadata offerta, scadenza cappata 30/06/2027", () => {
+    const config = getStripeConfig(baseEnv); // riusa coupon AIAC se dedicato assente
+    expect(config.telegramCouponId).toBe("coupon_aiac");
+    const now = Date.UTC(2026, 11, 18);
+    const expiry = now + 15 * 24 * 60 * 60 * 1000;
+    const params: any = buildCheckoutParams(config, {
+      id: "user-tg", email: "tg@test.it", subscriptionStatus: "trial",
+      subscriptionExpiry: expiry, billingOffer: "telegram", stripeCustomerId: "cus_tg",
+    }, "cus_tg", now);
+    expect(params.discounts[0].coupon).toBe("coupon_aiac");
+    expect(params.metadata.billing_offer).toBe("telegram");
+    expect(params.subscription_data.metadata.billing_offer).toBe("telegram");
+    expect(params.subscription_data.trial_end).toBe(Math.floor(expiry / 1000));
+    // 30/06/2027 23:59:59 Europe/Rome = 21:59:59 UTC
+    expect(new Date(TELEGRAM_OFFER_END_MS).toISOString()).toBe("2027-06-30T21:59:59.000Z");
+    expect(TELEGRAM_OFFER_END_SECONDS).toBe(Math.floor(TELEGRAM_OFFER_END_MS / 1000));
+    const patch = subscriptionPatch({
+      status: "active", metadata: { billing_offer: "telegram" },
+      items: { data: [{ current_period_end: Math.floor(Date.UTC(2028, 0, 1) / 1000) }] },
+    }, now);
+    expect(patch.subscriptionStatus).toBe("active");
+    expect(patch.subscriptionExpiry).toBe(TELEGRAM_OFFER_END_MS);
+    const after = subscriptionPatch({
+      status: "active", metadata: { billing_offer: "telegram" },
+      items: { data: [{ current_period_end: Math.floor(Date.UTC(2028, 0, 1) / 1000) }] },
+    }, TELEGRAM_OFFER_END_MS + 1000);
+    expect(after.subscriptionStatus).toBe("expired");
   });
 
   test("standard scaduto: nessuna promozione e nessun trial", () => {
