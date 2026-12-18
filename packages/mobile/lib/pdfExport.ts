@@ -204,7 +204,7 @@ function headerHtml(h: PdfHeader) {
       </div>
     </div>
     <div class="header-brand">
-      <img src="https://app.misterprolab.it/logo.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
+      <img src="/icon-192.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
     </div>
   </div>
   <hr class="header-divider" />`;
@@ -666,7 +666,7 @@ export function buildMatchPdfHtml(header: PdfHeader, match: MatchPdfData): strin
         </div>
       </div>
       <div class="header-brand">
-        <img src="https://app.misterprolab.it/logo.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
+        <img src="/icon-192.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
       </div>
     </div>
     <hr class="fp-gold-rule" />
@@ -1430,7 +1430,7 @@ function schemePageHtml(
         </div>
       </div>
       <div class="header-brand">
-        <img src="https://app.misterprolab.it/logo.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
+        <img src="/icon-192.png" class="brand-logo" alt="MisterProLab" onerror="this.style.display='none'" />
       </div>
     </div>
     <hr class="scheme-gold-rule" />`;
@@ -1754,6 +1754,10 @@ async function _generatePdfBlobWeb(html: string, filename: string, scale = 2): P
   document.body.appendChild(host);
   try {
     await _waitForImages(root);
+    root.querySelectorAll("img").forEach((img) => {
+      const el = img as HTMLImageElement;
+      if (!el.complete || el.naturalWidth === 0) el.remove();
+    });
     if (isFit) {
       width = _fitToOnePage(root);
       root.style.width = `${width}px`;
@@ -1761,14 +1765,17 @@ async function _generatePdfBlobWeb(html: string, filename: string, scale = 2): P
     await new Promise(res => setTimeout(res, 150));
     // @ts-ignore - html2pdf.js ships no TypeScript types
     const html2pdf = (await import("html2pdf.js")).default;
-    const blob: Blob = await html2pdf().set({
+    const blob: Blob = await Promise.race([
+      html2pdf().set({
       filename,
       margin: isFit || isPages ? [10, 10, 10, 10] : [8, 8, 8, 8],
       image: { type: "jpeg", quality: 0.98 },
       html2canvas: { scale, useCORS: true, logging: false, width, windowWidth: width, x: 0, y: 0, scrollX: 0, scrollY: 0 },
       jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
       pagebreak: { mode: ["css", "legacy"] },
-    }).from(root).outputPdf("blob");
+    }).from(root).outputPdf("blob"),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("PDF timeout")), 15000)),
+    ]);
     if (!blob || blob.size === 0) throw new Error("Empty PDF");
     return blob;
   } finally {
@@ -1777,6 +1784,24 @@ async function _generatePdfBlobWeb(html: string, filename: string, scale = 2): P
 }
 
 async function _deliverPdfWeb(blob: Blob, filename: string) {
+  if (_isIOS()) {
+    const url = URL.createObjectURL(blob);
+    const root = document.createElement("div");
+    root.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:24px";
+    const box = document.createElement("div");
+    box.style.cssText = "background:#fff;border-radius:18px;padding:24px;max-width:360px;width:100%;text-align:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif";
+    box.innerHTML = `<div style="font-size:19px;font-weight:800;margin-bottom:8px">PDF pronto</div><div style="font-size:14px;color:#555;margin-bottom:18px;overflow-wrap:anywhere">${filename.replace(/[<>&"]/g, "")}</div>`;
+    const open = document.createElement("a");
+    open.href = url; open.target = "_blank"; open.rel = "noopener";
+    open.textContent = "Apri / Salva PDF";
+    open.style.cssText = "display:block;background:#0E5A3C;color:#fff;text-decoration:none;border-radius:12px;padding:15px;font-size:16px;font-weight:800";
+    const close = document.createElement("button");
+    close.textContent = "Chiudi";
+    close.style.cssText = "margin-top:12px;background:none;border:none;color:#555;font-size:15px;font-weight:700;padding:8px";
+    close.onclick = () => { root.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); };
+    box.appendChild(open); box.appendChild(close); root.appendChild(box); document.body.appendChild(root);
+    return;
+  }
   const file = new File([blob], filename, { type: "application/pdf" });
   const nav = navigator as any;
   const standalone = typeof window !== "undefined" && window.matchMedia?.("(display-mode: standalone)").matches;
@@ -1819,8 +1844,7 @@ function _printHtml(html: string, filename?: string) {
     return;
   }
   if (typeof window === "undefined") return;
-  _generatePdfBlobWeb(html, name)
-    .catch(() => _generatePdfBlobWeb(html, name, 1.5)) // retry lighter (iOS canvas limits)
+  _generatePdfBlobWeb(html, name, 1.5)
     .then(blob => _deliverPdfWeb(blob, name))
     .catch(() => _printHtmlLegacy(html));
 }
