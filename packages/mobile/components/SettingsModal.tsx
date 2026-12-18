@@ -163,7 +163,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
   // Invite codes state
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [generatedCodes, setGeneratedCodes] = useState<string[]>([]);
-  const [inviteOffer, setInviteOffer] = useState<'standard' | 'aiac'>('standard');
+  const [inviteOffer, setInviteOffer] = useState<'standard' | 'aiac' | 'telegram'>('standard');
   const [promoteEmail, setPromoteEmail] = useState('');
   const [promoting, setPromoting] = useState(false);
   const [actionUserId, setActionUserId] = useState<string | null>(null);
@@ -1068,6 +1068,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
         {([
           { value: 'standard', label: t('Standard · 19,99 €/anno', 'Standard') },
           { value: 'aiac', label: t('AIAC · primo anno 9,99 €', 'AIAC first year') },
+          { value: 'telegram', label: t('Telegram · 9,99 € fino 30/06/2027', 'Telegram until 30/06/2027') },
         ] as const).map((option) => (
           <TouchableOpacity
             key={option.value}
@@ -1118,7 +1119,7 @@ export default function SettingsModal({ visible, onClose, initialSection }: Prop
               <View style={{ flex: 1 }}>
                 <Text style={{ color: code.usedBy ? c.textDim : c.text, fontWeight: '700', fontFamily: 'monospace' }}>{code.code}</Text>
                 <Text style={{ color: code.usedBy ? '#e74c3c' : c.primary, fontSize: 11 }}>
-                  {code.usedBy ? `${t('Usato da', 'Used by')} ${emailById[code.usedBy] ?? ''}` : t('Disponibile', 'Available')} · {code.offer === 'aiac' ? 'AIAC 9,99 €' : 'Standard'}
+                  {code.usedBy ? `${t('Usato da', 'Used by')} ${emailById[code.usedBy] ?? ''}` : t('Disponibile', 'Available')} · {code.offer === 'aiac' ? 'AIAC 9,99 €' : code.offer === 'telegram' ? 'Telegram 9,99 € fino 30/06/2027' : 'Standard'}
                 </Text>
               </View>
               {!code.usedBy && (
