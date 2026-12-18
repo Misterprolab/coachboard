@@ -10,7 +10,14 @@
  * - il webhook accetta solo eventi firmati e viene reso idempotente in index.ts.
  */
 
-export type BillingOffer = "standard" | "aiac";
+export type BillingOffer = "standard" | "aiac" | "telegram";
+
+/** Fine stagione sconto gruppo Telegram: 30/06/2027 23:59:59 Europe/Rome (CEST, UTC+2). */
+export const TELEGRAM_OFFER_END_MS = Date.UTC(2027, 5, 30, 21, 59, 59);
+export const TELEGRAM_OFFER_END_SECONDS = Math.floor(TELEGRAM_OFFER_END_MS / 1000);
+export function normalizeBillingOffer(value: unknown): BillingOffer {
+  return value === "aiac" || value === "telegram" ? value : "standard";
+}
 
 export interface StripeConfig {
   enabled: boolean;
@@ -18,6 +25,8 @@ export interface StripeConfig {
   priceId: string;
   aiacPromotionCodeId: string | null;
   aiacCouponId: string | null;
+  telegramPromotionCodeId: string | null;
+  telegramCouponId: string | null;
   webhookSecret: string;
   appBaseUrl: string;
   portalConfigurationId: string | null;
@@ -62,12 +71,22 @@ export function getStripeConfig(env: Record<string, string | undefined> = proces
   const aiacCouponId = couponFromUrl && !couponFromUrl.startsWith("promo_") ? decodeURIComponent(couponFromUrl) : null;
   const aiacPromotionCodeId = clean(env.STRIPE_AIAC_PROMOTION_CODE_ID) || (couponFromUrl.startsWith("promo_") ? couponFromUrl : null);
   if (aiacCouponId && /\s/.test(aiacCouponId)) problems.push("aiac_coupon_id");
+  // Sconto Telegram: coupon dedicato se configurato, altrimenti riusa lo
+  // stesso coupon 10 EUR una tantum (9,99 sul prezzo 19,99). Nessuna
+  // nuova variabile Render obbligatoria.
+  const rawTelegramCoupon = clean(env.STRIPE_TELEGRAM_COUPON_ID).replace(/^['"]|['"]$/g, "");
+  const telegramFromUrl = rawTelegramCoupon.match(/\/coupons\/([^/?#\s]+)/)?.[1] ?? rawTelegramCoupon;
+  const telegramCouponId = (telegramFromUrl && !telegramFromUrl.startsWith("promo_") ? decodeURIComponent(telegramFromUrl) : null) ?? aiacCouponId;
+  const telegramPromotionCodeId = clean(env.STRIPE_TELEGRAM_PROMOTION_CODE_ID) || (telegramFromUrl.startsWith("promo_") ? telegramFromUrl : null) || (!rawTelegramCoupon ? aiacPromotionCodeId : null);
+  if (telegramCouponId && /\s/.test(telegramCouponId)) problems.push("telegram_coupon_id");
   return {
     enabled: problems.length === 0,
     secretKey,
     priceId,
     aiacPromotionCodeId,
     aiacCouponId,
+    telegramPromotionCodeId,
+    telegramCouponId,
     webhookSecret,
     appBaseUrl,
     portalConfigurationId: clean(env.STRIPE_PORTAL_CONFIGURATION_ID) || null,
@@ -98,6 +117,7 @@ export function stripeConfigDiagnostic(env: Record<string, string | undefined> =
       priceIdKind: kind(priceId, ["price_", "prod_"]),
       webhookSecretKind: kind(webhookSecret, ["whsec_", "we_"]),
       aiacCouponConfigured: !!(config.aiacCouponId || config.aiacPromotionCodeId),
+      telegramCouponConfigured: !!(config.telegramCouponId || config.telegramPromotionCodeId),
       portalConfigured: !!config.portalConfigurationId,
       appBaseUrlValid: !config.problems.includes("app_base_url"),
     },
@@ -144,7 +164,7 @@ export function stripeDiagnostic(err: unknown) {
   return err instanceof StripeApiError ? err.diagnostic() : { stripeMessage: err instanceof Error ? err.message : String(err) };
 }
 
-export function validateAiacCoupon(coupon: any): string[] {
+export function validateDiscountCoupon(coupon: any): string[] {
   const problems: string[] = [];
   if (!coupon?.id) problems.push("coupon_not_found");
   if (coupon?.valid === false) problems.push("coupon_not_valid");
@@ -153,6 +173,8 @@ export function validateAiacCoupon(coupon: any): string[] {
   if (coupon?.duration !== "once") problems.push("coupon_duration_not_once");
   return problems;
 }
+
+export const validateAiacCoupon = validateDiscountCoupon;
 
 export async function stripeRequest(
   config: StripeConfig,
@@ -293,16 +315,18 @@ export interface CheckoutUser {
 }
 
 export function buildCheckoutParams(config: StripeConfig, user: CheckoutUser, customerId: string, now = Date.now()) {
-  const offer: BillingOffer = user.billingOffer === "aiac" ? "aiac" : "standard";
+  const offer: BillingOffer = normalizeBillingOffer(user.billingOffer);
   const trialEnd =
     user.subscriptionStatus === "trial" && user.subscriptionExpiry && user.subscriptionExpiry > now + 5 * 60_000
       ? Math.floor(user.subscriptionExpiry / 1000)
       : undefined;
 
-  const discounts = offer === "aiac" && config.aiacCouponId
-    ? [{ coupon: config.aiacCouponId }]
-    : offer === "aiac" && config.aiacPromotionCodeId
-      ? [{ promotion_code: config.aiacPromotionCodeId }]
+  const couponId = offer === "aiac" ? config.aiacCouponId : offer === "telegram" ? config.telegramCouponId : null;
+  const promotionCodeId = offer === "aiac" ? config.aiacPromotionCodeId : offer === "telegram" ? config.telegramPromotionCodeId : null;
+  const discounts = couponId
+    ? [{ coupon: couponId }]
+    : promotionCodeId
+      ? [{ promotion_code: promotionCodeId }]
       : undefined;
 
   return {
@@ -387,6 +411,19 @@ function secondsToMs(value: unknown): number | null {
  * la scadenza CoachBoard resta quindi la data che governa la sola lettura.
  */
 export function subscriptionPatch(subscription: any, now = Date.now()): SubscriptionPatch {
+  const patch = subscriptionPatchInner(subscription, now);
+  // Sconto Telegram: licenza mai oltre fine stagione, anche se il periodo
+  // Stripe annuale finirebbe dopo. Il cancel_at Stripe viene imposto in sync.
+  if (subscription?.metadata?.billing_offer === "telegram" && patch.subscriptionExpiry) {
+    patch.subscriptionExpiry = Math.min(patch.subscriptionExpiry, TELEGRAM_OFFER_END_MS);
+    if (now > TELEGRAM_OFFER_END_MS && patch.subscriptionStatus !== "expired") {
+      patch.subscriptionStatus = "expired";
+    }
+  }
+  return patch;
+}
+
+function subscriptionPatchInner(subscription: any, now = Date.now()): SubscriptionPatch {
   const rawStatus = String(subscription?.status ?? "unknown");
   const itemPeriodEnd = subscription?.items?.data?.[0]?.current_period_end;
   const periodEnd = secondsToMs(subscription?.current_period_end ?? itemPeriodEnd);
