@@ -155,9 +155,9 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
@@ -183,7 +183,8 @@ function handleUnauthorized(tokenSnapshot: string | null) {
   }
 }
 
-async function apiRequest(method: string, path: string, body?: any): Promise<any> {
+type ApiRequestOptions = { timeoutMs?: number; maxAttempts?: number; confirmSession?: boolean };
+async function apiRequest(method: string, path: string, body?: any, opts?: ApiRequestOptions): Promise<any> {
   const url = `${API_BASE}/api${path}`;
   const tokenSnapshot = getToken();
   const init: RequestInit = {
@@ -200,21 +201,22 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
   // 401 di sessione: conferma lunga (~30s) prima del logout. Un deploy con
   // riavvio può rispondere 401/502 per diversi secondi mentre le istanze si
   // scambiano: sloggare dopo ~6s buttava fuori utenti con sessione valida.
-  const maxAttempts = 5;
+  const maxAttempts = opts?.maxAttempts ?? 5;
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetchWithTimeout(url, init);
+      const res = await fetchWithTimeout(url, init, opts?.timeoutMs);
       const data = await parseJsonSafe(res);
       const code = typeof (data as any)?.code === "string" ? (data as any).code : undefined;
       if (res.status === 401 && (code === "SESSION_INVALID" || !code)) {
         // Un 401 con altro codice (es. password attuale errata) non slogga.
         if (attempt < maxAttempts) { await sleep(Math.min(2000 * 2 ** (attempt - 1), 16000)); continue; }
-        handleUnauthorized(tokenSnapshot);
+        // Salvataggi leggeri (convocati): un 401 singolo non slogga, l'utente riprova.
+        if (opts?.confirmSession !== false) handleUnauthorized(tokenSnapshot);
         throw new ApiError("Sessione scaduta. Accedi di nuovo.", 401, code ?? "SESSION_INVALID");
       }
-      if (RETRYABLE_STATUSES.has(res.status) && method !== "POST" && attempt < 3) {
+      if (RETRYABLE_STATUSES.has(res.status) && method !== "POST" && attempt < Math.min(3, maxAttempts)) {
         await sleep(1500 * attempt);
         continue;
       }
@@ -230,7 +232,7 @@ async function apiRequest(method: string, path: string, body?: any): Promise<any
       if (e instanceof ApiError) throw e;
       // Timeout o rete assente: riprova con attesa crescente
       lastError = e;
-      if (method !== "POST" && attempt < 3) {
+      if (method !== "POST" && attempt < Math.min(3, maxAttempts)) {
         await sleep(1500 * attempt);
         continue;
       }
@@ -250,8 +252,8 @@ export async function apiPost(path: string, body: any) {
   return apiRequest("POST", path, body);
 }
 
-export async function apiPut(path: string, body: any) {
-  return apiRequest("PUT", path, body);
+export async function apiPut(path: string, body: any, opts?: ApiRequestOptions) {
+  return apiRequest("PUT", path, body, opts);
 }
 
 export async function apiPatch(path: string, body: any) {
