@@ -36,30 +36,35 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(billing).not.toContain("Alert.alert(");
   });
 
-  test("A2: copia convocati riallinea la selezione locale", () => {
+  test("A2: copia convocati popola solo selezione locale vuota e pulita", () => {
     expect(match).toContain("serverConvSignature");
-    expect(match).toContain("pendingAutoSaveRef.current = false");
+    expect(match).toContain("if (selectedRef.current.size > 0 || match.convocations.length === 0) return;");
     expect(match).toContain("selectedRef.current = nextSelected");
     expect(match).toContain("setSelected(nextSelected)");
   });
 
-  test("A2b: refetch post-autosave non deseleziona i convocati appena toccati", () => {
+  test("A2b: stato locale convocati intoccabile da refetch/autosave", () => {
     // Bug 18 dic 2026: seleziona giocatore, autosave+refetch riallineava la
     // selezione locale ai dati server e cancellava i tocchi nel frattempo.
     expect(match).toContain("convDirtyRef");
-    expect(match).toContain("if (convDirtyRef.current || pendingAutoSaveRef.current || convSavingRef.current > 0) return;");
+    expect(match).toContain("if (convDirtyRef.current || pendingAutoSaveRef.current || convSavePromiseRef.current) return;");
     expect(match).toContain("convDirtyRef.current = true;");
     expect(match).toContain("sameSelection(selectedRef.current, sel)");
+    expect(match).not.toContain("selectedRef.current = selected;");
   });
 
-  test("A2c: salvataggi convocati serializzati, numeri duplicati non bloccano", () => {
-    // Sera 18 dic 2026: PUT parallele fuori ordine, la vecchia sovrascriveva
-    // la selezione nuova; numeri rosa duplicati = 400 silenzioso.
-    expect(match).toContain("convSaveChainRef");
-    expect(match).toContain("if (version < convVersionRef.current) return;");
-    expect(match).toContain("convVersionRef.current += 1;");
+  test("A2c: un solo salvataggio convocati leggero, niente catene/refetch", () => {
+    // Sera 18 dic 2026: catena PUT + refetch partita + retry 20s x3 =
+    // spinner infinito e partita impallata quando una richiesta resta appesa.
+    expect(match).toContain("convSavePromiseRef");
+    expect(match).toContain("convSaveQueuedRef.current = true;");
+    expect(match).toContain("setTimeout(flushAutoSave, 1200)");
+    expect(match).toContain("qc.setQueryData([\"match\", id]");
+    expect(match).not.toContain("convSaveChainRef");
     expect(match).toContain("usedJerseys.has(n)");
     expect(match).toContain("Convocati non salvati");
+    const queriesWeb = read("../../mobile/lib/db/queries.web.ts");
+    expect(queriesWeb).toContain("timeoutMs: 8000, maxAttempts: 1");
   });
 
   test("A3: input numero panchina fuori dal touchable che schiera", () => {
