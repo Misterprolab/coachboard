@@ -485,21 +485,49 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
   // vengono deselezionati da soli (bug convocazione 18 dic 2026).
   const convDirtyRef = useRef(false);
   const convSavingRef = useRef(0);
+  // Salvataggi convocati SERIALIZZATI con versione: due PUT in parallelo
+  // possono arrivare al server fuori ordine e la piu vecchia sovrascrive
+  // la selezione nuova (riprodotto live 18 dic sera: 3 volte su 5 il
+  // salvataggio vecchio vinceva e il giocatore si deselezionava da solo).
+  // In coda passa solo l'ultima versione; le vecchie vengono saltate.
+  const convVersionRef = useRef(0);
+  const convSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const sameSelection = (a: Set<string>, b: Set<string>) =>
     a.size === b.size && [...a].every(pid => b.has(pid));
   const persistConvocations = (sel: Set<string>) => {
+    const version = convVersionRef.current;
     const jerseys = convJerseysRef.current;
+    // Numeri duplicati in rosa non devono bloccare la convocazione: qui i
+    // numeri non sono modificabili, il server rifiuta i duplicati e prima
+    // il salvataggio falliva in silenzio. Tiene il numero il primo, gli
+    // altri vanno senza numero (si sistemano in Formazione).
+    const usedJerseys = new Set<number>();
+    const payload = [...sel].map(pid => {
+      const n = jerseys[pid] ? parseInt(jerseys[pid]) : null;
+      if (n == null || usedJerseys.has(n)) return { playerId: pid, jerseyNumber: null };
+      usedJerseys.add(n);
+      return { playerId: pid, jerseyNumber: n };
+    });
     convSavingRef.current += 1;
-    return setConvocations(id, [...sel].map(pid => ({
-      playerId: pid,
-      jerseyNumber: jerseys[pid] ? parseInt(jerseys[pid]) : null,
-    })))
-      .then(() => {
-        // Dirty si spegne solo se nel frattempo non ci sono nuovi tocchi.
-        if (sameSelection(selectedRef.current, sel)) convDirtyRef.current = false;
-        qc.invalidateQueries({ queryKey: ["match", id] });
+    const run = convSaveChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        if (version < convVersionRef.current) return; // superata da tocchi piu recenti
+        await setConvocations(id, payload);
+        if (version === convVersionRef.current && sameSelection(selectedRef.current, sel)) {
+          convDirtyRef.current = false;
+          qc.invalidateQueries({ queryKey: ["match", id] });
+        }
+      })
+      .catch((e: any) => {
+        if (version === convVersionRef.current) {
+          showToast(t("Convocati non salvati: controlla la connessione e tocca Salva", "Squad not saved: check connection and tap Save"));
+        }
+        throw e;
       })
       .finally(() => { convSavingRef.current -= 1; });
+    convSaveChainRef.current = run;
+    return run;
   };
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -567,6 +595,7 @@ function ConvocatiSection({ match, allPlayers, id, qc, c }: { match: Match; allP
     n.has(pid) ? n.delete(pid) : n.add(pid);
     selectedRef.current = n;
     convDirtyRef.current = true;
+    convVersionRef.current += 1;
     setSelected(n);
     scheduleAutoSave();
   };
