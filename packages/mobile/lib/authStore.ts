@@ -52,7 +52,7 @@ export function setAuth(
     localStorage.setItem(SUB_EXPIRED_KEY, opts?.subscriptionExpired ? "1" : "0");
     localStorage.setItem(SUB_STATUS_KEY, opts?.subscriptionStatus ?? "trial");
     localStorage.setItem(BILLING_ENABLED_KEY, opts?.billingEnabled ? "1" : "0");
-    localStorage.setItem(BILLING_OFFER_KEY, opts?.billingOffer === "aiac" ? "aiac" : "standard");
+    localStorage.setItem(BILLING_OFFER_KEY, opts?.billingOffer === "aiac" || opts?.billingOffer === "telegram" ? opts.billingOffer : "standard");
     if (opts?.subscriptionExpiry != null) {
       localStorage.setItem(SUB_EXPIRY_KEY, String(opts.subscriptionExpiry));
     } else {
