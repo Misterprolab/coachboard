@@ -29,7 +29,9 @@ import {
   stripeRequest,
   stripeDiagnostic,
   subscriptionPatch,
-  validateAiacCoupon,
+  validateDiscountCoupon,
+  normalizeBillingOffer,
+  TELEGRAM_OFFER_END_SECONDS,
   verifyStripeSignature,
   StripeApiError,
 } from './stripe';
@@ -960,9 +962,26 @@ async function syncStripeSubscription(subscription: any) {
     throw new Error('Cliente Stripe non coerente con utente CoachBoard');
   }
   if (isStaffRole(user.role)) return user;
+  // Sconto Telegram: impone cancel_at a fine stagione su Stripe (il
+  // checkout annuale da solo rinnoverebbe dopo un anno). Idempotente:
+  // se cancel_at è già quello giusto non chiama Stripe.
+  const isTelegram = subscription.metadata?.billing_offer === 'telegram' || user.billingOffer === 'telegram';
+  if (isTelegram && !isTerminalStripeSubscriptionStatus(subscription.status) && subscription.cancel_at !== TELEGRAM_OFFER_END_SECONDS) {
+    const config = getStripeConfig();
+    if (config.enabled) {
+      const updated = await stripeRequest(config, 'POST', `/subscriptions/${encodeURIComponent(subscription.id)}`, {
+        cancel_at: TELEGRAM_OFFER_END_SECONDS,
+        proration_behavior: 'none',
+      }, `coachboard-telegram-cancel-at-${subscription.id}`);
+      subscription = { ...subscription, ...updated };
+    }
+  }
   const patch = subscriptionPatch(subscription);
   await db.update(users).set({
     ...patch,
+    // A fine stagione l'offerta torna standard: rinnovo 19,99 EUR/anno,
+    // niente secondo sconto Telegram sullo stesso account.
+    ...(isTelegram && isTerminalStripeSubscriptionStatus(subscription.status) ? { billingOffer: 'standard' } : {}),
     stripeCustomerId: customerId ?? user.stripeCustomerId,
     stripeSubscriptionId: subscription.id,
   }).where(eq(users.id, user.id));
@@ -1238,7 +1257,7 @@ const app = new Hono()
     if (!(claim.rows?.length)) { await db.delete(users).where(eq(users.id,userId)); return c.json({ error: 'Codice invito non valido o già usato' }, 400); }
     try {
       await db.update(users)
-        .set({ billingOffer: (invite as any).offer === 'aiac' ? 'aiac' : 'standard' })
+        .set({ billingOffer: normalizeBillingOffer((invite as any).offer) })
         .where(eq(users.id, userId));
     } catch (_) { /* migrazione Stripe non ancora applicata: offerta standard */ }
     // Benvenuto ufficiale MisterProLab: se l'invio fallisce, l'account resta
@@ -1260,7 +1279,7 @@ const app = new Hono()
       subscriptionExpiry: trialExpiry,
       subscriptionExpired: false,
       billingEnabled: getStripeConfig().enabled,
-      billingOffer: (invite as any).offer === 'aiac' ? 'aiac' : 'standard',
+      billingOffer: normalizeBillingOffer((invite as any).offer),
     }, 201);
   })
   // Recupero password via email: risposta sempre generica, così non si rivela
@@ -1534,8 +1553,11 @@ const app = new Hono()
     const [user] = await db.select().from(users).where(eq(users.id, userId));
     if (!user) return c.json({ error: 'Utente non trovato' }, 404);
     if (isStaffRole(user.role)) return c.json({ error: 'Account staff: nessun abbonamento da acquistare' }, 400);
-    if (user.billingOffer === 'aiac' && !config.aiacCouponId && !config.aiacPromotionCodeId) {
-      return c.json({ error: 'Promozione AIAC non ancora configurata. Contatta MisterProLab.', code: 'aiac_promo_missing' }, 503);
+    const offer = normalizeBillingOffer(user.billingOffer);
+    const offerCouponId = offer === 'aiac' ? config.aiacCouponId : offer === 'telegram' ? config.telegramCouponId : null;
+    const offerPromotionCodeId = offer === 'aiac' ? config.aiacPromotionCodeId : offer === 'telegram' ? config.telegramPromotionCodeId : null;
+    if (offer !== 'standard' && !offerCouponId && !offerPromotionCodeId) {
+      return c.json({ error: 'Promozione non ancora configurata. Contatta MisterProLab.', code: `${offer}_promo_missing` }, 503);
     }
     // Anti doppio pago: verifica fresca su Stripe, non solo stato locale
     // (webhook perso = locale non attivo ma abbonamento Stripe attivo).
@@ -1547,12 +1569,12 @@ const app = new Hono()
     const [freshUser] = await db.select().from(users).where(eq(users.id, userId));
     if (freshUser) Object.assign(user, freshUser);
     try {
-      if (user.billingOffer === 'aiac' && config.aiacCouponId) {
-        const coupon = await stripeRequest(config, 'GET', `/coupons/${encodeURIComponent(config.aiacCouponId)}`);
-        const couponProblems = validateAiacCoupon(coupon);
+      if (offer !== 'standard' && offerCouponId) {
+        const coupon = await stripeRequest(config, 'GET', `/coupons/${encodeURIComponent(offerCouponId)}`);
+        const couponProblems = validateDiscountCoupon(coupon);
         if (couponProblems.length) {
-          console.error('[CoachBoard Stripe] Coupon AIAC non valido:', couponProblems.join(','));
-          return c.json({ error: 'Coupon AIAC Stripe non valido. Contatta MisterProLab.', code: 'aiac_coupon_invalid', ...(config.mode === 'test' ? { diagnostic: { couponProblems } } : {}) }, 503);
+          console.error('[CoachBoard Stripe] Coupon sconto non valido:', offer, couponProblems.join(','));
+          return c.json({ error: 'Coupon sconto Stripe non valido. Contatta MisterProLab.', code: `${offer}_coupon_invalid`, ...(config.mode === 'test' ? { diagnostic: { couponProblems } } : {}) }, 503);
         }
       }
       let customerId = user.stripeCustomerId;
@@ -1578,7 +1600,7 @@ const app = new Hono()
       return c.json({ url: session.url, mode: config.mode, offer: user.billingOffer ?? 'standard' }, 200);
     } catch (err) {
       console.error('[CoachBoard Stripe] Checkout fallito:', JSON.stringify(stripeDiagnostic(err)));
-      const code = user.billingOffer === 'aiac' ? 'aiac_checkout_error' : 'stripe_error';
+      const code = offer !== 'standard' ? `${offer}_checkout_error` : 'stripe_error';
       return c.json({ error: 'Non riesco ad aprire il pagamento Stripe. Riprova tra qualche minuto.', code, ...(config.mode === 'test' ? { diagnostic: stripeDiagnostic(err) } : {}) }, 502);
     }
   })
@@ -1934,7 +1956,7 @@ const app = new Hono()
     const body = await c.req.json().catch(() => ({} as any));
     const count = Math.min(50, Math.max(1, Number(body?.count ?? 1) || 1));
     const offer = body?.offer === undefined ? 'standard' : body.offer;
-    if (!['standard', 'aiac'].includes(offer)) return c.json({ error: 'Offerta codice non valida (standard|aiac)' }, 400);
+    if (!['standard', 'aiac', 'telegram'].includes(offer)) return c.json({ error: 'Offerta codice non valida (standard|aiac|telegram)' }, 400);
     const codes: string[] = [];
     for (let i = 0; i < count; i++) {
       let code = randomUUID().split('-')[0].toUpperCase(); // e.g. A3F2B8C1
@@ -2028,7 +2050,7 @@ const app = new Hono()
       }
     }
     if ('billingOffer' in body) {
-      if (!['standard', 'aiac'].includes(body.billingOffer)) return c.json({ error: 'Offerta non valida (standard|aiac)' }, 400);
+      if (!['standard', 'aiac', 'telegram'].includes(body.billingOffer)) return c.json({ error: 'Offerta non valida (standard|aiac|telegram)' }, 400);
       patch.billingOffer = body.billingOffer;
     }
     if (Object.keys(patch).length === 0) return c.json({ error: 'Nessun dato' }, 400);
@@ -3765,11 +3787,8 @@ const app = new Hono()
     return c.json(all.map(serializePlayer), 200);
   })
   // Inversione nome/cognome in autonomia: singolo giocatore (playerIds con
-  // un id) o tutta la rosa (all:true / nessun id). I CAMPI nome/cognome si
-  // scambiano davvero: cambia la scritta in rosa E il cognome usato da
-  // Comandi, formazione, schemi, specialisti e PDF (15/12/2026: invertire
-  // solo l'ordine lasciava il nome nei Comandi di chi aveva salvato
-  // cognome e nome al contrario).
+  // un id) o tutta la rosa (all:true / nessun id). Toggle dell'ordine di
+  // visualizzazione; nome e cognome veri restano separati e intatti.
   .post('/players/swap-names', authMiddleware, async (c) => {
     const userId = c.get('userId');
     const body = await c.req.json().catch(() => ({}));
@@ -3786,20 +3805,22 @@ const app = new Hono()
     for (const pl of targets) {
       const cur = serializePlayer(pl);
       if (!cur.firstName || !cur.lastName) continue; // nome singolo: niente da invertire
-      // toggle (azione "Inverti" in rosa): scambia i campi nome/cognome,
-      // ordine di visualizzazione invariato. Scritta e cognome (Comandi,
-      // formazione, PDF) si invertono insieme; reinvertire ripristina.
-      // reinterpret (compatibilità): campi scambiati e ordine Cognome
+      // toggle: cambia solo l'ordine mostrato, cognome vero intatto.
+      // reinterpret: la rosa era stata salvata "Cognome Nome" come testo
+      // libero, quindi i campi vanno scambiati e l'ordine resta Cognome
       // Nome: la scritta non cambia, ma Comandi/PDF mostrano il cognome.
       const patch = mode === 'reinterpret'
         ? {
             firstName: cur.lastName, lastName: cur.firstName, nameOrder: 'last-first' as NameOrder,
             name: composeDisplayName(cur.lastName, cur.firstName, 'last-first'),
           }
-        : {
-            firstName: cur.lastName, lastName: cur.firstName, nameOrder: cur.nameOrder,
-            name: composeDisplayName(cur.lastName, cur.firstName, cur.nameOrder),
-          };
+        : (() => {
+            const nextOrder: NameOrder = cur.nameOrder === 'last-first' ? 'first-last' : 'last-first';
+            return {
+              firstName: cur.firstName, lastName: cur.lastName, nameOrder: nextOrder,
+              name: composeDisplayName(cur.firstName, cur.lastName, nextOrder),
+            };
+          })();
       ops.push(db.update(players).set(patch).where(and(eq(players.id, pl.id), eq(players.userId, userId))));
       updated.push(serializePlayer({ ...pl, ...patch }));
     }
