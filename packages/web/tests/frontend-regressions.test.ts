@@ -49,7 +49,17 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(match).toContain("convDirtyRef");
     expect(match).toContain("if (convDirtyRef.current || pendingAutoSaveRef.current || convSavingRef.current > 0) return;");
     expect(match).toContain("convDirtyRef.current = true;");
-    expect(match).toContain("if (sameSelection(selectedRef.current, sel)) convDirtyRef.current = false;");
+    expect(match).toContain("sameSelection(selectedRef.current, sel)");
+  });
+
+  test("A2c: salvataggi convocati serializzati, numeri duplicati non bloccano", () => {
+    // Sera 18 dic 2026: PUT parallele fuori ordine, la vecchia sovrascriveva
+    // la selezione nuova; numeri rosa duplicati = 400 silenzioso.
+    expect(match).toContain("convSaveChainRef");
+    expect(match).toContain("if (version < convVersionRef.current) return;");
+    expect(match).toContain("convVersionRef.current += 1;");
+    expect(match).toContain("usedJerseys.has(n)");
+    expect(match).toContain("Convocati non salvati");
   });
 
   test("A3: input numero panchina fuori dal touchable che schiera", () => {
