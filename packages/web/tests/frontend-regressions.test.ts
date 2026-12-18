@@ -43,6 +43,15 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(match).toContain("setSelected(nextSelected)");
   });
 
+  test("A2b: refetch post-autosave non deseleziona i convocati appena toccati", () => {
+    // Bug 18 dic 2026: seleziona giocatore, autosave+refetch riallineava la
+    // selezione locale ai dati server e cancellava i tocchi nel frattempo.
+    expect(match).toContain("convDirtyRef");
+    expect(match).toContain("if (convDirtyRef.current || pendingAutoSaveRef.current || convSavingRef.current > 0) return;");
+    expect(match).toContain("convDirtyRef.current = true;");
+    expect(match).toContain("if (sameSelection(selectedRef.current, sel)) convDirtyRef.current = false;");
+  });
+
   test("A3: input numero panchina fuori dal touchable che schiera", () => {
     const benchStart = match.indexOf("{bench.map(p => (");
     const benchEnd = match.indexOf("{bench.length === 0 && eligible.length > 0", benchStart);
