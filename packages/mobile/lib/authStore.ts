@@ -3,6 +3,8 @@
  * Uses localStorage on web, no-op on native (native uses local SQLite, no auth needed).
  */
 import { Platform } from "react-native";
+import { showToast } from "./toastStore";
+import { useI18n } from "./i18n";
 
 const TOKEN_KEY = "cb_auth_token";
 const ROLE_KEY = "cb_auth_role";
@@ -10,6 +12,7 @@ const EMAIL_KEY = "cb_auth_email";
 const SUB_EXPIRED_KEY = "cb_sub_expired";
 const SUB_EXPIRY_KEY = "cb_sub_expiry";
 const SUB_STATUS_KEY = "cb_sub_status";
+const SUB_EXPIRED_KIND_KEY = "cb_sub_expired_kind";
 const MUST_CHANGE_KEY = "cb_must_change_password";
 const BILLING_ENABLED_KEY = "cb_billing_enabled";
 const BILLING_OFFER_KEY = "cb_billing_offer";
@@ -41,7 +44,7 @@ export function setAuth(
   token: string,
   role: string,
   email: string,
-  opts?: { subscriptionExpired?: boolean; subscriptionExpiry?: number | null; subscriptionStatus?: string; mustChangePassword?: boolean; billingEnabled?: boolean; billingOffer?: string }
+  opts?: { subscriptionExpired?: boolean; subscriptionExpiredKind?: string | null; subscriptionExpiry?: number | null; subscriptionStatus?: string; mustChangePassword?: boolean; billingEnabled?: boolean; billingOffer?: string }
 ) {
   if (Platform.OS !== "web") return;
   try {
@@ -51,6 +54,7 @@ export function setAuth(
     localStorage.setItem(MUST_CHANGE_KEY, opts?.mustChangePassword ? "1" : "0");
     localStorage.setItem(SUB_EXPIRED_KEY, opts?.subscriptionExpired ? "1" : "0");
     localStorage.setItem(SUB_STATUS_KEY, opts?.subscriptionStatus ?? "trial");
+    if (opts?.subscriptionExpiredKind) localStorage.setItem(SUB_EXPIRED_KIND_KEY, opts.subscriptionExpiredKind); else localStorage.removeItem(SUB_EXPIRED_KIND_KEY);
     localStorage.setItem(BILLING_ENABLED_KEY, opts?.billingEnabled ? "1" : "0");
     localStorage.setItem(BILLING_OFFER_KEY, opts?.billingOffer === "aiac" || opts?.billingOffer === "telegram" ? opts.billingOffer : "standard");
     if (opts?.subscriptionExpiry != null) {
@@ -72,6 +76,11 @@ export function getSubscriptionExpiry(): number | null {
     const v = localStorage.getItem(SUB_EXPIRY_KEY);
     return v ? Number(v) : null;
   } catch { return null; }
+}
+
+export function getSubscriptionExpiredKind(): string | null {
+  if (Platform.OS !== "web") return null;
+  try { return localStorage.getItem(SUB_EXPIRED_KIND_KEY); } catch { return null; }
 }
 
 export function getSubscriptionStatus(): string {
@@ -116,6 +125,7 @@ export function clearAuth() {
     localStorage.removeItem(SUB_EXPIRED_KEY);
     localStorage.removeItem(SUB_EXPIRY_KEY);
     localStorage.removeItem(SUB_STATUS_KEY);
+    localStorage.removeItem(SUB_EXPIRED_KIND_KEY);
     localStorage.removeItem(MUST_CHANGE_KEY);
     localStorage.removeItem(BILLING_ENABLED_KEY);
     localStorage.removeItem(BILLING_OFFER_KEY);
@@ -172,6 +182,7 @@ async function parseJsonSafe(res: Response): Promise<any> {
 }
 
 let unauthorizedRedirectStarted = false;
+let lastExpiredToastAt = 0;
 function handleUnauthorized(tokenSnapshot: string | null) {
   // Sessione non più valida: pulizia solo se è ancora la stessa sessione.
   if (!clearAuthIfToken(tokenSnapshot)) return;
@@ -221,6 +232,15 @@ async function apiRequest(method: string, path: string, body?: any, opts?: ApiRe
         continue;
       }
       if (!res.ok) {
+        if (code === "SUBSCRIPTION_EXPIRED") {
+          // Anche gli autosalvataggi silenziosi devono dirlo: non salvato.
+          try { localStorage.setItem(SUB_EXPIRED_KEY, "1"); } catch {}
+          const nowMs = Date.now();
+          if (nowMs - lastExpiredToastAt > 10_000) {
+            lastExpiredToastAt = nowMs;
+            showToast(useI18n.getState().t("Non salvato: prova/abbonamento scaduto. Rinnova per salvare.", "Not saved: trial/subscription expired. Renew to save."));
+          }
+        }
         throw new ApiError(
           (data as any)?.error ?? `Errore del server (${res.status}). Riprova tra qualche secondo.`,
           res.status,
