@@ -99,6 +99,7 @@ async function checkSubscriptionServerOnce(tokenSnapshot: string): Promise<Subsc
         subscriptionExpired: data.subscriptionExpired === true,
         subscriptionExpiry: data.subscriptionExpiry ?? null,
         subscriptionStatus: data.subscriptionStatus ?? "trial",
+        subscriptionExpiredKind: data.subscriptionExpiredKind ?? null,
         mustChangePassword: mustChange,
         billingEnabled: data.billingEnabled === true,
         billingOffer: data.billingOffer ?? "standard",
