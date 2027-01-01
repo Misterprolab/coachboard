@@ -16,6 +16,7 @@ import {
 import { exportSchemePdf, exportSchemiBookPdf, type SchemePdfData } from "../lib/pdfExport";
 import { useProfile } from "../lib/profile";
 import { showToast } from "../lib/toastStore";
+import { isSubscriptionExpired } from "../lib/authStore";
 import Svg, { Rect, Circle, Line as SvgLine, Path } from "react-native-svg";
 import { loadSchemes, saveScheme, deleteScheme, updateSchemeMeta, type TacticalScheme } from "../lib/tacticalSync";
 import { FIELD_RATIOS } from "../lib/tacticalGeometry";
@@ -284,7 +285,7 @@ export default function TacticalLibraryScreen() {
       }
       setBoards(prev => prev.filter(b => b.id !== target.id));
       if (result.pending) {
-        showToast(t("Cancellato sul dispositivo, si sincronizzerà appena torna la rete", "Deleted on device, will sync when back online"));
+        showToast(isSubscriptionExpired() ? t("Cancellato solo sul dispositivo: rinnova per sincronizzare", "Deleted on device only: renew to sync") : t("Cancellato sul dispositivo, si sincronizzerà appena torna la rete", "Deleted on device, will sync when back online"));
       }
     });
   };
