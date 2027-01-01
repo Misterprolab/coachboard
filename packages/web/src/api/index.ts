@@ -126,6 +126,17 @@ const isSubscriptionExpired = (
   if (expiry) return now > expiry;
   return status === 'expired';
 };
+// Origine della scadenza: prova gratuita mai convertita vs abbonamento.
+// Lo stato DB storico di Alli/Rossi è già 'expired': si riconosce la prova
+// da assenza di abbonamento Stripe e finestra ~15 giorni dalla registrazione.
+const subscriptionExpiredKind = (user: any, now = Date.now()): 'trial' | 'subscription' | null => {
+  if (!isSubscriptionExpired(user?.role, user?.subscriptionStatus, user?.subscriptionExpiry, now)) return null;
+  if (user?.subscriptionStatus === 'trial') return 'trial';
+  const createdAt = Number(user?.createdAt ?? 0);
+  const expiry = Number(user?.subscriptionExpiry ?? 0);
+  if (!user?.stripeSubscriptionId && createdAt > 0 && expiry > createdAt && expiry - createdAt <= 16 * 24 * 60 * 60 * 1000) return 'trial';
+  return 'subscription';
+};
 const normalizedSubscriptionStatus = (
   role: string | null | undefined,
   status: string | null | undefined,
@@ -1191,7 +1202,8 @@ const app = new Hono()
     let subExpiry = user.subscriptionExpiry ?? null;
     if (!isStaffRole(user.role)) {
       const normalized = normalizedSubscriptionStatus(user.role, subStatus, subExpiry, now);
-      if (normalized !== subStatus) {
+      // Non cancellare l'origine 'trial': serve a dire "Trial scaduto".
+      if (normalized !== subStatus && !(subStatus === 'trial' && normalized === 'expired')) {
         await db.update(users).set({ subscriptionStatus: normalized }).where(eq(users.id, user.id));
         subStatus = normalized;
       }
@@ -1207,6 +1219,7 @@ const app = new Hono()
       subscriptionStatus: subStatus,
       subscriptionExpiry: subExpiry,
       subscriptionExpired,
+      subscriptionExpiredKind: subscriptionExpiredKind(user, now),
       billingEnabled: getStripeConfig().enabled,
       billingOffer: (user as any).billingOffer ?? 'standard',
       hasStripeSubscription: !!(user as any).stripeSubscriptionId,
@@ -1278,6 +1291,7 @@ const app = new Hono()
       subscriptionStatus: user.subscriptionStatus,
       subscriptionExpiry: trialExpiry,
       subscriptionExpired: false,
+      subscriptionExpiredKind: null,
       billingEnabled: getStripeConfig().enabled,
       billingOffer: normalizeBillingOffer((invite as any).offer),
     }, 201);
@@ -1497,6 +1511,7 @@ const app = new Hono()
       billingOffer: users.billingOffer,
       stripeSubscriptionId: users.stripeSubscriptionId,
       stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+      createdAt: users.createdAt,
       billingCancelAtPeriodEnd: users.billingCancelAtPeriodEnd,
       blocked: users.blocked,
       mustChangePassword: users.mustChangePassword,
@@ -1542,6 +1557,7 @@ const app = new Hono()
       hasStripeSubscription: !!stripeSubscriptionId,
       mustChangePassword: !!user.mustChangePassword,
       subscriptionExpired,
+      subscriptionExpiredKind: subscriptionExpiredKind(user, now),
     }, 200);
   })
 
@@ -1999,6 +2015,7 @@ const app = new Hono()
       billingOffer: users.billingOffer,
       stripeSubscriptionId: users.stripeSubscriptionId,
       stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+      createdAt: users.createdAt,
       billingCancelAtPeriodEnd: users.billingCancelAtPeriodEnd,
       blocked: users.blocked,
       mustChangePassword: users.mustChangePassword,
@@ -2013,6 +2030,7 @@ const app = new Hono()
         mustChangePassword: !!u.mustChangePassword,
         subscriptionStatus: normalizedSubscriptionStatus(u.role, u.subscriptionStatus, u.subscriptionExpiry, now),
         subscriptionExpired: isSubscriptionExpired(u.role, u.subscriptionStatus, u.subscriptionExpiry, now),
+        subscriptionExpiredKind: subscriptionExpiredKind(u, now),
       }))
       .sort((a, b) => (roleRank[a.role] ?? 9) - (roleRank[b.role] ?? 9) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
     return c.json(result, 200);
