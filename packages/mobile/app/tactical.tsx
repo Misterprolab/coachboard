@@ -22,6 +22,7 @@ import { DotsThreeVertical } from "phosphor-react-native";
 import { useDiagramStore } from "../lib/diagramStore";
 import Svg, { Circle, Line, Rect, Path, G } from "react-native-svg";
 import { showToast } from "../lib/toastStore";
+import { isSubscriptionExpired } from "../lib/authStore";
 import { showAlert } from "../lib/alert";
 
 // ─── Dimensions ───────────────────────────────────────────────────────────────
@@ -857,7 +858,7 @@ export default function TacticalScreen() {
     showToast(saved.syncError
       ? t(`Salvato solo sul dispositivo: ${saved.syncError}`, `Saved on device only: ${saved.syncError}`)
       : saved.pendingSync
-        ? t(`Salvato sul dispositivo, si sincronizzerà appena torna la rete`, `Saved on device, will sync when back online`)
+        ? isSubscriptionExpired() ? t("Salvato solo sul dispositivo: rinnova per sincronizzare", "Saved on device only: renew to sync") : t(`Salvato sul dispositivo, si sincronizzerà appena torna la rete`, `Saved on device, will sync when back online`)
         : t(`Salvato sul server ✓ "${saved.name}"`, `Saved to server ✓ "${saved.name}"`));
   };
 
