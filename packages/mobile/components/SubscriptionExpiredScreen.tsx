@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { LockSimple, CalendarX, ArrowCounterClockwise } from "phosphor-react-native";
 import { useTheme } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
-import { getSubscriptionExpiry, getSubscriptionStatus, clearAuth, isBillingEnabled } from "../lib/authStore";
+import { getSubscriptionExpiry, getSubscriptionStatus, getSubscriptionExpiredKind, clearAuth, isBillingEnabled } from "../lib/authStore";
 import { billingPriceLabel, openStripeBilling } from "../lib/billing";
 import { useRouter } from "expo-router";
 
@@ -20,7 +20,7 @@ export default function SubscriptionExpiredScreen({ onContinue, blocked = false 
   const router = useRouter();
   const expiry = getSubscriptionExpiry();
   const status = getSubscriptionStatus();
-  const isTrial = status === "trial";
+  const isTrial = status === "trial" || getSubscriptionExpiredKind() === "trial";
 
   const s = useMemo(() => StyleSheet.create({
     safe: { flex: 1, backgroundColor: c.bg },
