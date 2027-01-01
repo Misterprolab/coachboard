@@ -570,7 +570,9 @@ describe("abbonamenti e scadenza", () => {
     const login = await req("POST", "/auth/login", COACH);
     expect(login.status).toBe(200);
     expect(login.data.subscriptionExpired).toBe(true);
-    expect(login.data.subscriptionStatus).toBe("expired");
+    // Origine conservata: era una prova, deve dirsi "Trial scaduto".
+    expect(login.data.subscriptionStatus).toBe("trial");
+    expect(login.data.subscriptionExpiredKind).toBe("trial");
   });
 
   test("estensione +12 mesi riattiva l'abbonamento", async () => {
@@ -811,6 +813,7 @@ describe("sicurezza dati: proprietà e abbonamento lato server", () => {
     const me = await req("GET", "/auth/me", undefined, coach2Token);
     expect(me.status).toBe(200);
     expect(me.data.subscriptionExpired).toBe(true);
+    expect(me.data.subscriptionExpiredKind).toBe("subscription");
     const login = await req("POST", "/auth/login", { email: "coach2@test.it", password: "coach2-password-1" });
     expect(login.status).toBe(200);
     // Riattivazione: le scritture tornano a funzionare
