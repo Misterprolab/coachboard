@@ -141,6 +141,7 @@ export default function LoginScreen() {
         subscriptionExpired: data.subscriptionExpired ?? false,
         subscriptionExpiry: data.subscriptionExpiry ?? null,
         subscriptionStatus: data.subscriptionStatus ?? "trial",
+        subscriptionExpiredKind: data.subscriptionExpiredKind ?? null,
         mustChangePassword: data.mustChangePassword ?? false,
         billingEnabled: data.billingEnabled === true,
         billingOffer: data.billingOffer ?? "standard",
