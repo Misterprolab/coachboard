@@ -6,6 +6,7 @@ import { deriveRoles, type RoleSlot } from "../../mobile/lib/formationRoles";
 const read = (rel: string) => readFileSync(join(import.meta.dir, rel), "utf8");
 const match = read("../../mobile/app/match/[id].tsx");
 const tactical = read("../../mobile/app/tactical.tsx");
+const tacticalLibrary = read("../../mobile/app/tactical-library.tsx");
 const comandi = read("../../mobile/components/ComandiSection.tsx");
 const settings = read("../../mobile/components/SettingsModal.tsx");
 const roster = read("../../mobile/app/(tabs)/roster.tsx");
@@ -267,4 +268,13 @@ describe("QA frontend A1-A5 (15 dic 2026)", () => {
     expect(settings).toContain("body: { flex: 1, minHeight: 0 }");
   });
 
+
+  test("A17: scadenza prova/autosalvataggi/schemi dicono la verità", () => {
+    expect(expiredScreen).toContain('getSubscriptionExpiredKind() === "trial"');
+    expect(subscriptionBanner).toContain("Trial scaduto — sola lettura");
+    expect(authStore).toContain('code === "SUBSCRIPTION_EXPIRED"');
+    expect(authStore).toContain("Non salvato: prova/abbonamento scaduto. Rinnova per salvare.");
+    expect(tactical).toContain("Salvato solo sul dispositivo: rinnova per sincronizzare");
+    expect(tacticalLibrary).toContain("Cancellato solo sul dispositivo: rinnova per sincronizzare");
+  });
 });
