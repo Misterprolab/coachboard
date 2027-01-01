@@ -9,7 +9,7 @@ import { Warning, LockSimple } from "phosphor-react-native";
 import { useTheme } from "../lib/themeStore";
 import type { ThemeColors } from "../lib/themeStore";
 import { useI18n } from "../lib/i18n";
-import { getSubscriptionExpiry, getSubscriptionStatus, isSubscriptionExpired, isStaffRole, getRole, isBillingEnabled } from "../lib/authStore";
+import { getSubscriptionExpiry, getSubscriptionStatus, getSubscriptionExpiredKind, isSubscriptionExpired, isStaffRole, getRole, isBillingEnabled } from "../lib/authStore";
 import { formatTsIt, daysUntil } from "../lib/dateUtils";
 import { billingPriceLabel, openStripeBilling } from "../lib/billing";
 
@@ -20,7 +20,7 @@ export function subscriptionInfo() {
   // orologio del telefono non devono dichiarare scaduta una licenza attiva.
   const expired = isSubscriptionExpired();
   const daysLeft = daysUntil(expiry);
-  return { status, expiry, expired, daysLeft, isStaff: isStaffRole(getRole()) };
+  return { status, expiry, expired, daysLeft, expiredKind: getSubscriptionExpiredKind(), isStaff: isStaffRole(getRole()) };
 }
 
 function mkStyles(c: ThemeColors) {
@@ -51,7 +51,7 @@ export default function SubscriptionBanner() {
       <View style={[s.banner, { backgroundColor: c.danger + "14", borderColor: c.danger + "66" }]}>
         <LockSimple color={c.danger} size={22} weight="fill" />
         <View style={{ flex: 1 }}>
-          <Text style={[s.title, { color: c.danger }]}>{t("Abbonamento scaduto — sola lettura", "Subscription expired — read-only")}</Text>
+          <Text style={[s.title, { color: c.danger }]}>{info.expiredKind === "trial" ? t("Trial scaduto — sola lettura", "Trial expired — read-only") : t("Abbonamento scaduto — sola lettura", "Subscription expired — read-only")}</Text>
           <Text style={[s.sub, { color: c.textMuted }]}>
             {t(
               `Puoi consultare tutti i tuoi dati, ma non salvarne di nuovi. Rinnova con Stripe oppure contatta MisterProLab${info.expiry ? ` · scaduto il ${formatTsIt(info.expiry)}` : ""}.`,
